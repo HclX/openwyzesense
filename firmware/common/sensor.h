@@ -120,6 +120,17 @@ typedef struct {
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];
+    struct {            // the secured link (seclink.h, docs/design/security.md), with a gateway that has A6_OURS_SECURE
+        bool have_key;  // its key, from the gateway at the pairing (kept with the join: the app saves key[])
+        bool session;   // a session with the gateway since this start
+        bool hello_sent;  // waiting for the gateway's SL_SESSION
+        uint8_t key[16];
+        uint8_t sess[16];  // the session key
+        uint8_t snonce[8];
+        uint32_t tx_ctr, rx_ctr;
+        uint8_t fails;      // hellos / secured reports in a row nobody answered: the backoff
+        uint32_t retry_at;  // no hello before this
+    } sl;
     struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + 120 s retriggerable clear
         bool active;
         bool pin_high;
