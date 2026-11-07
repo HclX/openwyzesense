@@ -46,19 +46,15 @@ enum {
 };
 
 enum {
-    OWS_SUB_FLAGS = 0x01,        // [] or [flags_be32(4)] -> [0x01, active_be32(4), supported_be32(4)]
-    OWS_SUB_BUILD_INFO = 0x02,   // [part] -> [0x02, ...] (part 0: 53 B; part 1: 55 B; part 2: 27 B; <= 56 B CH554-safe)
-    OWS_SUB_CCFG = 0x03,         // [GW_CCFG_MAGIC(16), step(1), ieee_be64(8)[, nonce(4)]] -> [0x03, step, st[, nonce]]
-    OWS_SUB_NETWORK = 0x04,      // [] or [pan_le16, short_le16, ext_le64] -> [0x04, status, pan, short, ext]
-    OWS_SUB_ENTER_SBL = 0x05,    // ["OSBL"] -> [0x05, status] (direct-UART gateways only; 0xE0 on dongle)
-    OWS_SUB_NV_IMPORT = 0x06,    // [OWS_NV_*, ...] -> [0x06, OWS_NV_*, status, ...]
-    OWS_SUB_OTA_OFFER = 0x10,    // [mac(8), offer(24)] -> [0x10, status]
-    OWS_SUB_OTA_NEED = 0x11,     // gw -> host: [0x11, mac(8), slot(1), off_be32(4), len(1)] (15 B)
-    OWS_SUB_OTA_DATA = 0x12,     // host -> gw: [0x12, off_be32(4), data(<=32)] (<= 37 B, ACK only)
-    OWS_SUB_OTA_DONE = 0x13,     // gw -> host: [0x13, mac(8), status(1), version_be32(4)] (14 B)
-    OWS_SUB_OVERHEARD = 0x20,    // gw -> host (GW_FLAG_ROAM): [0x20, short_le16, <0x5319 payload>], not resent
-    OWS_SUB_ADDR_RANGE = 0x23,   // [] or [first_le16, last_le16] -> [0x23, status, first_le16, last_le16]
-    OWS_SUB_SENSOR_INFO = 0x24,  // gw -> host: [0x24, time_be64(8), pt[0..22](22), rssi(1)] (32 B)
+    OWS_SUB_NV_IMPORT = 0x06,        // [OWS_NV_*, ...] -> [0x06, OWS_NV_*, status, ...]
+    OWS_SUB_NET_KEY = 0x07,          // [] or [key(16)] -> [0x07, has_key(1)]: the secured link's network key, RAM only
+    OWS_SUB_OTA_OFFER = 0x10,        // [mac(8), offer(24)] -> [0x10, status]
+    OWS_SUB_OTA_NEED = 0x11,         // gw -> host: [0x11, mac(8), slot(1), off_be32(4), len(1)] (15 B)
+    OWS_SUB_OTA_DATA = 0x12,         // host -> gw: [0x12, off_be32(4), data(<=32)] (<= 37 B, ACK only)
+    OWS_SUB_OTA_DONE = 0x13,         // gw -> host: [0x13, mac(8), status(1), version_be32(4)] (14 B)
+    OWS_SUB_OVERHEARD = 0x20,        // gw -> host (GW_FLAG_ROAM): [0x20, short_le16, <0x5319 payload>], not resent
+    OWS_SUB_ADDR_RANGE = 0x23,       // [] or [first_le16, last_le16] -> [0x23, status, first_le16, last_le16]
+    OWS_SUB_SENSOR_INFO = 0x24,      // gw -> host: [0x24, time_be64(8), pt[0..22](22), rssi(1)] (32 B)
     OWS_SUB_REQ_SENSOR_INFO = 0x25,  // host -> gw: [0x25, mac(8)]
     OWS_SUB_SENSOR_DEBUG = 0x26,     // gw -> host: [0x26, time_be64(8), mac(8), len(1), data(len), rssi(1)]
     OWS_SUB_GW_BOOT = 0x27,          // gw -> host: [0x27, reset_source(1), radio_ok(1)]
