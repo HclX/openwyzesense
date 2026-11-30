@@ -44,8 +44,7 @@ typedef struct {
     // ota_end: the update is over and the gateway told (or that failed); status OTA_DONE_* (OK: run the new image)
     void (*ota_end)(void *ctx, uint8_t status);
     // ows_info (optional): fill board_id, running version, slot (-1 if single-image), confirmed, ota_window
-    bool (*ows_info)(void *ctx, uint32_t *board_id, uint32_t *version, int8_t *slot, bool *confirmed,
-                     bool *ota_window);
+    bool (*ows_info)(void *ctx, uint32_t *board_id, uint32_t *version, int8_t *slot, bool *confirmed, bool *ota_window);
 } sensor_io_t;
 
 typedef struct {
@@ -121,7 +120,7 @@ typedef struct {
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];
-    struct {               // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + 120 s retriggerable clear
+    struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + 120 s retriggerable clear
         bool active;
         bool pin_high;
         uint8_t idx;

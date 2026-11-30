@@ -416,7 +416,8 @@ static void send_enc_downlink(sensor_t *s, const uint8_t *pt, size_t pt_len, uin
 
 static void test_truncated_payloads(void)
 {
-    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, fake_ota_offer, fake_ota_write, NULL, NULL, NULL};
+    static const sensor_io_t io = {on_tx,          on_joined,      NULL, NULL, NULL,
+                                   fake_ota_offer, fake_ota_write, NULL, NULL, NULL};
     sensor_config_t cfg = {SENSOR_CONTACT_V1, MAC8("77FFFF03"), 0x10, {0}, 0, 0, 0};
     sensor_t s;
     sensor_init(&s, &cfg, &io);
@@ -459,7 +460,8 @@ static void test_truncated_payloads(void)
 
 static void test_handshake_and_queue_edge_cases(void)
 {
-    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, fake_ota_offer, fake_ota_write, NULL, NULL, NULL};
+    static const sensor_io_t io = {on_tx,          on_joined,      NULL, NULL, NULL,
+                                   fake_ota_offer, fake_ota_write, NULL, NULL, NULL};
     sensor_config_t cfg = {SENSOR_CONTACT_V1, MAC8("77FFFF04"), 0x10, {0}, 0, 0, 0};
     sensor_t s;
     uint8_t pt[48];

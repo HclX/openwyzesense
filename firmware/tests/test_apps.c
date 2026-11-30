@@ -1982,8 +1982,8 @@ static void test_ows_sensor_info(void)
         CHECK(info->p[9] == APP_OWS_INFO);
         CHECK(!memcmp(info->p + 10, sensor_app.sensor.cfg.mac, 8));
         CHECK(info->p[18] == 0x01);
-        uint32_t brd = (uint32_t)info->p[25] << 24 | (uint32_t)info->p[26] << 16 |
-                       (uint32_t)info->p[27] << 8 | info->p[28];
+        uint32_t brd =
+            (uint32_t)info->p[25] << 24 | (uint32_t)info->p[26] << 16 | (uint32_t)info->p[27] << 8 | info->p[28];
         CHECK(brd != 0);
     }
 

@@ -1132,7 +1132,7 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             for (int i = 0; i < 8; i++) {
                 out[i] = (uint8_t)(t >> (56 - 8 * i));
             }
-            memcpy(out + 8, pt + 1, 8);   // mac
+            memcpy(out + 8, pt + 1, 8);  // mac
             out[16] = plen;
             if (plen) {
                 memcpy(out + 17, pt + 10, plen);
