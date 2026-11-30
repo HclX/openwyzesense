@@ -1113,12 +1113,12 @@ static void test_gateway_announces_itself(void)
     CHECK(r && r->p[4] == (GW_FLAG_ANNOUNCE | GW_FLAG_OTA));
     air0 = host_n_air;
     pair(true);  // paired again, by the button
-    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x01", 5));
-    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == A6_OURS_OTA);
+    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x03", 5));
+    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == (A6_OURS_OTA | A6_OURS_INFO));
     CHECK(strstr(sn_text, "joined") && strstr(sn_text, ", gateway ours"));
     host_boot(sn);  // kept with the join
     run(100);
-    CHECK(say("info", "gw ours 0001", 200));
+    CHECK(say("info", "gw ours 0003", 200));
     CHECK(say("leave", "ok", 200));
     CHECK(!sensor_app.sensor.gw_ours);
 }
@@ -1944,6 +1944,57 @@ static void test_battery_under_load(void)
     sn->tx_sag_mv = 0;
 }
 
+static const pkt_t *find_ows_event(size_t from, uint8_t sub)
+{
+    for (size_t i = from; i < n_got; i++) {
+        if (got[i].cmd == HOST_OWS_RSP && got[i].n >= 1 && got[i].p[0] == sub) {
+            return &got[i];
+        }
+    }
+    return NULL;
+}
+
+static void test_ows_sensor_info(void)
+{
+    boot_world();
+    handshake();
+    CHECK(say("type contact", "ok", 200));
+    // 1. Flag off (R3): pairing and normal A1 emit no OWS_SUB_SENSOR_INFO
+    size_t pk0 = n_got;
+    pair_as(false, SENSOR_CONTACT_V1);
+    run(2500);
+    CHECK(!sensor_app.sensor.gw_ours);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) == NULL);
+
+    // 2. Turn ANNOUNCE on and request info via OWS_SUB_REQ_SENSOR_INFO: next A1 -> B0 latches gw_ours and triggers 0xC4
+    const pkt_t *rf = ows_call(OWS_SUB_FLAGS, "\0\0\0\x08", 4);  // GW_FLAG_ANNOUNCE
+    CHECK(rf && rf->p[4] == GW_FLAG_ANNOUNCE);
+    uint8_t req[2] = {(uint8_t)sensor_app.sensor.short_addr, (uint8_t)(sensor_app.sensor.short_addr >> 8)};
+    const pkt_t *rr = ows_call(OWS_SUB_REQ_SENSOR_INFO, req, sizeof req);
+    CHECK(rr && rr->n >= 2 && rr->p[1] == 0);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(5000);
+    CHECK(sensor_app.sensor.gw_ours);
+    const pkt_t *info = find_ows_event(pk0, OWS_SUB_SENSOR_INFO);
+    CHECK(info != NULL && info->n == 32);
+    if (info && info->n == 32) {
+        CHECK(info->p[9] == APP_OWS_INFO);
+        CHECK(!memcmp(info->p + 10, sensor_app.sensor.cfg.mac, 8));
+        CHECK(info->p[18] == 0x01);
+        uint32_t brd =
+            (uint32_t)info->p[25] << 24 | (uint32_t)info->p[26] << 16 | (uint32_t)info->p[27] << 8 | info->p[28];
+        CHECK(brd != 0);
+    }
+
+    // 3. Short-press / console "ota" emits OWS_SUB_SENSOR_INFO with ota_window bit (1 << 4)
+    pk0 = n_got;
+    CHECK(say("ota", "ok", 200));
+    run(9000);
+    const pkt_t *info2 = find_ows_event(pk0, OWS_SUB_SENSOR_INFO);
+    CHECK(info2 != NULL && info2->n == 32 && (info2->p[19] & (1u << 4)));
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -1980,6 +2031,7 @@ int main(void)
     test_ota_off_and_not_a_slot_image();
     test_sniffer_max_frame();
     test_sensor_app_edge_cases();
+    test_ows_sensor_info();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

@@ -136,6 +136,12 @@ void gateway_app_init(gateway_app_t *a)
     // behind its host's back (the watchdog, the radio recovery, #85) fixes its clock without a new handshake
     a->gw.time_req_armed = true;
     a->gw.next_time_req_ms = a->gw.now_ms + 300;
+    uint8_t boot_p[3] = {OWS_SUB_GW_BOOT, chip_reset_source(), a->radio_ok ? 1u : 0u};
+    uint8_t pkt[16];
+    size_t n = host_build(pkt, HOST_OWS_RSP, boot_p, sizeof boot_p, true);
+    if (n) {
+        uart_write(pkt, n);
+    }
 }
 
 uint32_t gateway_app_step(gateway_app_t *a)

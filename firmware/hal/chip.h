@@ -30,6 +30,9 @@ void chip_reset(void);
 void chip_watchdog_start(uint32_t timeout_ms);
 void chip_watchdog_feed(void);
 
+// Hardware reset reason (CC13x0 SysCtrlResetSourceGet(): 0=PWR_ON, 1=PIN, 2=VDDS, 3=VDD, 4=VDDR, 5=CLK, 6=SYSRESET, 7=WARM/WDT).
+uint8_t chip_reset_source(void);
+
 // True when the chip's CCFG enables the ROM serial bootloader ((BL_CONFIG >> 24) == 0xC5).
 bool chip_can_enter_sbl(void);
 

@@ -441,7 +441,7 @@ static void send_pending(gateway_t *gw, gw_pending_t *p)
         case PEND_JOIN_DONE: {
             size_t n = app_build_join_done(pt, p->data, gw->clock_ms);
             if (gw->flags & GW_FLAG_ANNOUNCE) {
-                n = app_mark_ours(pt, n, gw->flags & GW_FLAG_OTA ? A6_OURS_OTA : 0);
+                n = app_mark_ours(pt, n, A6_OURS_INFO | (gw->flags & GW_FLAG_OTA ? A6_OURS_OTA : 0));
             }
             send_data(gw, (uint16_t)p->dst, pt, n);
             break;
@@ -1105,6 +1105,42 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             ota_finish_target(gw, src, mac, pt[9]);
             break;
         }
+        case APP_OWS_INFO: {
+            if (n < 22) {
+                break;
+            }
+            uint8_t out[31];
+            uint64_t t = gw->clock_ms;
+            for (int i = 0; i < 8; i++) {
+                out[i] = (uint8_t)(t >> (56 - 8 * i));
+            }
+            memcpy(out + 8, pt, 22);
+            out[30] = (uint8_t)rssi;
+            ows_send(gw, OWS_SUB_SENSOR_INFO, out, sizeof out);
+            break;
+        }
+        case APP_OWS_DEBUG: {
+            if (n < 10) {
+                break;
+            }
+            uint8_t plen = pt[9];
+            if (plen > 18 || n < (size_t)(10 + plen)) {
+                break;
+            }
+            uint8_t out[36];
+            uint64_t t = gw->clock_ms;
+            for (int i = 0; i < 8; i++) {
+                out[i] = (uint8_t)(t >> (56 - 8 * i));
+            }
+            memcpy(out + 8, pt + 1, 8);  // mac
+            out[16] = plen;
+            if (plen) {
+                memcpy(out + 17, pt + 10, plen);
+            }
+            out[17 + plen] = (uint8_t)rssi;
+            ows_send(gw, OWS_SUB_SENSOR_DEBUG, out, (size_t)(18 + plen));
+            break;
+        }
         default:
             break;
     }
@@ -1193,7 +1229,19 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
             send_pending(gw, p);
         } else if (time_sync) {
             uint8_t pt[APP_MAX_PAYLOAD];
-            send_data(gw, (uint16_t)m.src, pt, app_build_time_sync(pt, gw->clock_ms));
+            size_t n = app_build_time_sync(pt, gw->clock_ms);
+            if (gw->flags & GW_FLAG_ANNOUNCE) {
+                uint16_t feats = A6_OURS_INFO | (gw->flags & GW_FLAG_OTA ? A6_OURS_OTA : 0);
+                for (size_t i = 0; i < gw->n_sensors; i++) {
+                    if (gw->sensors[i].short_addr == (uint16_t)m.src && (gw->info_req_bits & (1ull << i))) {
+                        feats |= B0_REQ_INFO;
+                        gw->info_req_bits &= ~(1ull << i);
+                        break;
+                    }
+                }
+                n = app_mark_ours(pt, n, feats);
+            }
+            send_data(gw, (uint16_t)m.src, pt, n);
         }
     } else if (m.type == MAC_DATA && m.ack_req) {
         uint8_t pt[APP_MAX_PAYLOAD];
@@ -1626,6 +1674,21 @@ static void ows_command(gateway_t *gw, const host_pkt_t *h)
         case OWS_SUB_ADDR_RANGE:
             addr_range_command(gw, sub, sub_len);
             break;
+        case OWS_SUB_REQ_SENSOR_INFO: {
+            uint8_t st = GW_CCFG_REFUSED;
+            if (sub_len == 2) {
+                uint16_t sa = (uint16_t)(sub[0] | sub[1] << 8);
+                for (size_t i = 0; i < gw->n_sensors; i++) {
+                    if (gw->sensors[i].short_addr == sa) {
+                        gw->info_req_bits |= (1ull << i);
+                        st = GW_CCFG_OK;
+                        break;
+                    }
+                }
+            }
+            ows_send(gw, OWS_SUB_REQ_SENSOR_INFO, &st, 1);
+            break;
+        }
         default:
             break;
     }

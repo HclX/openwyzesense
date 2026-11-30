@@ -72,7 +72,9 @@ size_t app_build_join_done(uint8_t *pt, const uint8_t status[2], uint64_t time_m
 
 size_t app_mark_ours(uint8_t *pt, size_t n, uint16_t features)
 {
-    (void)n;
+    if (n < 11) {
+        memset(pt + n, 0, 11 - n);
+    }
     pt[11] = 'O', pt[12] = 'W', pt[13] = A6_OURS_VERSION;
     pt[14] = (uint8_t)(features >> 8), pt[15] = (uint8_t)features;
     return 16;

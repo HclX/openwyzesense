@@ -111,6 +111,7 @@ bool radio_rx_start(void)
         return true;
     }
     rx_queue_init();
+    phy_cmd_rx.status = 0;
     phy_cmd_rx.pQueue = &rx_queue;
     phy_cmd_rx.pOutput = (uint8_t *)&rx_stats;
     phy_cmd_rx.pktConf.bRepeatOk = 1;  // keep receiving after each frame
@@ -160,9 +161,14 @@ void radio_rx_stop(void)
 
 // #85: the radio core also froze in receive (the house dongle, once in ~8 h: the receive command ACTIVE, nothing
 // received for 18 minutes, the host link alive). A live core ends a graceful stop within ms; a frozen one never.
+// Also re-run CMD_FS so a synthesizer/PLL unlock or RF core power-down is healed within 60 s.
 bool radio_rx_check(void)
 {
     if (!rx_stop_ended()) {
+        return false;
+    }
+    phy_cmd_fs.status = 0;
+    if (!(RF_runCmd(rf, (RF_Op *)&phy_cmd_fs, RF_PriorityNormal, NULL, 0) & RF_EventLastCmdDone)) {
         return false;
     }
     return radio_rx_start();
@@ -171,7 +177,7 @@ bool radio_rx_check(void)
 
 bool radio_poll(radio_frame_t *out)
 {
-    if (rx_on && rx_ended) {  // the receive command ended by itself (an error): receiving again
+    if (rf && (!rx_on || rx_ended)) {  // the receive command ended by itself or failed to restart: receiving again
         rx_on = false;
         (void)radio_rx_start();
     }

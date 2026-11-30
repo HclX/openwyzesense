@@ -27,6 +27,8 @@ typedef struct {
     uint32_t last_loaded_mv;  // the last frame's alone: for decisions (the OTA gate)
     bool have_loaded;
     uint8_t low_streak;  // loaded readings in a row below LOW_BAT_WARN_MV
+    uint16_t dbg_tx_min_mv, dbg_tx_post_mv, dbg_tx_count;
+    uint32_t next_bat_debug_ms;
     char line[64];
     size_t n_line;
     sensor_input_t in[INPUT_COUNT];
