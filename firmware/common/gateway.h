@@ -165,7 +165,7 @@ typedef struct {
     bool beacon_due;          // a beacon request heard, its beacon not sent yet
     bool ccfg_armed;          // OWS_SUB_CCFG step 1 done, until ccfg_until
     bool history_seen;
-    bool usb_hid;  // Wyze USB dongle CH554 bridge: refuses OWS_SUB_ENTER_SBL; CH554 handles 0x4312 in HW
+    bool usb_hid;            // Wyze USB dongle CH554 bridge: refuses OWS_SUB_ENTER_SBL; CH554 handles 0x4312 in HW
     uint64_t info_req_bits;  // per-sensor RAM bit: send B0_REQ_INFO on next 0xB0 (OWS_SUB_REQ_SENSOR_INFO)
 } gateway_t;
 
