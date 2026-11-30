@@ -251,8 +251,42 @@ static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap
     (void)ctx, (void)frame, (void)len, (void)gap_us;
 #else
     radio_tx(frame, len, gap_us);
-    battery_loaded(ctx, radio_tx_min_mv());
+    uint32_t tx_min = radio_tx_min_mv();
+    battery_loaded(ctx, tx_min);
+    sensor_app_t *a = ctx;
+    a->dbg_tx_count++;
+    a->dbg_tx_min_mv = (uint16_t)tx_min;
+    a->dbg_tx_post_mv = (uint16_t)chip_battery_mv();
 #endif
+}
+
+#ifndef OWS_BAT_DEBUG
+#define OWS_BAT_DEBUG 0
+#endif
+#ifndef OWS_BAT_DEBUG_MS
+#define OWS_BAT_DEBUG_MS 30000u  // 30 seconds between battery profiler debug packets
+#endif
+
+static void send_bat_debug(sensor_app_t *a, uint32_t delay_ms)
+{
+    uint8_t d[16] = {0};
+    uint32_t idle = chip_battery_mv();
+    int t = chip_temperature_c();
+    uint32_t fmin = chip_flash_min_mv();
+    d[0] = 0x01;  // battery profiler tag
+    d[1] = (uint8_t)(idle >> 8);
+    d[2] = (uint8_t)idle;
+    d[3] = (uint8_t)(a->dbg_tx_min_mv >> 8);
+    d[4] = (uint8_t)a->dbg_tx_min_mv;
+    d[5] = (uint8_t)(a->dbg_tx_post_mv >> 8);
+    d[6] = (uint8_t)a->dbg_tx_post_mv;
+    d[7] = (uint8_t)(fmin >> 8);
+    d[8] = (uint8_t)fmin;
+    d[9] = (uint8_t)(a->dbg_tx_count >> 8);
+    d[10] = (uint8_t)a->dbg_tx_count;
+    d[11] = (uint8_t)(int8_t)t;
+    d[12] = (uint8_t)((a->sensor.low_battery ? 1u : 0u) | (a->have_loaded ? 2u : 0u));
+    sensor_send_debug(&a->sensor, d, sizeof d, delay_ms, a->now_ms);
 }
 
 // Non-blocking LED patterns on battery boards (DESIGN.md §9.1, matching stock Ssf_ledBlink(period_ms, count));
@@ -370,6 +404,18 @@ static void ota_end(void *ctx, uint8_t status)
     chip_reset();  // the boot selector takes the new image, on probation
 }
 
+static bool get_ows_info(void *ctx, uint32_t *board_id, uint32_t *version, int8_t *slot, bool *confirmed,
+                         bool *ota_window)
+{
+    const sensor_app_t *a = ctx;
+    *board_id = boot_board();
+    *version = boot_running_version();
+    *slot = (int8_t)boot_running_slot();
+    *confirmed = a->confirmed;
+    *ota_window = a->ota_window;
+    return true;
+}
+
 static void print_frame(const radio_frame_t *f)
 {
     static const char hex[] = "0123456789abcdef";
@@ -436,6 +482,7 @@ static void on_input(sensor_app_t *a, int input, bool level)
         uart_puts("button short\r\n");
         ota_open_window(a);
         sensor_check_in(&a->sensor, a->now_ms);
+        sensor_request_ows_info(&a->sensor, 2000, a->now_ms);
     }
 }
 
@@ -688,6 +735,9 @@ static bool command(sensor_app_t *a, char *line)
     } else if (!strcmp(line, "ota")) {
         ota_open_window(a);
         sensor_check_in(s, now);
+        sensor_request_ows_info(s, 2000, now);
+    } else if (!strcmp(line, "debug")) {
+        send_bat_debug(a, 0);
     } else if (!strcmp(line, "bat")) {  // the battery at rest and under load (#75), and the low-battery flag
         char out[96];
         snprintf(out, sizeof out, "bat idle %lu loaded %lu low %d last %lu flash %lu min %lu\r\n",
@@ -748,7 +798,7 @@ static bool command(sensor_app_t *a, char *line)
 void sensor_app_init(sensor_app_t *a)
 {
     static const char hex[] = "0123456789ABCDEF";
-    sensor_io_t io = {radio_send, on_joined, NULL, save, a, ota_offer, ota_write, ota_check, ota_end};
+    sensor_io_t io = {radio_send, on_joined, NULL, save, a, ota_offer, ota_write, ota_check, ota_end, get_ows_info};
     sensor_config_t cfg = {OWS_SENSOR_TYPE, {'7', '7', 'F', 'E'}, 0, {0}, OWS_PAN, 0, 0};
     uint64_t ieee = chip_ieee();
 
@@ -756,6 +806,7 @@ void sensor_app_init(sensor_app_t *a)
     a->event_pull = INPUT_PULL_DEFAULT;
     boot_running_take_attempt();  // a new OTA image on probation: one of its boots used up
     a->now_ms = clock_now_ms();
+    a->next_bat_debug_ms = a->now_ms + 5000u;
     // the MAC: where the board keeps it (a stock sensor: in the CCFG), else from the chip's IEEE address
     bool got_mac = board_mac(cfg.mac);
     if (!got_mac) {
@@ -807,6 +858,8 @@ void sensor_app_init(sensor_app_t *a)
     }
     if (!a->confirmed && a->joined_at_boot) {
         sensor_status(&a->sensor, a->now_ms);  // an ACK to confirm on
+    } else if (a->confirmed && a->joined_at_boot && a->sensor.gw_ours) {
+        sensor_request_ows_info(&a->sensor, 2000, a->now_ms);
     }
 }
 
@@ -880,11 +933,18 @@ uint32_t sensor_app_step(sensor_app_t *a)
         input_wait = long_wait;
     }
     sensor_tick(s, a->now_ms);
+#if OWS_BAT_DEBUG
+    if (s->state == SENSOR_JOINED && (int32_t)(a->now_ms - a->next_bat_debug_ms) >= 0) {
+        a->next_bat_debug_ms = a->now_ms + OWS_BAT_DEBUG_MS;
+        send_bat_debug(a, 0);
+    }
+#endif
     // confirmed once it has run a while and, if it was on a network, talked to its gateway (an ACK)
     if (!a->confirmed && a->now_ms >= CONFIRM_MS && (!a->joined_at_boot || s->acks)) {
         a->confirmed = boot_running_confirm();
         if (a->confirmed) {
             uart_puts("image confirmed\r\n");
+            sensor_request_ows_info(s, 1500, a->now_ms);
         }
     }
     // The receiver only while the sensor expects something (sensor_listening), then sleep until its next event:
@@ -907,5 +967,13 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (a->led_edges && a->led_at - a->now_ms < wait) {
         wait = a->led_at - a->now_ms;
     }
+#if OWS_BAT_DEBUG
+    if (s->state == SENSOR_JOINED && (int32_t)(a->next_bat_debug_ms - a->now_ms) > 0 &&
+        a->next_bat_debug_ms - a->now_ms < wait) {
+        wait = a->next_bat_debug_ms - a->now_ms;
+    } else if (s->state == SENSOR_JOINED && (int32_t)(a->next_bat_debug_ms - a->now_ms) <= 0) {
+        wait = 0;
+    }
+#endif
     return input_wait < wait ? input_wait : wait;
 }

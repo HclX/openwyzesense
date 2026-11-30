@@ -11,6 +11,7 @@
 #include DeviceFamily_constructPath(driverlib/ioc.h)
 #include DeviceFamily_constructPath(driverlib/prcm.h)
 #include DeviceFamily_constructPath(driverlib/rfc.h)
+#include DeviceFamily_constructPath(driverlib/sys_ctrl.h)
 #include DeviceFamily_constructPath(driverlib/watchdog.h)
 #include DeviceFamily_constructPath(inc/hw_aon_batmon.h)
 #include DeviceFamily_constructPath(inc/hw_ccfg.h)
@@ -27,6 +28,11 @@
 uint64_t chip_ieee(void)
 {
     return (uint64_t)HWREG(FCFG1_BASE + FCFG1_O_MAC_15_4_1) << 32 | HWREG(FCFG1_BASE + FCFG1_O_MAC_15_4_0);
+}
+
+uint8_t chip_reset_source(void)
+{
+    return (uint8_t)SysCtrlResetSourceGet();
 }
 
 static void batmon_on(void)

@@ -58,6 +58,10 @@ enum {
     OWS_SUB_OTA_DONE = 0x13,    // gw -> host: [0x13, mac(8), status(1), version_be32(4)] (14 B)
     OWS_SUB_OVERHEARD = 0x20,   // gw -> host (GW_FLAG_ROAM): [0x20, short_le16, <0x5319 payload>], not resent
     OWS_SUB_ADDR_RANGE = 0x23,  // [] or [first_le16, last_le16] -> [0x23, status, first_le16, last_le16]
+    OWS_SUB_SENSOR_INFO = 0x24,  // gw -> host: [0x24, time_be64(8), pt[0..22](22), rssi(1)] (32 B)
+    OWS_SUB_REQ_SENSOR_INFO = 0x25,  // host -> gw: [0x25, mac(8)]
+    OWS_SUB_SENSOR_DEBUG = 0x26,     // gw -> host: [0x26, time_be64(8), mac(8), len(1), data(len), rssi(1)]
+    OWS_SUB_GW_BOOT = 0x27,          // gw -> host: [0x27, reset_source(1), radio_ok(1)]
 };
 
 enum {
