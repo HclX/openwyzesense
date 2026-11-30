@@ -25,7 +25,7 @@ pytestmark = pytest.mark.skipif(
     reason="transmits: set OWS_HW=1 and OWS_HW_TX=1 (with the user's permission)",
 )
 
-A6_OURS_SECURE = 1 << 1  # firmware/common/wyze_app.h
+A6_OURS_SECURE = 1 << 3  # firmware/common/wyze_app.h
 CONTACT = 0x01
 
 
