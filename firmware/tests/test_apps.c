@@ -1133,8 +1133,8 @@ static void test_gateway_announces_itself(void)
     handshake();
     size_t air0 = host_n_air;
     pair(false);
-    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x00", 5));  // on by default (#28), no features yet
-    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == 0);
+    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x02", 5));  // on by default (#28), A6_OURS_INFO
+    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == A6_OURS_INFO);
 
     const pkt_t *r = ows_call(OWS_SUB_FLAGS, "\0\0\0\0", 4);  // the host turns it off: stock
     CHECK(r && r->p[4] == 0);
@@ -1221,7 +1221,7 @@ static void test_secure_link(void)
     size_t air0 = host_n_air;
     pair(false);
     uint8_t a6[16];
-    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x02", 5));  // ours, A6_OURS_SECURE
+    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x0a", 5));  // ours, A6_OURS_INFO | A6_OURS_SECURE
     run(10000);
     // the key came after the A6, the sensor said hello, and the session is up
     CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
@@ -2152,6 +2152,8 @@ static void test_ows_sensor_info(void)
     handshake();
     CHECK(say("type contact", "ok", 200));
     // 1. Flag off (R3): pairing and normal A1 emit no OWS_SUB_SENSOR_INFO
+    const pkt_t *r0 = ows_call(OWS_SUB_FLAGS, "\0\0\0\0", 4);
+    CHECK(r0 && r0->p[4] == 0);
     size_t pk0 = n_got;
     pair_as(false, SENSOR_CONTACT_V1);
     run(2500);
