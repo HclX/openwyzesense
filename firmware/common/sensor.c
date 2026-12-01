@@ -23,8 +23,8 @@
 #define HEARTBEAT_V1_MS     (240u * 60 * 1000)  // A1 every 4 h: v1 motion (7 days of the house dongle's log)
 #define HEARTBEAT_MS        (120u * 60 * 1000)  // every 2 h: leak, climate, v2 motion
 #define PIR_BUCKET_MS       10000u              // stock motion_v1: twelve 10 s PIR pulse buckets
-#define PIR_SUMMARY_MS      120000u             // stock motion_v1: 0xAB summary every 120 s while motion is active
-#define PIR_CLEAR_MS        120000u             // stock motion_v1: 0xA2 (0) clear 120 s after last PIR pulse
+#define PIR_SUMMARY_MS      120000u             // stock motion_v1 v0.0.0.25: 0xAB summary every 120 s while active
+#define PIR_CLEAR_MS        40000u              // stock motion_v1: 0xA2 (0) clear 40 s (0x28) after last PIR pulse
 #define CLIMATE_DELTA_CENTI 50                  // E8 when temperature moves 0.5 degC ...
 #define CLIMATE_DELTA_HUM   3                   // ... or humidity 3 % from the last E8 sent
 // OTA (common/ota.h): after a block request is ACKed, poll for the block (the gateway fetches it from its host)
@@ -359,6 +359,11 @@ void sensor_join(sensor_t *s, uint32_t now)
     start_scan(s, now);
 }
 
+static uint32_t pir_clear_ms(const sensor_t *s)
+{
+    return s->pir.clear_ms ? s->pir.clear_ms : PIR_CLEAR_MS;
+}
+
 static void pir_rotate_buckets(sensor_t *s, uint32_t now)
 {
     while ((int32_t)(now - s->pir.bucket_at) >= 0) {
@@ -383,7 +388,7 @@ static void pir_tick(sensor_t *s, uint32_t now)
     }
     if ((int32_t)(now - s->pir.clear_at) >= 0) {
         if (s->pir.pin_high) {
-            s->pir.clear_at = now + PIR_CLEAR_MS;
+            s->pir.clear_at = now + pir_clear_ms(s);
         } else {
             s->pir.active = false;
             s->state_byte = 0;
@@ -411,7 +416,7 @@ void sensor_pir(sensor_t *s, bool active, uint32_t now)
         memset(s->pir.buckets, 0, sizeof s->pir.buckets);
         s->pir.bucket_at = now + PIR_BUCKET_MS;
         s->pir.summary_at = now + PIR_SUMMARY_MS;
-        s->pir.clear_at = now + PIR_CLEAR_MS;
+        s->pir.clear_at = now + pir_clear_ms(s);
         s->state_byte = 1;
         queue_report(s, APP_EVENT, now);
         return;
@@ -420,7 +425,7 @@ void sensor_pir(sensor_t *s, bool active, uint32_t now)
     if (s->pir.pulses < 255u) {
         s->pir.pulses++;
     }
-    s->pir.clear_at = now + PIR_CLEAR_MS;
+    s->pir.clear_at = now + pir_clear_ms(s);
 }
 
 static uint32_t heartbeat_ms(const sensor_t *s)
@@ -659,6 +664,9 @@ static bool on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             s->clock_ms = 0;
             for (int i = 3; i < 9; i++) {
                 s->clock_ms = s->clock_ms << 8 | pt[i];
+            }
+            if (n >= 10 && pt[9]) {  // stock motion_v1 (0x406c): B0[9] is PIR clear timeout in seconds (0x28 = 40 s)
+                s->pir.clear_ms = (uint32_t)pt[9] * 1000u;
             }
             uint16_t feats = 0;
             if (app_is_ours(pt, n, &feats)) {

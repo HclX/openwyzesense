@@ -51,7 +51,10 @@ typedef struct {
     uint8_t cfg_type;            // NV_CFG (0x21): overridden SENSOR_* type (0: board default OWS_SENSOR_TYPE)
     bool event_invert;           // NV_CFG (0x21): flip INPUT_EVENT active level
     int event_pull;              // NV_CFG (0x21): BOARD_PULL_* or INPUT_PULL_DEFAULT (-1)
-    uint16_t event_debounce_ms;  // NV_CFG (0x21): INPUT_EVENT debounce in ms (0: default DEBOUNCE_MS)
+    uint16_t event_debounce_ms;  // NV_CFG (0x21): INPUT_EVENT debounce in ms (0: board default)
+    bool event_powered;          // current state of input_set_event_power()
+    bool event_blanked;          // INPUT_EVENT masked during/after RF TX (SENSOR_MOTION_V1)
+    uint32_t event_blank_until;  // ms deadline to re-enable INPUT_EVENT IRQs
     struct {                     // a re-pairing of a joined sensor: its network, back if the new join fails
         bool active;
         uint16_t pan, coord, short_addr, counter;

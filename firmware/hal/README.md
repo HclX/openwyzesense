@@ -12,7 +12,7 @@ What the apps (`apps/`) may use of the hardware, and nothing else: a board imple
 | `nv_page.h` | raw read/write/erase access to Flash Page 30 (`0x1E000–0x1EFFF`), backing our `OWNV` log-structured store (`common/nvstore.h`, `docs/design/nv-format.md`) |
 | `ccfg.h` | the chip's CCFG, the one built in, and putting the built-in one back (`common/ccfg_check.h`: what makes a CCFG safe) |
 | `boot.h` | dual-slot OTA flash operations (`boot_running_slot`, `boot_running_take_attempt`, `boot_running_confirm`, and inactive-slot erase/write/validation via `common/boot_slot.h`) |
-| `input.h` | the sensor's switch (reed / PIR, with configurable pull) and button, as logical levels; edges wake `clock_wait()` (the app debounces) |
+| `input.h` | the sensor's switch (reed / PIR, with configurable pull, optional power/enable pin, and IRQ masking for RF-TX blanking) and button, as logical levels; edges wake `clock_wait()` (the app debounces) |
 
 Implementations:
 

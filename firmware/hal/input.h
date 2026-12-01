@@ -17,3 +17,11 @@ bool input_level(int input);
 // Overrides INPUT_EVENT polarity (invert flips the board's default active level) and internal resistor pull
 // (BOARD_PULL_UP / BOARD_PULL_NONE / BOARD_PULL_DOWN, or INPUT_PULL_DEFAULT for the board's default).
 void input_configure_event(bool invert, int pull);
+
+// Enables or disables the event input's hardware power/enable pin (e.g. PIR front-end power on wyze_motion_v1);
+// no-op on boards without one.
+void input_set_event_power(bool on);
+
+// Enables or disables hardware pin interrupts on INPUT_EVENT (and its alt pin), e.g. to blank RF TX coupling into
+// a PIR comparator; no-op if INPUT_EVENT is not present.
+void input_set_event_irq(bool enable);

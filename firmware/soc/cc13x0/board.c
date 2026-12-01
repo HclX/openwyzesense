@@ -51,6 +51,9 @@
 #ifndef BOARD_INPUT_EVENT_ALT_DIO
 #define BOARD_INPUT_EVENT_ALT_DIO -1
 #endif
+#ifndef BOARD_INPUT_EVENT_ENABLE_DIO
+#define BOARD_INPUT_EVENT_ENABLE_DIO (-1)
+#endif
 #ifndef BOARD_INPUT_EVENT_ACTIVE_LOW
 #define BOARD_INPUT_EVENT_ACTIVE_LOW 1
 #endif
@@ -77,7 +80,7 @@
 
 void clock_init(void);  // clock.c
 void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], const int pull[INPUT_COUNT],
-                int event_alt_dio);
+                int event_alt_dio, int event_enable_dio);
 
 const PINCC26XX_HWAttrs PINCC26XX_hwAttrs = {
     .intPriority = ~0,
@@ -194,7 +197,7 @@ void board_init(void)
 #else
     uart_init(BOARD_UART_RX, BOARD_UART_TX);
 #endif
-    input_init(input_dio, input_low, input_pull, BOARD_INPUT_EVENT_ALT_DIO);
+    input_init(input_dio, input_low, input_pull, BOARD_INPUT_EVENT_ALT_DIO, BOARD_INPUT_EVENT_ENABLE_DIO);
 }
 
 bool board_battery(void)

@@ -297,7 +297,7 @@ def test_c_sensor_and_python_nv_cfg_interop(tmp_path):
         proc.wait(timeout=3)
 
     exported = nvows.export(nv_path.read_bytes())
-    assert exported['cfg'] == {'type': '02', 'invert': False, 'pull': 'none', 'debounce_ms': 40}
+    assert exported['cfg'] == {'type': '02', 'invert': False, 'pull': 'none', 'debounce_ms': 50}
 
 
 def test_golden_vectors_are_current():
