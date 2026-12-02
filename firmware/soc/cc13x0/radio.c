@@ -24,6 +24,7 @@ static RF_Handle rf;
 static uint32_t tx_min_raw = UINT32_MAX;  // BATMON's lowest reading during the last frame (3.8 fixed-point V)
 static RF_CmdHandle rx_cmd;
 static bool rx_on;
+static bool rx_wanted;          // caller wants RX active (radio_rx_start vs radio_rx_stop)
 static volatile bool rx_ended;  // the receive command has ended (stopped, aborted, cancelled): rx_callback
 static uint32_t tx_stuck;       // transmits the radio core never finished (#85), since the start
 static uint8_t rx_buf[RX_ENTRIES * RX_ENTRY_SIZE] __attribute__((aligned(4)));
@@ -95,6 +96,9 @@ static void rx_callback(RF_Handle h, RF_CmdHandle ch, RF_EventMask e)
 bool radio_init(void)
 {
     RF_Params params;
+    rx_on = false;
+    rx_wanted = false;
+    rx_ended = false;
     RF_Params_init(&params);
     params.nInactivityTimeout = 2000;  // µs: with nothing to do (a sensor between events), the RF core
                                        // powers down; a gateway never stops receiving, so never
@@ -107,7 +111,8 @@ bool radio_init(void)
 
 bool radio_rx_start(void)
 {
-    if (rx_on) {
+    rx_wanted = true;
+    if (rx_on && !rx_ended) {
         return true;
     }
     rx_queue_init();
@@ -156,6 +161,7 @@ static bool rx_stop_ended(void)
 
 void radio_rx_stop(void)
 {
+    rx_wanted = false;
     (void)rx_stop_ended();
 }
 
@@ -177,7 +183,8 @@ bool radio_rx_check(void)
 
 bool radio_poll(radio_frame_t *out)
 {
-    if (rf && (!rx_on || rx_ended)) {  // the receive command ended by itself or failed to restart: receiving again
+    if (rf && rx_wanted &&
+        (!rx_on || rx_ended)) {  // the receive command ended by itself or failed to restart: receiving again
         rx_on = false;
         (void)radio_rx_start();
     }
