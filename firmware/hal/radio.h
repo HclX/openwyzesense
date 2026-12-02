@@ -7,6 +7,11 @@
 
 #define RADIO_MAX_FRAME 127  // MAC frame bytes we keep (longest seen: 45)
 
+// TI CC1310 915 MHz PA power settings (CMD_PROP_RADIO_DIV_SETUP.txPower / CMD_SET_TX_POWER.txPower)
+#define RADIO_TX_POWER_10DBM 0x38D3u  // +10 dBm (~13.4 mA, standard VDDR)
+#define RADIO_TX_POWER_12DBM 0xB818u  // +12 dBm (~17 mA, standard VDDR; stock climate_v2)
+#define RADIO_TX_POWER_14DBM 0xA73Fu  // +14 dBm (~24.5 mA, requires VDDR_HH; stock default)
+
 typedef struct {
     uint8_t frame[RADIO_MAX_FRAME];  // MAC frame, without the FCS (the radio checked it)
     uint8_t len;
@@ -31,6 +36,10 @@ bool radio_poll(radio_frame_t *out);
 
 // Number of frames dropped because radio_poll() fell behind.
 uint32_t radio_overruns(void);
+
+// Sets the transmit power register value (RADIO_TX_POWER_*; 0 restores RADIO_TX_POWER_14DBM). Safe before or after
+// radio_init().
+void radio_set_tx_power(uint16_t tx_power);
 
 // Sends one MAC frame (the radio adds PHR and FCS), starting no earlier than gap_us after the start of the
 // previous one (0: now). Blocks until sent, then receives (for the ACK).

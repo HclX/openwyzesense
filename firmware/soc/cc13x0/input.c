@@ -13,10 +13,11 @@ void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], 
 
 static PIN_State pin_state;
 static PIN_Handle pin_handle;
-static int dios[INPUT_COUNT] = {-1, -1};
+static int dios[INPUT_COUNT] = {-1, -1, -1, -1};
 static int alt_dio = -1;
 static int enable_dio = -1;
 static bool event_irq_on = true;
+static bool probe_enabled = true;
 static bool base_lows[INPUT_COUNT];
 static bool lows[INPUT_COUNT];
 static int base_pulls[INPUT_COUNT];
@@ -43,6 +44,7 @@ void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], 
     alt_dio = event_alt_dio;
     enable_dio = event_enable_dio;
     event_irq_on = true;
+    probe_enabled = true;
     for (int i = 0; i < INPUT_COUNT; i++) {
         dios[i] = dio[i];
         base_lows[i] = lows[i] = active_low[i];
@@ -89,6 +91,31 @@ void input_set_event_irq(bool enable)
     if (alt_dio >= 0 && alt_dio != dios[INPUT_EVENT]) {
         PIN_setConfig(pin_handle, PIN_BM_IRQ, PIN_ID(alt_dio) | irq);
     }
+    if (dios[INPUT_PROBE_PRESENT] >= 0) {
+        PIN_setConfig(pin_handle, PIN_BM_IRQ, PIN_ID(dios[INPUT_PROBE_PRESENT]) | irq);
+    }
+    if (dios[INPUT_PROBE_EVENT] >= 0 && probe_enabled) {
+        PIN_setConfig(pin_handle, PIN_BM_IRQ, PIN_ID(dios[INPUT_PROBE_EVENT]) | irq);
+    }
+}
+
+void input_set_probe_enabled(bool enable)
+{
+    if (enable == probe_enabled || !pin_handle || dios[INPUT_PROBE_EVENT] < 0) {
+        return;
+    }
+    probe_enabled = enable;
+    if (enable) {
+        uint32_t p = pulls[INPUT_PROBE_EVENT] == PULL_NONE   ? PIN_NOPULL
+                     : pulls[INPUT_PROBE_EVENT] == PULL_DOWN ? PIN_PULLDOWN
+                                                             : PIN_PULLUP;
+        uint32_t irq = event_irq_on ? PIN_IRQ_BOTHEDGES : PIN_IRQ_DIS;
+        PIN_setConfig(pin_handle, PIN_BM_INPUT_EN | PIN_BM_HYSTERESIS | PIN_BM_PULLING | PIN_BM_IRQ,
+                      PIN_ID(dios[INPUT_PROBE_EVENT]) | PIN_INPUT_EN | PIN_HYSTERESIS | p | irq);
+    } else {
+        PIN_setConfig(pin_handle, PIN_BM_INPUT_EN | PIN_BM_IRQ,
+                      PIN_ID(dios[INPUT_PROBE_EVENT]) | PIN_INPUT_DIS | PIN_IRQ_DIS);
+    }
 }
 
 void input_configure_event(bool invert, int pull)
@@ -114,7 +141,7 @@ bool input_present(int input)
 
 bool input_level(int input)
 {
-    if (!input_present(input)) {
+    if (!input_present(input) || (input == INPUT_PROBE_EVENT && !probe_enabled)) {
         return false;
     }
     bool high = PIN_getInputValue(dios[input]) != 0;

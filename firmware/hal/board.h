@@ -31,12 +31,15 @@ bool board_battery(void);
 // refused because the CH554 discards SBL replies unless it intercepted 0x4312 itself.
 bool board_usb_hid(void);
 
-// The sensor MAC (8 ASCII characters) the board keeps, as the stock sensors do in their CCFG; false if none or not
-// 8 hex digits (erased, zeroed), and then mac is left as it was.
+// The sensor MAC (8 ASCII characters) the board keeps, as the stock sensors do in CCFG (0x1FFCC) or Flash Page 29
+// (0x1D000); false if none or not 8 hex digits (erased, zeroed), and then mac is left as it was.
 bool board_mac(uint8_t mac[8]);
 
-// True on boards that store their factory sensor MAC in CCFG (BOARD_MAC_IN_CCFG).
+// True on boards that store their factory sensor MAC in flash (BOARD_MAC_IN_CCFG or BOARD_HAS_FACTORY_MAC).
 bool board_expects_mac(void);
+
+// The board's default CC1310 TX power register value (RADIO_TX_POWER_* in radio.h; 0: radio default +14 dBm).
+uint16_t board_tx_power(void);
 
 // Debugging a new board: the DIOs in mask become inputs (pull: BOARD_PULL_*); their levels (bit n: DIO n). The host
 // board: 0. Not for pins in use (the console, LEDs).
