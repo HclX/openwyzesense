@@ -379,7 +379,6 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
     int slot = boot_running_slot();
     o->slot = slot == 0 ? 1 : 0;  // the build for the slot not running
     const char *why = slot < 0                               ? "not a slot image"
-                      : !a->ota_window                       ? "no window"
                       : o->board_id != boot_board()          ? "another board"
                       : o->version <= boot_running_version() ? "not newer"
                       : mv < OTA_MIN_MV                      ? "battery low"

@@ -1676,10 +1676,9 @@ static void ows_command(gateway_t *gw, const host_pkt_t *h)
             break;
         case OWS_SUB_REQ_SENSOR_INFO: {
             uint8_t st = GW_CCFG_REFUSED;
-            if (sub_len == 2) {
-                uint16_t sa = (uint16_t)(sub[0] | sub[1] << 8);
-                for (size_t i = 0; i < gw->n_sensors; i++) {
-                    if (gw->sensors[i].short_addr == sa) {
+            if (sub_len == 8) {
+                for (size_t i = 0; i < gw->n_sensors && i < 64; i++) {
+                    if (!memcmp(gw->sensors[i].mac, sub, 8)) {
                         gw->info_req_bits |= (1ull << i);
                         st = GW_CCFG_OK;
                         break;

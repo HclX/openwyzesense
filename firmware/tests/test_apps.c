@@ -1027,8 +1027,7 @@ static void test_ota_battery(void)
     CHECK(sn->resets == 0 && sn->slot == 0 && strstr(sn_text, "ota stopped: battery low"));
 }
 
-// Refused: not newer than what runs; offered without a button press (no window), or when the window has closed.
-// Nothing written any time.
+// Refused: not newer than what runs. Accepted without a button press on a normal A1 check-in.
 static void test_ota_refused(void)
 {
     boot_ota_world(GW_FLAG_OTA);
@@ -1038,20 +1037,15 @@ static void test_ota_refused(void)
     CHECK(ota_result(30000) == OTA_DONE_REFUSED);
     CHECK(strstr(sn_text, "ota offer 9, slot B, 9000 bytes: not newer") && sn->flash_erases == 0);
 
+    // Buttonless OTA: a paired sensor with no button press takes a newer staged offer on its next A1 check-in.
     boot_ota_world(GW_FLAG_OTA);
-    pair(true);  // a long press pairs: no window
+    pair(true);
     run(15000);
-    CHECK(stage() == 0);
-    CHECK(say("status", "ok", 100));  // an A1, then its poll: the offer goes out
-    CHECK(ota_result(10000) == OTA_DONE_REFUSED);
-    CHECK(strstr(sn_text, "offer 11, slot B, 9000 bytes: no window") && sn->flash_erases == 0 && sn->slot == 0);
-
-    short_press();  // a window, unused for its 5 minutes
-    run(5 * 60000 + 1000);
     CHECK(!sensor_app.ota_window && stage() == 0);
-    CHECK(say("status", "ok", 100));
-    CHECK(ota_result(10000) == OTA_DONE_REFUSED);
-    CHECK(sn->flash_erases == 0 && sn->slot == 0);
+    CHECK(say("status", "ok", 100));  // an A1, then its poll: the offer goes out and is accepted
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(1000);
+    CHECK(sn->slot == 1 && running_version() == 11);
 }
 
 // R3: with GW_FLAG_OTA off, the gateway takes no offer and nothing changes on the air; a sensor that is no slot
@@ -1990,11 +1984,13 @@ static void test_ows_sensor_info(void)
     CHECK(!sensor_app.sensor.gw_ours);
     CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) == NULL);
 
-    // 2. Turn ANNOUNCE on and request info via OWS_SUB_REQ_SENSOR_INFO: next A1 -> B0 latches gw_ours and triggers 0xC4
+    // 2. Turn ANNOUNCE on and request info via OWS_SUB_REQ_SENSOR_INFO (8-byte MAC): next A1 -> B0 latches gw_ours and
+    // triggers 0xC4
     const pkt_t *rf = ows_call(OWS_SUB_FLAGS, "\0\0\0\x08", 4);  // GW_FLAG_ANNOUNCE
     CHECK(rf && rf->p[4] == GW_FLAG_ANNOUNCE);
-    uint8_t req[2] = {(uint8_t)sensor_app.sensor.short_addr, (uint8_t)(sensor_app.sensor.short_addr >> 8)};
-    const pkt_t *rr = ows_call(OWS_SUB_REQ_SENSOR_INFO, req, sizeof req);
+    const pkt_t *rr_bad = ows_call(OWS_SUB_REQ_SENSOR_INFO, "UNKNOWN1", 8);
+    CHECK(rr_bad && rr_bad->n >= 2 && rr_bad->p[1] == GW_CCFG_REFUSED);
+    const pkt_t *rr = ows_call(OWS_SUB_REQ_SENSOR_INFO, sensor_app.sensor.cfg.mac, 8);
     CHECK(rr && rr->n >= 2 && rr->p[1] == 0);
     pk0 = n_got;
     CHECK(say("status", "ok", 200));
