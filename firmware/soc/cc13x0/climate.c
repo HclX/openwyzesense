@@ -143,8 +143,8 @@ uint32_t climate_start(void)
     i2c_open();
     bool ok = i2c_write2(0x35u, 0x17u);  // SHTC3 Wakeup
     if (ok) {
-        CPUdelay(DELAY_500US_CYCLE);     // 0.5 ms wakeup settle (t_WAKEUP max = 240 us)
-        ok = i2c_write2(0x58u, 0xE0u);   // Measure RH first, normal mode, clock stretching disabled
+        CPUdelay(DELAY_500US_CYCLE);    // 0.5 ms wakeup settle (t_WAKEUP max = 240 us)
+        ok = i2c_write2(0x58u, 0xE0u);  // Measure RH first, normal mode, clock stretching disabled
     }
     if (!ok) {
         i2c_close(IOC_NO_IOPULL);

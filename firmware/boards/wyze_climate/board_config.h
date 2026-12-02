@@ -19,7 +19,7 @@
 #define BOARD_LED_ERROR_DIO           -1
 #define BOARD_INPUT_BUTTON_DIO        12  // pairing button (active low, internal pull-up)
 #define BOARD_INPUT_BUTTON_ACTIVE_LOW 1
-#define BOARD_INPUT_BUTTON_PULL       0  // BOARD_PULL_UP (matches stock 0x8005200C)
+#define BOARD_INPUT_BUTTON_PULL       0   // BOARD_PULL_UP (matches stock 0x8005200C)
 #define BOARD_CLIMATE_SDA_DIO         9   // I2C0 SDA -> SHTC3
 #define BOARD_CLIMATE_SCL_DIO         10  // I2C0 SCL -> SHTC3
 #define BOARD_CLIMATE_PWR_DIO         11  // SHTC3 VDD enable (active high, 0 uA when LOW)
