@@ -8,6 +8,7 @@
 #include "boot_slot.h"
 #include "ccfg.h"
 #include "chip.h"
+#include "climate.h"
 #include "clock.h"
 #include "input.h"
 #include "nv_page.h"
@@ -72,6 +73,10 @@ host_dev_t *host_add(const char *name, void *app, host_app_t fn)
     memcpy(d->ccfg_builtin, host_safe_ccfg, CCFG_SIZE);
     memset(d->flash, 0xFF, sizeof d->flash);
     d->event_pull = INPUT_PULL_DEFAULT;
+    d->no_input[INPUT_PROBE_EVENT] = true;
+    d->no_input[INPUT_PROBE_PRESENT] = true;
+    d->probe_enabled = true;
+    d->tx_power = RADIO_TX_POWER_14DBM;
     d->slot = -1;
     n_devs++;
     return d;
@@ -90,6 +95,9 @@ void host_boot(host_dev_t *d)
     d->event_pull = INPUT_PULL_DEFAULT;
     d->event_power = false;
     d->event_irq_enabled = true;
+    d->probe_enabled = true;
+    d->tx_power = d->default_tx_power ? d->default_tx_power : RADIO_TX_POWER_14DBM;
+    d->climate_powered = false;
     d->slot = -1;
     if (d->slots) {  // the boot selector
         boot_flash_t f = {.flash = d->flash};
@@ -423,6 +431,11 @@ bool board_expects_mac(void)
     return cur->has_mac;
 }
 
+uint16_t board_tx_power(void)
+{
+    return cur->default_tx_power;
+}
+
 uint64_t chip_ieee(void)
 {
     return cur->ieee;
@@ -608,6 +621,11 @@ uint32_t radio_overruns(void)
     return cur->overruns;
 }
 
+void radio_set_tx_power(uint16_t tx_power)
+{
+    cur->tx_power = tx_power ? tx_power : RADIO_TX_POWER_14DBM;
+}
+
 // As on the chip: starts no earlier than gap_us after the previous frame's start, and not before that frame has
 // ended; the receiver is off meanwhile and on again after it (for the ACK).
 bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
@@ -655,7 +673,13 @@ void host_input(host_dev_t *d, int input, bool level)
         return;
     }
     d->input[input] = level;
-    if (input != INPUT_EVENT || d->event_irq_enabled) {
+    bool wake = true;
+    if (input == INPUT_EVENT || input == INPUT_PROBE_PRESENT) {
+        wake = d->event_irq_enabled;
+    } else if (input == INPUT_PROBE_EVENT) {
+        wake = d->event_irq_enabled && d->probe_enabled;
+    }
+    if (wake) {
         d->woken = true;
     }
 }
@@ -667,7 +691,7 @@ bool input_present(int input)
 
 bool input_level(int input)
 {
-    if (!input_present(input)) {
+    if (!input_present(input) || (input == INPUT_PROBE_EVENT && !cur->probe_enabled)) {
         return false;
     }
     bool v = cur->input[input];
@@ -688,6 +712,42 @@ void input_set_event_power(bool on)
 void input_set_event_irq(bool enable)
 {
     cur->event_irq_enabled = enable;
+}
+
+void input_set_probe_enabled(bool enable)
+{
+    cur->probe_enabled = enable;
+}
+
+// --- climate sensor (hal/climate.h) ---
+
+bool climate_present(void)
+{
+    return cur->has_climate;
+}
+
+uint32_t climate_start(void)
+{
+    if (!cur->has_climate) {
+        return 0;
+    }
+    cur->climate_powered = true;
+    return 15u;
+}
+
+bool climate_finish(int16_t *centi_c, uint8_t *humidity)
+{
+    if (!cur->has_climate || !cur->climate_powered) {
+        return false;
+    }
+    cur->climate_powered = false;
+    cur->climate_reads++;
+    if (cur->climate_fail) {
+        return false;
+    }
+    *centi_c = cur->climate_centi_c;
+    *humidity = cur->climate_humidity;
+    return true;
 }
 
 // --- CCFG (hal/ccfg.h) ---

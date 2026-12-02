@@ -996,6 +996,9 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
                 break;
             }
             set_type(gw, src, pt[9]);
+            if ((gw->flags & GW_FLAG_DEDUP) && seen_lately(gw, src, pt, copy)) {
+                break;
+            }
             memcpy(out, pt, copy);
             out[copy] = (uint8_t)-rssi;
             host_send(gw, HOST_ALARM2, out, copy + 1u);

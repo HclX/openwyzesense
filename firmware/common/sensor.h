@@ -60,8 +60,8 @@ typedef struct {
 #define SENSOR_QUEUE_LEN 4
 
 typedef struct {
-    uint8_t msg;      // APP_STATUS / APP_EVENT / APP_CLIMATE
-    uint8_t data[3];  // state_byte (1B) or climate[3] (3B) captured when queued
+    uint8_t msg;      // APP_STATUS / APP_EVENT / APP_CLIMATE / APP_ALARM2 / APP_MOTION_SUMMARY
+    uint8_t data[3];  // state_byte (1B), climate[3] (3B), or leak[3] (wet, probe_wet, probe_available)
 } sensor_queued_t;
 
 typedef struct {
@@ -73,7 +73,8 @@ typedef struct {
     uint16_t counter;                 // message counter (A2/E8 advance it, A1 repeats it)
     uint8_t temp_raw, battery_raw;    // what the reports carry in bytes 10 / 11
     bool low_battery;                 // byte 12 (stock: set after 3 loaded readings below 2.625 V, FACTS.md R5)
-    uint8_t state_byte;               // A1/A2 data: open / active
+    uint8_t state_byte;               // A1/A2 data: open / active (leak v2 A1: probe_available)
+    uint8_t leak[3];                  // EA leak data: wet, probe_wet, probe_available
     uint8_t climate[3];               // E8 data: degC, hundredths, humidity %
     int16_t sent_centi_c;             // the last E8 sent, for sensor_climate_sample
     uint8_t sent_humidity;
@@ -146,10 +147,11 @@ void sensor_leave(sensor_t *s);
 void sensor_restore(sensor_t *s, uint16_t pan, uint16_t coord, uint16_t short_addr, uint16_t counter, uint32_t now_ms);
 
 // Reports. sensor_event: contact open / motion active (A2); sensor_pir: v1 motion PIR pulse (A2=1 on trigger,
-// 12 x 10 s buckets -> 0xAB summary, retriggerable clear -> A2=0, default 40 s or B0[9]); sensor_climate: E8;
-// sensor_status: A1.
+// 12 x 10 s buckets -> 0xAB summary, retriggerable clear -> A2=0, default 40 s or B0[9]); sensor_leak: leak state
+// (EA subtype 0x12: wet, probe_wet, probe_available); sensor_climate: E8; sensor_status: A1.
 void sensor_event(sensor_t *s, bool active, uint32_t now_ms);
 void sensor_pir(sensor_t *s, bool active, uint32_t now_ms);
+void sensor_leak(sensor_t *s, bool wet, bool probe_wet, bool probe_available, uint32_t now_ms);
 void sensor_climate(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now_ms);
 
 // A climate measurement (the stock sensors take one every 25.86 s): sends an E8 when it has moved by 0.5 degC

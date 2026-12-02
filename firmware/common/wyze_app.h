@@ -26,6 +26,8 @@ enum {
     APP_OWS_DEBUG = 0xC5,
 };
 
+#define ALARM2_SUBTYPE_LEAK 0x12u  // APP_ALARM2 byte 14 for SENSOR_LEAK_V2 (0x03)
+
 enum {
     SENSOR_CONTACT_V1 = 0x01,
     SENSOR_MOTION_V1 = 0x02,

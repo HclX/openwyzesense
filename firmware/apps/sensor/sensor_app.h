@@ -52,9 +52,18 @@ typedef struct {
     bool event_invert;           // NV_CFG (0x21): flip INPUT_EVENT active level
     int event_pull;              // NV_CFG (0x21): BOARD_PULL_* or INPUT_PULL_DEFAULT (-1)
     uint16_t event_debounce_ms;  // NV_CFG (0x21): INPUT_EVENT debounce in ms (0: board default)
+    uint8_t tx_power_dbm;        // NV_CFG (0x21): TX power override in dBm (0: board default, 10/12/14)
+    uint16_t event_pulse_ms;     // NV_CFG (0x21): pulsed front-end sampling period in ms (0: always on, 500..60000)
     bool event_powered;          // current state of input_set_event_power()
     bool event_blanked;          // INPUT_EVENT masked during/after RF TX (SENSOR_MOTION_V1)
     uint32_t event_blank_until;  // ms deadline to re-enable INPUT_EVENT IRQs
+    bool event_pulse_active;     // currently inside a pulsed DIO7 settle/sample window
+    bool event_pulse_settled;    // pulsed DIO7 settle delay elapsed; sampling inputs
+    uint32_t event_pulse_at;     // ms deadline for next pulse wakeup or settle completion
+    bool climate_sampling;       // waiting for climate_finish() after climate_start()
+    bool climate_have_sample;    // at least one on-board climate reading succeeded since boot
+    bool climate_print_next;     // console "climate" (no arg): print next completed reading
+    uint32_t climate_at;         // ms deadline for next climate_start() or climate_finish()
     struct {                     // a re-pairing of a joined sensor: its network, back if the new join fails
         bool active;
         uint16_t pan, coord, short_addr, counter;

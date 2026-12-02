@@ -174,7 +174,9 @@ static void send_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
     send(s, f, mac_build_data(f, s->seq++, s->pan, s->coord, s->short_addr, ct, len, true), true, now);
 }
 
-// A1 / A2 / E8: type MAC sensor_type temp battery len(2) data counter(2); AB: AB MAC type buckets(12) 0x01
+// A1 / A2 / E8: type MAC sensor_type temp battery len(2) data counter(2);
+// EA (leak): EA MAC sensor_type 0x09 temp battery low_bat 0x12 wet probe_wet probe_avail counter(2);
+// AB: AB MAC type buckets(12) 0x01
 static void send_report(sensor_t *s, const sensor_queued_t *q, uint32_t now)
 {
     uint8_t pt[24], n = 0;
@@ -186,6 +188,21 @@ static void send_report(sensor_t *s, const sensor_queued_t *q, uint32_t now)
         memcpy(pt + n, s->pir.summary, 12);
         n += 12;
         pt[n++] = 0x01;
+        send_message(s, pt, n, now);
+        return;
+    }
+    if (q->msg == APP_ALARM2) {
+        s->counter++;
+        pt[n++] = APP_ALARM2;
+        memcpy(pt + n, s->cfg.mac, 8), n += 8;
+        pt[n++] = s->cfg.type;
+        pt[n++] = 0x09;
+        pt[n++] = s->temp_raw;
+        pt[n++] = s->battery_raw;
+        pt[n++] = s->low_battery ? 0x01 : 0x00;
+        pt[n++] = ALARM2_SUBTYPE_LEAK;
+        memcpy(pt + n, q->data, 3), n += 3;
+        pt[n++] = (uint8_t)(s->counter >> 8), pt[n++] = (uint8_t)s->counter;
         send_message(s, pt, n, now);
         return;
     }
@@ -324,6 +341,8 @@ static void queue_report(sensor_t *s, uint8_t msg, uint32_t now)
     q->msg = msg;
     if (msg == APP_CLIMATE) {
         memcpy(q->data, s->climate, 3);
+    } else if (msg == APP_ALARM2) {
+        memcpy(q->data, s->leak, 3);
     } else {
         q->data[0] = s->state_byte;
         q->data[1] = q->data[2] = 0;
@@ -403,6 +422,15 @@ void sensor_event(sensor_t *s, bool active, uint32_t now)
     queue_report(s, APP_EVENT, now);
 }
 
+void sensor_leak(sensor_t *s, bool wet, bool probe_wet, bool probe_available, uint32_t now)
+{
+    s->leak[0] = wet ? 1u : 0u;
+    s->leak[1] = (probe_available && probe_wet) ? 1u : 0u;
+    s->leak[2] = probe_available ? 1u : 0u;
+    s->state_byte = s->leak[2];
+    queue_report(s, APP_ALARM2, now);
+}
+
 void sensor_pir(sensor_t *s, bool active, uint32_t now)
 {
     s->pir.pin_high = active;
@@ -452,8 +480,8 @@ void sensor_climate(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now
     s->sent_centi_c = centi_c;
     s->sent_humidity = humidity;
     s->sent_climate = true;
-    s->climate[0] = (uint8_t)(centi_c / 100);
-    s->climate[1] = (uint8_t)(centi_c % 100);
+    s->climate[0] = (uint8_t)(int8_t)(centi_c / 100);
+    s->climate[1] = (uint8_t)(int8_t)(centi_c % 100);
     s->climate[2] = humidity;
     queue_report(s, APP_CLIMATE, now);
 }
@@ -559,12 +587,17 @@ static void join_done(sensor_t *s, bool ok, uint32_t now)
     if (!ok) {
         return;
     }
-    // first reports, as the stock sensors send them: v2 contact/motion their state then A1; climate A1 then E8
+    // first reports, as the stock sensors send them: v2 contact/motion A2 then A1; leak EA then A1; climate A1 then E8
     if (s->cfg.type == SENSOR_CLIMATE_V2) {
         queue_report(s, APP_STATUS, now);
         queue_report(s, APP_CLIMATE, now);
+        if (s->climate[0] || s->climate[1] || s->climate[2]) {
+            s->sent_climate = true;
+        }
     } else {
-        if (is_v2_contact_or_motion(s->cfg.type)) {
+        if (s->cfg.type == SENSOR_LEAK_V2) {
+            queue_report(s, APP_ALARM2, now);
+        } else if (is_v2_contact_or_motion(s->cfg.type)) {
             queue_report(s, APP_EVENT, now);
         }
         queue_report(s, APP_STATUS, now);
