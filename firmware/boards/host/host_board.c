@@ -88,6 +88,8 @@ void host_boot(host_dev_t *d)
     d->in_sbl = false;
     d->event_invert = false;
     d->event_pull = INPUT_PULL_DEFAULT;
+    d->event_power = false;
+    d->event_irq_enabled = true;
     d->slot = -1;
     if (d->slots) {  // the boot selector
         boot_flash_t f = {.flash = d->flash};
@@ -653,7 +655,9 @@ void host_input(host_dev_t *d, int input, bool level)
         return;
     }
     d->input[input] = level;
-    d->woken = true;
+    if (input != INPUT_EVENT || d->event_irq_enabled) {
+        d->woken = true;
+    }
 }
 
 bool input_present(int input)
@@ -674,6 +678,16 @@ void input_configure_event(bool invert, int pull)
 {
     cur->event_invert = invert;
     cur->event_pull = pull;
+}
+
+void input_set_event_power(bool on)
+{
+    cur->event_power = on;
+}
+
+void input_set_event_irq(bool enable)
+{
+    cur->event_irq_enabled = enable;
 }
 
 // --- CCFG (hal/ccfg.h) ---

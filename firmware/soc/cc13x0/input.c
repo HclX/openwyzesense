@@ -9,12 +9,14 @@
 enum { PULL_UP = 0, PULL_NONE = 1, PULL_DOWN = 2 };
 
 void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], const int pull[INPUT_COUNT],
-                int event_alt_dio);
+                int event_alt_dio, int event_enable_dio);
 
 static PIN_State pin_state;
 static PIN_Handle pin_handle;
 static int dios[INPUT_COUNT] = {-1, -1};
 static int alt_dio = -1;
+static int enable_dio = -1;
+static bool event_irq_on = true;
 static bool base_lows[INPUT_COUNT];
 static bool lows[INPUT_COUNT];
 static int base_pulls[INPUT_COUNT];
@@ -33,12 +35,14 @@ static PIN_Config pin_cfg(int dio, int pull)
 }
 
 void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], const int pull[INPUT_COUNT],
-                int event_alt_dio)
+                int event_alt_dio, int event_enable_dio)
 {
-    PIN_Config cfg[INPUT_COUNT + 2];
+    PIN_Config cfg[INPUT_COUNT + 3];
     int n = 0;
     pin_handle = NULL;
     alt_dio = event_alt_dio;
+    enable_dio = event_enable_dio;
+    event_irq_on = true;
     for (int i = 0; i < INPUT_COUNT; i++) {
         dios[i] = dio[i];
         base_lows[i] = lows[i] = active_low[i];
@@ -53,6 +57,10 @@ void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], 
             cfg[n++] = pin_cfg(event_alt_dio, pull[i]);
         }
     }
+    if (event_enable_dio >= 0) {
+        // stock wyze_motion_v1 0x8080080b: push-pull max drive strength, initially low until enabled
+        cfg[n++] = PIN_ID(event_enable_dio) | PIN_GPIO_OUTPUT_EN | PIN_GPIO_LOW | PIN_PUSHPULL | PIN_DRVSTR_MAX;
+    }
     cfg[n] = PIN_TERMINATE;
     if (!n) {
         return;
@@ -60,6 +68,26 @@ void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], 
     pin_handle = PIN_open(&pin_state, cfg);
     if (pin_handle) {
         PIN_registerIntCb(pin_handle, edge);
+    }
+}
+
+void input_set_event_power(bool on)
+{
+    if (pin_handle && enable_dio >= 0) {
+        PIN_setOutputValue(pin_handle, (PIN_Id)enable_dio, on ? 1u : 0u);
+    }
+}
+
+void input_set_event_irq(bool enable)
+{
+    if (enable == event_irq_on || !pin_handle || dios[INPUT_EVENT] < 0) {
+        return;
+    }
+    event_irq_on = enable;
+    uint32_t irq = enable ? PIN_IRQ_BOTHEDGES : PIN_IRQ_DIS;
+    PIN_setConfig(pin_handle, PIN_BM_IRQ, PIN_ID(dios[INPUT_EVENT]) | irq);
+    if (alt_dio >= 0 && alt_dio != dios[INPUT_EVENT]) {
+        PIN_setConfig(pin_handle, PIN_BM_IRQ, PIN_ID(alt_dio) | irq);
     }
 }
 

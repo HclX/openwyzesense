@@ -44,7 +44,7 @@ static void put_be48(uint8_t *out, uint64_t v)
 
 size_t app_build_time_sync(uint8_t *pt, uint64_t time_ms)
 {
-    // b0 00 00, clock (6 bytes), 0x28 (in every B0 captured; meaning open)
+    // b0 00 00, clock (6 bytes), 0x28 (40 s PIR clear timeout, stored by motion_v1 at 0x406c)
     pt[0] = APP_TIME_SYNC;
     pt[1] = pt[2] = 0;
     put_be48(pt + 3, time_ms);

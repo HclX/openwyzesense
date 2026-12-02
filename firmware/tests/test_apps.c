@@ -1634,7 +1634,7 @@ static void test_zero_ladder_migration(void)
     CHECK(a && a->p[8 + 14] == 1);
 }
 
-// TASK-13: sensor-motion-v1 PIR 120 s retriggerable clear + 0xAB 12-bucket summary + dual-slot OTA
+// TASK-13: sensor-motion-v1 PIR power (DIO11), RF-TX 2 s IRQ blanking, 40 s retriggerable clear + 0xAB + dual-slot OTA
 static void pir_pulse(void)
 {
     host_input(sn, INPUT_EVENT, true);
@@ -1647,52 +1647,76 @@ static void test_motion_v1_pir_and_ota(void)
     boot_ota_world(GW_FLAG_OTA);
     sn->battery = true;
     host_boot(sn);
-    run(350);  // past boot LED blink
+    run(350);                // past boot LED blink
+    CHECK(sn->event_power);  // on while battery console window is awake
     CHECK(say("type 02", "ok", 100));
     pair_as(true, SENSOR_MOTION_V1);
     const uint8_t *mac = sensor_app.sensor.cfg.mac;
     CHECK(alarm_from(mac, APP_STATUS, 5000) != NULL);
-    run(10000);  // settle post-join polls and LED blinks
+    run(10000);  // settle post-join polls, RF-TX blanking, and LED blinks
     CHECK(!sn->led[0] && !sensor_listening(&sensor_app.sensor));
+    CHECK(sn->event_power && sn->event_irq_enabled);
 
-    // Initial PIR pulse at t=0 -> immediate 0xA2 (state=1), LED stays off
+    // Initial PIR pulse at t=0 -> immediate 0xA2 (state=1), LED stays off, and RF TX blanks DIO9/10 IRQ for 2 s
     size_t from = n_got;
     pir_pulse();
     const pkt_t *a1 = alarm_from(mac, APP_EVENT, 2000);
     CHECK(a1 && a1->p[8 + 9] == SENSOR_MOTION_V1 && a1->p[8 + 14] == 1 && !sn->led[0]);
-    run(1000);
+    CHECK(!sn->event_irq_enabled);
+    // A spurious RF-coupled pulse during the 2 s blanking window is ignored (does not increment bucket 0)
+    run(200);
+    pir_pulse();
+    run(2500);
+    CHECK(sn->event_irq_enabled);
     uint64_t rx_on_before = host_rx_on_us(sn);
 
-    // Two pulses in bucket 1 (+12 s, +14 s) and one pulse in bucket 4 (+42 s): no extra A2s, receiver stays asleep!
-    run(11000);
+    // Pulses in bucket 1 (+12 s, +14 s), bucket 4 (+42 s), bucket 7 (+75 s), bucket 10 (+105 s):
+    // no extra A2s, receiver stays asleep, and continuous retriggering keeps motion active past 120 s.
+    run(9300);
     pir_pulse();
     run(2000);
     pir_pulse();
     run(28000);
     pir_pulse();
-    run(70000);  // ~112.4 s since initial trigger: still quiet on the air
+    run(33000);
+    pir_pulse();
+    run(30000);
+    pir_pulse();
+    run(7000);  // ~112 s since initial trigger: still quiet on the air
     CHECK(event_alarms(from, 1) == 1 && event_alarms(from, 0) == 0);
     CHECK(host_rx_on_us(sn) == rx_on_before);
 
     // At 120 s from initial trigger: gateway forwards 0xAB (23 B plaintext) with exact 12 buckets; still active!
     const pkt_t *ab = alarm_from(mac, APP_MOTION_SUMMARY, 10000);
-    static const uint8_t want_buckets[12] = {1, 2, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t want_buckets[12] = {1, 2, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0};
     CHECK(ab && ab->n == 8 + 23 + 1 && ab->p[8 + 9] == SENSOR_MOTION_V1 && ab->p[8 + 22] == 0x01);
     if (ab && ab->n == 32) {
         CHECK(!memcmp(ab->p + 8 + 10, want_buckets, 12));
     }
     CHECK(event_alarms(from, 0) == 0 && sensor_app.sensor.pir.active);
 
-    // At 120 s after the last pulse (+42 s + 120 s = +162 s): 0xA2 (state=0) clears motion
-    const pkt_t *a0 = alarm_from(mac, APP_EVENT, 45000);
+    // At 40 s after the last pulse (+105 s + 40 s = +145 s): 0xA2 (state=0) clears motion
+    const pkt_t *a0 = alarm_from(mac, APP_EVENT, 35000);
     CHECK(a0 && a0->p[8 + 14] == 0 && !sensor_app.sensor.pir.active);
 
-    // Dual-slot OTA updates sensor-motion-v1 into Slot B while preserving SENSOR_MOTION_V1 in NV
+    // Dual-slot OTA updates sensor-motion-v1 into Slot B while preserving SENSOR_MOTION_V1 in NV and PIR power on
     CHECK(stage() == 0);
     short_press();
     CHECK(ota_result(120000) == OTA_DONE_OK);
     run(500);
     CHECK(sn->slot == 1 && running_version() == 11 && sensor_app.sensor.cfg.type == SENSOR_MOTION_V1);
+    CHECK(sn->event_power);
+
+    // Unjoined + sleeping battery sensor powers down the PIR front-end (DIO11 low) until button press
+    CHECK(say("leave", "ok", 100));
+    CHECK(say("sleep", "ok", 100));
+    run(50);
+    CHECK(!sn->event_power);
+    host_input(sn, INPUT_BUTTON, true);
+    run(80);
+    CHECK(sn->event_power);
+    host_input(sn, INPUT_BUTTON, false);
+    run(80);
 }
 
 static size_t count_ota_ok(size_t from)

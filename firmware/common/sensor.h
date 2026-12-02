@@ -120,7 +120,7 @@ typedef struct {
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];
-    struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + 120 s retriggerable clear
+    struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + retriggerable clear (default 40 s, B0[9])
         bool active;
         bool pin_high;
         uint8_t idx;
@@ -130,6 +130,7 @@ typedef struct {
         uint32_t bucket_at;
         uint32_t summary_at;
         uint32_t clear_at;
+        uint32_t clear_ms;  // 0: default PIR_CLEAR_MS (40 s), else B0[9] * 1000
     } pir;
 } sensor_t;
 
@@ -145,7 +146,8 @@ void sensor_leave(sensor_t *s);
 void sensor_restore(sensor_t *s, uint16_t pan, uint16_t coord, uint16_t short_addr, uint16_t counter, uint32_t now_ms);
 
 // Reports. sensor_event: contact open / motion active (A2); sensor_pir: v1 motion PIR pulse (A2=1 on trigger,
-// 12 x 10 s buckets -> 0xAB summary, retriggerable 120 s clear -> A2=0); sensor_climate: E8; sensor_status: A1.
+// 12 x 10 s buckets -> 0xAB summary, retriggerable clear -> A2=0, default 40 s or B0[9]); sensor_climate: E8;
+// sensor_status: A1.
 void sensor_event(sensor_t *s, bool active, uint32_t now_ms);
 void sensor_pir(sensor_t *s, bool active, uint32_t now_ms);
 void sensor_climate(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now_ms);

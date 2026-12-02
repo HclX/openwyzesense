@@ -549,7 +549,7 @@ static void test_motion_v1_pir(void)
     sensor_restore(&s, 0x65FE, 0x0F0F, 0x0002, 5, 1000);
     n_sent = 0;
 
-    // 1. Single PIR pulse at t=1000 ms (pin goes low at 1100 ms): A2(1) immediately, AB + A2(0) at t=121000 ms.
+    // 1. Single PIR pulse at t=1000 ms (pin goes low at 1100 ms): A2(1) immediately, clears A2(0) at +40 s (41000 ms).
     uint32_t now = 1000;
     sensor_pir(&s, true, now);
     sensor_tick(&s, now);
@@ -558,25 +558,16 @@ static void test_motion_v1_pir(void)
     CHECK(pt[0] == APP_EVENT && pt[9] == SENSOR_MOTION_V1 && pt[14] == 1);
     ack_last_tx(&s, now + 5);
     sensor_pir(&s, false, now + 100);
-    CHECK(run(&s, &now, 120990) == 0);  // quiet across the eleven 10 s bucket rotations
-    CHECK(sensor_next_event(&s, now) == 121000);
-
-    // At t=121000 ms: queues APP_MOTION_SUMMARY (0xAB) then APP_EVENT (0xA2 state=0), without advancing counter on AB.
-    CHECK(run(&s, &now, 121020) == 1 && !s.pir.active);
-    decrypt_last(pt, &n);
-    CHECK(pt[0] == APP_MOTION_SUMMARY && !memcmp(pt + 1, "777A9A46", 8) && pt[9] == SENSOR_MOTION_V1);
-    CHECK(pt[10] == 1 && pt[22] == 0x01 && s.counter == 6);
-    for (int i = 1; i < 12; i++) {
-        CHECK(pt[10 + i] == 0);
-    }
-    ack_last_tx(&s, now);
-    CHECK(run(&s, &now, now + 200) == 1);
+    CHECK(run(&s, &now, 40990) == 0 && s.pir.active);
+    CHECK(sensor_next_event(&s, now) == 41000);
+    CHECK(run(&s, &now, 41020) == 1 && !s.pir.active);
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_EVENT && pt[14] == 0 && s.counter == 7);
     ack_last_tx(&s, now);
     CHECK(sensor_next_event(&s, now) == s.next_heartbeat);
 
-    // 2. Saturating 300 pulses in bucket 0 + retriggering pulse at +55 s: 0xAB at +120 s, 0xA2(0) at +175 s.
+    // 2. Saturating 300 pulses in bucket 0 + retriggering pulses at +35 s, +70 s, +105 s:
+    //    0xAB summary at +120 s (still active!), clears 40 s after +105 s pulse (+145 s).
     uint32_t t0 = 200000;
     now = t0;
     for (int i = 0; i < 300; i++) {
@@ -587,17 +578,38 @@ static void test_motion_v1_pir(void)
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_EVENT && pt[14] == 1);
     ack_last_tx(&s, now + 5);
-    CHECK(run(&s, &now, t0 + 55000) == 0);
-    sensor_pir(&s, true, now);
-    sensor_pir(&s, false, now + 50);
+    static const uint32_t retrigger_s[] = {35, 70, 105};
+    for (size_t i = 0; i < sizeof retrigger_s / sizeof retrigger_s[0]; i++) {
+        CHECK(run(&s, &now, t0 + retrigger_s[i] * 1000u) == 0 && s.pir.active);
+        sensor_pir(&s, true, now);
+        sensor_pir(&s, false, now + 50);
+    }
     CHECK(run(&s, &now, t0 + 120020) == 1 && s.pir.active);  // summary at +120 s, still active!
     decrypt_last(pt, &n);
-    CHECK(pt[0] == APP_MOTION_SUMMARY && pt[10] == 255 && pt[10 + 5] == 1 && pt[22] == 0x01);
+    CHECK(pt[0] == APP_MOTION_SUMMARY && !memcmp(pt + 1, "777A9A46", 8) && pt[9] == SENSOR_MOTION_V1);
+    CHECK(pt[10] == 255 && pt[10 + 3] == 1 && pt[10 + 7] == 1 && pt[10 + 10] == 1 && pt[22] == 0x01);
     ack_last_tx(&s, now);
-    CHECK(run(&s, &now, t0 + 174990) == 0 && s.pir.active);
-    CHECK(run(&s, &now, t0 + 175020) == 1 && !s.pir.active);  // clears 120 s after +55 s pulse
+    CHECK(run(&s, &now, t0 + 144990) == 0 && s.pir.active);
+    CHECK(run(&s, &now, t0 + 145020) == 1 && !s.pir.active);  // clears 40 s after +105 s pulse
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_EVENT && pt[14] == 0);
+    ack_last_tx(&s, now);
+
+    // 3. B0[9] updates the PIR clear timeout dynamically (e.g. 60 s).
+    uint8_t b0_pt[16] = {APP_TIME_SYNC, 0, 0, 0, 0, 0, 0, 0x10, 0x00, 60};
+    uint8_t ct[16], f[32];
+    aes128_ecb_encrypt(app_key, b0_pt, ct, 16);
+    size_t flen = mac_build_data(f, 0x42, 0x65FE, 0x0002, 0x0F0F, ct, 16, false);
+    sensor_rx(&s, f, flen, now);
+    CHECK(s.pir.clear_ms == 60000u);
+    uint32_t t1 = 400000;
+    now = t1;
+    sensor_pir(&s, true, now);
+    sensor_tick(&s, now);
+    ack_last_tx(&s, now + 5);
+    sensor_pir(&s, false, now + 100);
+    CHECK(run(&s, &now, t1 + 59990) == 0 && s.pir.active);
+    CHECK(run(&s, &now, t1 + 60020) == 1 && !s.pir.active);
     ack_last_tx(&s, now);
 }
 
