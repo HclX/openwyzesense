@@ -24,6 +24,7 @@
 #include <ti/drivers/rf/RF.h>
 
 #include "input.h"
+#include "radio.h"
 #include "uart.h"
 
 #ifdef BOARD_LOW_POWER  // the board itself (a test build may keep it awake: OWS_LOW_POWER below)
@@ -40,6 +41,15 @@
 #endif
 #ifndef BOARD_MAC_IN_CCFG
 #define BOARD_MAC_IN_CCFG 0
+#endif
+#ifndef BOARD_HAS_FACTORY_MAC
+#define BOARD_HAS_FACTORY_MAC BOARD_MAC_IN_CCFG
+#endif
+#ifndef BOARD_MAC_ADDR
+#define BOARD_MAC_ADDR 0x1FFCCu
+#endif
+#ifndef BOARD_TX_POWER
+#define BOARD_TX_POWER 0u
 #endif
 #ifndef BOARD_USB_HID
 #define BOARD_USB_HID 0
@@ -63,6 +73,33 @@
 #ifndef BOARD_INPUT_BUTTON_ACTIVE_LOW
 #define BOARD_INPUT_BUTTON_ACTIVE_LOW 1
 #endif
+#ifndef BOARD_INPUT_PROBE_EVENT_DIO
+#define BOARD_INPUT_PROBE_EVENT_DIO -1
+#endif
+#ifndef BOARD_INPUT_PROBE_EVENT_ACTIVE_LOW
+#define BOARD_INPUT_PROBE_EVENT_ACTIVE_LOW 1
+#endif
+#ifndef BOARD_INPUT_PROBE_EVENT_PULL
+#define BOARD_INPUT_PROBE_EVENT_PULL BOARD_PULL_NONE
+#endif
+#ifndef BOARD_INPUT_PROBE_PRESENT_DIO
+#define BOARD_INPUT_PROBE_PRESENT_DIO -1
+#endif
+#ifndef BOARD_INPUT_PROBE_PRESENT_ACTIVE_LOW
+#define BOARD_INPUT_PROBE_PRESENT_ACTIVE_LOW 1
+#endif
+#ifndef BOARD_INPUT_PROBE_PRESENT_PULL
+#define BOARD_INPUT_PROBE_PRESENT_PULL BOARD_PULL_NONE
+#endif
+#ifndef BOARD_CLIMATE_SDA_DIO
+#define BOARD_CLIMATE_SDA_DIO -1
+#endif
+#ifndef BOARD_CLIMATE_SCL_DIO
+#define BOARD_CLIMATE_SCL_DIO -1
+#endif
+#ifndef BOARD_CLIMATE_PWR_DIO
+#define BOARD_CLIMATE_PWR_DIO -1
+#endif
 // pulled to the inactive level unless the board says otherwise (a switch to GND that is "active" when open, or a
 // push-pull comparator output with BOARD_PULL_NONE)
 #ifndef BOARD_INPUT_EVENT_PULL_UP
@@ -79,6 +116,7 @@
 #endif
 
 void clock_init(void);  // clock.c
+void climate_init(int sda_dio, int scl_dio, int pwr_dio);
 void input_init(const int dio[INPUT_COUNT], const bool active_low[INPUT_COUNT], const int pull[INPUT_COUNT],
                 int event_alt_dio, int event_enable_dio);
 
@@ -164,9 +202,13 @@ static void debug_window_over(uintptr_t arg)
 void board_init(void)
 {
     static const PIN_Config no_pins[] = {PIN_TERMINATE};  // the PIN driver, for the inputs (input.c)
-    static const int input_dio[INPUT_COUNT] = {BOARD_INPUT_EVENT_DIO, BOARD_INPUT_BUTTON_DIO};
-    static const bool input_low[INPUT_COUNT] = {BOARD_INPUT_EVENT_ACTIVE_LOW, BOARD_INPUT_BUTTON_ACTIVE_LOW};
-    static const int input_pull[INPUT_COUNT] = {BOARD_INPUT_EVENT_PULL, BOARD_INPUT_BUTTON_PULL};
+    static const int input_dio[INPUT_COUNT] = {BOARD_INPUT_EVENT_DIO, BOARD_INPUT_BUTTON_DIO,
+                                               BOARD_INPUT_PROBE_EVENT_DIO, BOARD_INPUT_PROBE_PRESENT_DIO};
+    static const bool input_low[INPUT_COUNT] = {BOARD_INPUT_EVENT_ACTIVE_LOW, BOARD_INPUT_BUTTON_ACTIVE_LOW,
+                                                BOARD_INPUT_PROBE_EVENT_ACTIVE_LOW,
+                                                BOARD_INPUT_PROBE_PRESENT_ACTIVE_LOW};
+    static const int input_pull[INPUT_COUNT] = {BOARD_INPUT_EVENT_PULL, BOARD_INPUT_BUTTON_PULL,
+                                                BOARD_INPUT_PROBE_EVENT_PULL, BOARD_INPUT_PROBE_PRESENT_PULL};
     undo_cpu_only_reset();
     Power_init();
     PIN_init(no_pins);  // init resets every pin: before the LEDs and UART
@@ -198,6 +240,10 @@ void board_init(void)
     uart_init(BOARD_UART_RX, BOARD_UART_TX);
 #endif
     input_init(input_dio, input_low, input_pull, BOARD_INPUT_EVENT_ALT_DIO, BOARD_INPUT_EVENT_ENABLE_DIO);
+    climate_init(BOARD_CLIMATE_SDA_DIO, BOARD_CLIMATE_SCL_DIO, BOARD_CLIMATE_PWR_DIO);
+#if BOARD_TX_POWER
+    radio_set_tx_power(BOARD_TX_POWER);
+#endif
 }
 
 bool board_battery(void)
@@ -266,12 +312,12 @@ bool board_console_awake(void)
 
 bool board_mac(uint8_t mac[8])
 {
-    if (!BOARD_MAC_IN_CCFG) {
+    if (!BOARD_HAS_FACTORY_MAC) {
         return false;
     }
     uint8_t m[8];
-    memcpy(m, (const void *)0x1FFCC, 8);  // CCFG IEEE_MAC_1 + IEEE_BLE_0: the stock sensors' ASCII MAC
-    for (int i = 0; i < 8; i++) {         // erased, zeroed (known-issues.md §1) or garbage: not a MAC
+    memcpy(m, (const void *)(uintptr_t)BOARD_MAC_ADDR, 8);  // CCFG 0x1FFCC or Flash Page 29 0x1D000: ASCII MAC
+    for (int i = 0; i < 8; i++) {                           // erased, zeroed (known-issues.md §1) or garbage: not a MAC
         if (!((m[i] >= '0' && m[i] <= '9') || (m[i] >= 'A' && m[i] <= 'F'))) {
             return false;  // mac untouched: the caller's fallback stands
         }
@@ -285,7 +331,12 @@ bool board_mac(uint8_t mac[8])
 
 bool board_expects_mac(void)
 {
-    return BOARD_MAC_IN_CCFG;
+    return BOARD_HAS_FACTORY_MAC;
+}
+
+uint16_t board_tx_power(void)
+{
+    return BOARD_TX_POWER;
 }
 
 uint32_t boot_board(void)

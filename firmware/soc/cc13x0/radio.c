@@ -7,6 +7,7 @@
 #include "chip.h"
 #include "phy_settings.h"
 // clang-format off: a TI include path, not a division
+#include DeviceFamily_constructPath(driverlib/rf_common_cmd.h)
 #include DeviceFamily_constructPath(driverlib/rf_data_entry.h)
 #include DeviceFamily_constructPath(driverlib/aon_batmon.h)
 #include DeviceFamily_constructPath(inc/hw_aon_batmon.h)
@@ -260,6 +261,19 @@ uint32_t radio_overruns(void)
 uint32_t radio_tx_stuck(void)
 {
     return tx_stuck;
+}
+
+void radio_set_tx_power(uint16_t tx_power)
+{
+    uint16_t p = tx_power ? tx_power : RADIO_TX_POWER_14DBM;
+    phy_cmd_setup.txPower = p;
+    if (rf) {
+        rfc_CMD_SET_TX_POWER_t cmd = {
+            .commandNo = CMD_SET_TX_POWER,
+            .txPower = p,
+        };
+        (void)RF_runImmediateCmd(rf, (uint32_t *)&cmd);
+    }
 }
 
 bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)

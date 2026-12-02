@@ -71,8 +71,17 @@ typedef struct {
     bool input[INPUT_COUNT];    // logical levels (host_input)
     bool event_invert;          // input_configure_event(): invert INPUT_EVENT active level
     int event_pull;             // input_configure_event(): BOARD_PULL_* or INPUT_PULL_DEFAULT (-1)
-    bool event_power;           // input_set_event_power(): PIR front-end power/enable pin state
-    bool event_irq_enabled;     // input_set_event_irq(): INPUT_EVENT edge interrupt enabled
+    bool event_power;           // input_set_event_power(): front-end power/enable pin state
+    bool event_irq_enabled;     // input_set_event_irq(): event edge interrupts enabled
+    bool probe_enabled;         // input_set_probe_enabled(): INPUT_PROBE_EVENT input buffer & IRQ enabled
+    uint16_t default_tx_power;  // board_tx_power(): 0 for radio default (+14 dBm)
+    uint16_t tx_power;          // radio_set_tx_power(): current TX power register value
+    bool has_climate;           // climate_present(): board has on-board SHTC3
+    int16_t climate_centi_c;    // simulated SHTC3 temperature (0.01 degC)
+    uint8_t climate_humidity;   // simulated SHTC3 humidity (0..100 %)
+    bool climate_fail;          // simulate SHTC3 I2C / CRC read failure
+    bool climate_powered;       // true between climate_start() and climate_finish()
+    unsigned climate_reads;     // completed climate_finish() calls
     uint32_t dio_levels;        // raw pin mask returned by board_pin_levels()
     bool radio_ready, rx_on;
     uint64_t rx_since_us, rx_on_us;  // receiver: on since, total on-time
