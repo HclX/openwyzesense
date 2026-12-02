@@ -84,7 +84,7 @@ def main():
     ap.add_argument('raw')
     ap.add_argument('out')
     ap.add_argument('--board-name', required=True)
-    ap.add_argument('--version', type=int, required=True)
+    ap.add_argument('--version', type=lambda s: int(s, 0), required=True)
     ap.add_argument('--slot', choices=['a', 'b', '0', '1'])
     a = ap.parse_args()
     out = make(pathlib.Path(a.raw).read_bytes(), a.board_name, a.version, slot=a.slot)
