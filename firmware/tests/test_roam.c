@@ -246,8 +246,8 @@ static const char *const MACS[N_SN] = {"77FFFF01", "77FFFF02"};
 static void world(int n, uint32_t flags, uint32_t *now)
 {
     static const sensor_io_t sio[N_SN] = {
-        {air_tx, NULL, NULL, NULL, (void *)100, NULL, NULL, NULL, NULL, NULL},
-        {air_tx, NULL, NULL, NULL, (void *)101, NULL, NULL, NULL, NULL, NULL},
+        {air_tx, NULL, NULL, NULL, (void *)100, NULL, NULL, NULL, NULL, NULL, NULL, NULL},
+        {air_tx, NULL, NULL, NULL, (void *)101, NULL, NULL, NULL, NULL, NULL, NULL, NULL},
     };
     static const gw_io_t gio[N_GW] = {
         {air_tx, host_out, NULL, (void *)0, NULL},

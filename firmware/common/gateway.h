@@ -11,10 +11,11 @@
 #include "ota.h"
 
 #define GW_MAX_SENSORS 64
-#define GW_MAX_PENDING 8      // frames waiting for their sensor's next data request
-#define GW_PENDING_MS  30000  // ... at most this long (802.15.4's transaction persistence time, generously)
-#define GW_MAX_JOINING 4      // sensors between their A3 and their Verify Sensor
-#define GW_MAX_UNACKED 4      // async packets to the host awaiting its ACK
+#define GW_MAX_PENDING 16                     // frames waiting for their sensor's next data request
+#define GW_PENDING_MS  30000                  // ... pairing/keypad replies expire after 30 s
+#define GW_DOWNLINK_MS (6u * 60 * 60 * 1000)  // ... generic sleepy-sensor commands survive at least one 4 h heartbeat
+#define GW_MAX_JOINING 4                      // sensors between their A3 and their Verify Sensor
+#define GW_MAX_UNACKED 4                      // async packets to the host awaiting its ACK
 
 // OWS_SUB_CCFG (0x53F0 0x03 -> 0x53F1 0x03): put the firmware's built-in CCFG (hal/ccfg.h) back in the chip, in two
 // steps so that no stray or replayed packet can do it:
@@ -85,8 +86,8 @@ typedef struct {
     uint64_t dst;         // short address, or the extended address of a sensor still associating
     uint16_t short_addr;  // association response: the address given
     uint8_t mac[8];       // association response: the sensor's ASCII MAC (= its extended address)
-    uint8_t data[16];     // A4 token, A6 status, keypad reply
-    uint8_t len;          // data length for the keypad reply
+    uint8_t data[32];     // A4 token, A6 status, keypad reply, or APP_OWS_CMD downlink (up to 32 B)
+    uint8_t len;          // data length for keypad reply / generic downlink
 } gw_pending_t;
 
 typedef struct {
@@ -173,6 +174,13 @@ void gw_init(gateway_t *gw, uint16_t pan, uint16_t short_addr, uint64_t ext, con
 
 // Adds a sensor to the table (as if paired before); false if the table is full. Saved, with an NV store.
 bool gw_add_sensor(gateway_t *gw, const uint8_t mac[8], uint16_t short_addr);
+
+// Queues an encrypted application-layer downlink payload (up to 32 B plaintext) for a joined sensor.
+// Delivered FIFO on its next poll (advertised via MAC ACK / DATA Frame Pending on its next uplink).
+bool gw_queue_downlink(gateway_t *gw, uint16_t short_addr, const uint8_t *pt, size_t len);
+
+// Drops all queued generic downlink commands for a sensor.
+void gw_cancel_downlinks(gateway_t *gw, uint16_t short_addr);
 
 // Attaches the flash page that keeps the network and the sensor table, using the stock dongle's item/sub-IDs inside
 // our OWNV store (FACTS.md §5: item 1 network, 4 count, 5/n sensors; stock pages are migrated by tools/nv_json.py or

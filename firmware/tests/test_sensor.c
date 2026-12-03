@@ -133,7 +133,7 @@ static void decrypt_last(uint8_t *pt, size_t *n)
 static void test_captured_join(void)
 {
     // times in ms from the capture (ground_truth/rf/2026-10-22_1821_*, 18:21:41.059 = 1059)
-    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     sensor_config_t cfg = {SENSOR_CONTACT_V2, MAC8("77BD514D"), 0x21, {0x2c, 0x01, 0x00, 0xe3}, 0, 0, 0};
     sensor_t s;
     uint32_t now = 1000;
@@ -293,7 +293,7 @@ static void count_alarms(void)
 static void test_join_our_gateway(uint8_t type)
 {
     static const gw_io_t gio = {air_tx, gw_host_out, NULL, (void *)1, NULL};
-    static const sensor_io_t sio = {air_tx, on_joined, NULL, NULL, (void *)2, NULL, NULL, NULL, NULL, NULL};
+    static const sensor_io_t sio = {air_tx, on_joined, NULL, NULL, (void *)2, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     sensor_config_t cfg = {type, MAC8("77FFFF01"), 0x10, {0, 0, 0, 0x5a}, 0, 0, 0};
     uint32_t now = 100;
     gw_init(&gw, 0x65FE, 0x0F0F, 0x00124B0000000001ull, (const uint8_t *)"7700AA55", &gio);
@@ -347,7 +347,7 @@ static void test_join_our_gateway(uint8_t type)
 
 static void test_heartbeat_and_climate(void)
 {
-    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     sensor_config_t cfg = {SENSOR_CLIMATE_V2, MAC8("77FFFF02"), 0x0F, {0}, 0, 0, 0};
     sensor_t s;
     uint8_t pt[48];
@@ -416,8 +416,8 @@ static void send_enc_downlink(sensor_t *s, const uint8_t *pt, size_t pt_len, uin
 
 static void test_truncated_payloads(void)
 {
-    static const sensor_io_t io = {on_tx,          on_joined,      NULL, NULL, NULL,
-                                   fake_ota_offer, fake_ota_write, NULL, NULL, NULL};
+    static const sensor_io_t io = {on_tx,          on_joined, NULL, NULL, NULL, fake_ota_offer,
+                                   fake_ota_write, NULL,      NULL, NULL, NULL, NULL};
     sensor_config_t cfg = {SENSOR_CONTACT_V1, MAC8("77FFFF03"), 0x10, {0}, 0, 0, 0};
     sensor_t s;
     sensor_init(&s, &cfg, &io);
@@ -460,8 +460,8 @@ static void test_truncated_payloads(void)
 
 static void test_handshake_and_queue_edge_cases(void)
 {
-    static const sensor_io_t io = {on_tx,          on_joined,      NULL, NULL, NULL,
-                                   fake_ota_offer, fake_ota_write, NULL, NULL, NULL};
+    static const sensor_io_t io = {on_tx,          on_joined, NULL, NULL, NULL, fake_ota_offer,
+                                   fake_ota_write, NULL,      NULL, NULL, NULL, NULL};
     sensor_config_t cfg = {SENSOR_CONTACT_V1, MAC8("77FFFF04"), 0x10, {0}, 0, 0, 0};
     sensor_t s;
     uint8_t pt[48];
@@ -540,7 +540,7 @@ static void ack_last_tx(sensor_t *s, uint32_t now)
 
 static void test_motion_v1_pir(void)
 {
-    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
     sensor_config_t cfg = {SENSOR_MOTION_V1, MAC8("777A9A46"), 0x19, {0}, 0, 0, 0};
     sensor_t s;
     uint8_t pt[48];

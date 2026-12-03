@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "wyze_app.h"
+
 #include "gateway.h"  // gw_io_t-style callbacks
 
 typedef enum {
@@ -45,6 +47,12 @@ typedef struct {
     void (*ota_end)(void *ctx, uint8_t status);
     // ows_info (optional): fill board_id, running version, slot (-1 if single-image), confirmed, ota_window
     bool (*ows_info)(void *ctx, uint32_t *board_id, uint32_t *version, int8_t *slot, bool *confirmed, bool *ota_window);
+    // ows_cmd (optional): execute an APP_OWS_CMD (0xC6) opcode not handled by sensor.c itself (e.g. IDENTIFY, REBOOT).
+    // Fill out[0..*out_len] (max OWS_CMD_ACK_MAX_DATA) and return OWS_CMD_*. Set *after_ack = true to defer a
+    // disruptive action (like chip_reset) to ows_cmd_after_ack() once 0xC7 is ACKed by the gateway.
+    uint8_t (*ows_cmd)(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, uint8_t *out, uint8_t *out_len,
+                       bool *after_ack);
+    void (*ows_cmd_after_ack)(void *ctx, uint8_t op);
 } sensor_io_t;
 
 typedef struct {
@@ -120,6 +128,12 @@ typedef struct {
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];
+    struct {  // generic downlink command (APP_OWS_CMD 0xC6 -> APP_OWS_CMD_ACK 0xC7)
+        bool has_last;
+        bool after_ack;
+        uint8_t last_seq, last_op, last_status, last_len;
+        uint8_t last_data[OWS_CMD_ACK_MAX_DATA];
+    } cmd;
     struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + retriggerable clear (default 40 s, B0[9])
         bool active;
         bool pin_high;
