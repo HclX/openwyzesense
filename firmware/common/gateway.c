@@ -241,6 +241,9 @@ static void remove_sensor(gateway_t *gw, const uint8_t mac[8])
         }
     }
     forget_joining_short(gw, addr);
+    if (idx < 64) {
+        gw->info_req_bits = bit_remove(gw->info_req_bits, idx);
+    }
     if (gw->ota.wildcard && idx < 64) {
         gw->ota.wildcard_done = bit_remove(gw->ota.wildcard_done, idx);
         gw->ota.wildcard_skip = bit_remove(gw->ota.wildcard_skip, idx);
@@ -396,20 +399,29 @@ bool gw_queue_downlink(gateway_t *gw, uint16_t short_addr, const uint8_t *pt, si
     }
     expire_pending(gw);
     gw_pending_t *p = NULL;
+    size_t n_downlink = 0;
     // Idempotent host retry: if an APP_OWS_CMD with the same seq is already queued for this sensor, replace it.
-    if (len >= 2 && pt[0] == APP_OWS_CMD) {
-        for (size_t i = 0; i < GW_MAX_PENDING; i++) {
-            gw_pending_t *q = &gw->pending[i];
-            if (q->used && q->kind == PEND_DOWNLINK && q->dst == short_addr && q->len >= 2 &&
-                q->data[0] == APP_OWS_CMD && q->data[1] == pt[1]) {
-                p = q;
-                break;
-            }
+    for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+        gw_pending_t *q = &gw->pending[i];
+        if (!q->used || q->kind != PEND_DOWNLINK) {
+            continue;
+        }
+        n_downlink++;
+        if (!p && len >= 2 && pt[0] == APP_OWS_CMD && q->dst == short_addr && q->len >= 2 &&
+            q->data[0] == APP_OWS_CMD && q->data[1] == pt[1]) {
+            p = q;
         }
     }
-    for (size_t i = 0; i < GW_MAX_PENDING && !p; i++) {
-        if (!gw->pending[i].used) {
-            p = &gw->pending[i];
+    if (!p) {
+        // Reserve 4 slots in gw->pending[] so 6 h sleepy-sensor downlinks cannot starve pairing or keypad replies.
+        if (n_downlink >= GW_MAX_PENDING - 4) {
+            return false;
+        }
+        for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+            if (!gw->pending[i].used) {
+                p = &gw->pending[i];
+                break;
+            }
         }
     }
     if (!p) {
@@ -835,13 +847,15 @@ static bool has_info_req(const gateway_t *gw, uint16_t src)
     return false;
 }
 
+static bool ota_in_transfer(const gateway_t *gw, uint16_t src)
+{
+    return gw->ota.active_src == src && gw->ota.started;
+}
+
 // Whether src can be handed an OTA offer right now (staged for src, not already transferring, and buffer is free).
 static bool ota_can_offer_now(const gateway_t *gw, uint16_t src)
 {
-    if (!ota_target_for(gw, src, NULL)) {
-        return false;
-    }
-    if (gw->ota.active_src == src && gw->ota.started) {
+    if (!ota_target_for(gw, src, NULL) || ota_in_transfer(gw, src)) {
         return false;
     }
     if (gw->ota.active_src != 0 && gw->ota.active_src != src) {
@@ -854,10 +868,10 @@ static bool ota_can_offer_now(const gateway_t *gw, uint16_t src)
 }
 
 // Whether the gateway has ANY downlink frame ready for a joined sensor: generic pending queue,
-// staged OTA offer ready for this sensor, or queued 0x25 B0_REQ_INFO.
+// staged OTA offer ready for this sensor, or queued 0x25 B0_REQ_INFO. Suppressed while src is mid-OTA transfer.
 static bool gw_has_downlink(gateway_t *gw, uint16_t src)
 {
-    if (joining(gw, src)) {
+    if (joining(gw, src) || ota_in_transfer(gw, src)) {
         return false;
     }
     return next_pending(gw, src) != NULL || ota_can_offer_now(gw, src) || has_info_req(gw, src);
@@ -1340,12 +1354,18 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
             associate(gw, m.src);
         }
     } else if (m.type == MAC_CMD && m.cmd == MAC_CMD_DATA_REQ) {
-        gw_pending_t *p = next_pending(gw, m.src);
         bool short_src = m.src_mode == MAC_ADDR_SHORT;
+        // Mid-OTA block transfers take precedence over queued PEND_DOWNLINK commands so a command queued while
+        // transferring never interrupts block delivery or gets silently dropped by the busy sensor.
+        bool ota_active = short_src && ota_in_transfer(gw, (uint16_t)m.src);
+        if (ota_active && ours && ota_poll(gw, (uint16_t)m.src, m.seq)) {
+            return;
+        }
+        gw_pending_t *p = ota_active ? NULL : next_pending(gw, m.src);
         if (!ours && !p) {  // (a sensor still associating polls with its extended address: ours if we queued for it)
             return;
         }
-        if (!p && short_src && ota_poll(gw, (uint16_t)m.src, m.seq)) {
+        if (!p && !ota_active && short_src && ota_poll(gw, (uint16_t)m.src, m.seq)) {
             return;
         }
         // a sensor we have reports from gets the time, unless it is a v2 contact or motion sensor (FACTS.md §3), or
@@ -1825,16 +1845,16 @@ static void ows_command(gateway_t *gw, const host_pkt_t *h)
             if (sub_len >= 12) {
                 uint8_t op = sub[9], plen = sub[11];
                 if (plen <= OWS_CMD_MAX_DATA && sub_len == (size_t)(12 + plen)) {
-                    uint16_t sa = short_of(gw, sub);
-                    if (sa) {
+                    gw_sensor_t *s = sensor_by_mac(gw, sub);
+                    if (s && !joining(gw, s->short_addr)) {
                         if (op == OWS_CMD_CANCEL) {
-                            gw_cancel_downlinks(gw, sa);
+                            gw_cancel_downlinks(gw, s->short_addr);
                             st = GW_CCFG_OK;
                         } else {
                             uint8_t c6[5 + OWS_CMD_MAX_DATA];
                             c6[0] = APP_OWS_CMD;
                             memcpy(c6 + 1, sub + 8, (size_t)(4 + plen));
-                            if (gw_queue_downlink(gw, sa, c6, (size_t)(5 + plen))) {
+                            if (gw_queue_downlink(gw, s->short_addr, c6, (size_t)(5 + plen))) {
                                 st = GW_CCFG_OK;
                             }
                         }

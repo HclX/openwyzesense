@@ -20,8 +20,9 @@ Every uplink `MAC_DATA` frame from a sensor already waits for a `MAC_ACK`. IEEE 
    - `has_info_req(gw, src)` — `OWS_SUB_REQ_SENSOR_INFO (0x25)` is pending for `src` (with `GW_FLAG_ANNOUNCE` enabled).
 2. **Uplink `MAC_ACK` Signaling**: When replying to an uplink `MAC_DATA` from a sensor we own, the gateway sets `pending = gw_has_downlink(gw, src)`. When nothing is queued (99.99% of uplinks), `FP = 0` (`0x02`) — identical to stock.
 3. **Multi-Frame Drain (`send_data_fp`)**: When replying to a `DATA_REQ` with a downlink `MAC_DATA` (`PEND_DOWNLINK`, `PEND_KEYPAD_REPLY`, or `B0`), the gateway pops the sent entry first and sets `FP = 1` on the outgoing `MAC_DATA` header if `gw_has_downlink(gw, dst)` is still `true`.
-4. **Sleepy-Sensor Queue Persistence**: `PEND_DOWNLINK` entries use a 6-hour TTL (`GW_DOWNLINK_MS`), exceeding the 4-hour `HEARTBEAT_V1_MS` interval, and support multiple FIFO commands per sensor (up to `GW_MAX_PENDING = 16`). Pairing/keypad replies keep the 30 s `GW_PENDING_MS` TTL.
-5. **v2 Sensor `0x25` Support**: An explicit `info_req_bits` request permits `B0_REQ_INFO` delivery even for `SENSOR_CONTACT_V2` / `SENSOR_MOTION_V2` (which otherwise omit periodic `B0` time-sync per `FACTS.md §3`).
+4. **Sleepy-Sensor Queue Persistence & Fair Headroom**: `PEND_DOWNLINK` entries use a 6-hour TTL (`GW_DOWNLINK_MS`), exceeding the 4-hour `HEARTBEAT_V1_MS` interval, and support multiple FIFO commands per sensor in `gw->pending[16]`. `PEND_DOWNLINK` occupancy is capped at `GW_MAX_PENDING - 4` (12 slots) so sleepy-sensor commands can never starve pairing handshakes or keypad replies (which keep the 30 s `GW_PENDING_MS` TTL).
+5. **OTA Concurrency Precedence**: While a sensor is actively fetching OTA blocks (`gw->ota.active_src == src && gw->ota.started`), `ota_poll()` takes precedence over `PEND_DOWNLINK` and `gw_has_downlink()` suppresses `FP=1` for `src`, so commands queued mid-OTA stay safely in `gw->pending[]` until the transfer finishes.
+6. **v2 Sensor `0x25` Support**: An explicit `info_req_bits` request permits `B0_REQ_INFO` delivery even for `SENSOR_CONTACT_V2` / `SENSOR_MOTION_V2` (which otherwise omit periodic `B0` time-sync per `FACTS.md §3`).
 
 ### 2.2 Sensor Behavior (`firmware/common/sensor.c`)
 

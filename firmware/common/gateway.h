@@ -11,11 +11,11 @@
 #include "ota.h"
 
 #define GW_MAX_SENSORS 64
-#define GW_MAX_PENDING 16                 // frames waiting for their sensor's next data request
-#define GW_PENDING_MS  30000              // ... pairing/keypad replies expire after 30 s
+#define GW_MAX_PENDING 16                     // frames waiting for their sensor's next data request
+#define GW_PENDING_MS  30000                  // ... pairing/keypad replies expire after 30 s
 #define GW_DOWNLINK_MS (6u * 60 * 60 * 1000)  // ... generic sleepy-sensor commands survive at least one 4 h heartbeat
-#define GW_MAX_JOINING 4      // sensors between their A3 and their Verify Sensor
-#define GW_MAX_UNACKED 4      // async packets to the host awaiting its ACK
+#define GW_MAX_JOINING 4                      // sensors between their A3 and their Verify Sensor
+#define GW_MAX_UNACKED 4                      // async packets to the host awaiting its ACK
 
 // OWS_SUB_CCFG (0x53F0 0x03 -> 0x53F1 0x03): put the firmware's built-in CCFG (hal/ccfg.h) back in the chip, in two
 // steps so that no stray or replayed packet can do it:

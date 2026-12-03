@@ -2086,6 +2086,18 @@ static void test_ows_sensor_cmd(void)
     pair(false);
     run(10000);
 
+    // 0. Unknown MAC must be refused and leave gw->pending[] untouched
+    {
+        uint8_t bad[12] = {'N', 'O', 'S', 'U', 'C', 'H', '0', '1', 99, OWS_CMD_PING, 0, 0};
+        const pkt_t *rb = ows_call(OWS_SUB_SENSOR_CMD, bad, sizeof bad);
+        CHECK(rb && rb->p[1] == GW_CCFG_REFUSED);
+        bool any = false;
+        for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+            any |= gw_app.gw.pending[i].used;
+        }
+        CHECK(!any);
+    }
+
     // 1. Queue 4 commands FIFO (PING + IDENTIFY + REQ_INFO + unknown op) and drain ALL 4 on ONE plain A2!
     const char *msg = "hello";
     uint8_t sec = 2;
@@ -2135,6 +2147,36 @@ static void test_ows_sensor_cmd(void)
     const pkt_t *rr = find_cmd_rsp(pk0, 6, OWS_CMD_REBOOT);
     CHECK(rr && rr->p[19] == OWS_CMD_OK);
     CHECK(sn->resets == resets_before + 1 && sn->booted);
+
+    // 4. Downlink occupancy cap: at most GW_MAX_PENDING - 4 downlinks can be queued (reserving 4 slots for joins)
+    for (uint8_t i = 0; i < GW_MAX_PENDING - 4; i++) {
+        const pkt_t *qf = queue_sensor_cmd((uint8_t)(20 + i), OWS_CMD_PING, 0, NULL, 0);
+        CHECK(qf && qf->p[1] == GW_CCFG_OK);
+    }
+    const pkt_t *qover = queue_sensor_cmd(99, OWS_CMD_PING, 0, NULL, 0);
+    CHECK(qover && qover->p[1] == GW_CCFG_REFUSED);
+    const pkt_t *qclear = queue_sensor_cmd(0, OWS_CMD_CANCEL, 0, NULL, 0);
+    CHECK(qclear && qclear->p[1] == GW_CCFG_OK);
+
+    // 5. Command queued mid-OTA must not interrupt OTA block fetches and must survive to run after OTA completes!
+    CHECK(stage() == 0);
+    CHECK(say("event 1", "ok", 200));
+    while (host_ota.needs < 5) {
+        run(200);
+    }
+    const pkt_t *qmid = queue_sensor_cmd(42, OWS_CMD_PING, 0, "after", 5);
+    CHECK(qmid && qmid->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(5000);
+    CHECK(sn->slot == 1 && running_version() == 11);
+    // Boot A1 (or next A2) after reboot picks up the queued PING cleanly
+    if (!find_cmd_rsp(pk0, 42, OWS_CMD_PING)) {
+        CHECK(say("event 0", "ok", 200));
+        run(3000);
+    }
+    const pkt_t *rmid = find_cmd_rsp(pk0, 42, OWS_CMD_PING);
+    CHECK(rmid && rmid->p[19] == OWS_CMD_OK && rmid->p[20] == 5 && !memcmp(rmid->p + 21, "after", 5));
 }
 
 int main(void)

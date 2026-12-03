@@ -462,11 +462,11 @@ static uint8_t on_ows_cmd(void *ctx, uint8_t op, const uint8_t *data, uint8_t le
             if (sec > 30u) {
                 sec = 30u;
             }
-            // Blink BOARD_LED_OK at 2 Hz regardless of board_battery() so USB-powered LaunchPads blink too.
+            // Blink BOARD_LED_OK at 2 Hz; odd edge count turns LED off on battery boards, even keeps it on for mains.
             board_led(BOARD_LED_OK, 1);
             a->led_on = true;
             a->led_half_ms = 250;
-            a->led_edges = (uint8_t)(4u * sec - 1u);
+            a->led_edges = (uint8_t)(board_battery() ? (4u * sec - 1u) : (4u * sec));
             a->led_at = a->now_ms + 250u;
             uart_puts("cmd identify\r\n");
             return OWS_CMD_OK;
@@ -883,9 +883,8 @@ static bool command(sensor_app_t *a, char *line)
 void sensor_app_init(sensor_app_t *a)
 {
     static const char hex[] = "0123456789ABCDEF";
-    sensor_io_t io = {radio_send, on_joined, NULL,          save,         a,
-                      ota_offer,  ota_write, ota_check,     ota_end,      get_ows_info,
-                      on_ows_cmd, on_ows_cmd_after_ack};
+    sensor_io_t io = {radio_send, on_joined, NULL,    save,         a,          ota_offer,
+                      ota_write,  ota_check, ota_end, get_ows_info, on_ows_cmd, on_ows_cmd_after_ack};
     sensor_config_t cfg = {OWS_SENSOR_TYPE, {'7', '7', 'F', 'E'}, 0, {0}, OWS_PAN, 0, 0};
     uint64_t ieee = chip_ieee();
 
