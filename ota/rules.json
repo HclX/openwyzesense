@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "rules": [
+    {
+      "id": "legacy-pre-buttonless-hint",
+      "product": "sensor-*",
+      "from_version": "<0.2.8",
+      "action": "annotate",
+      "legacy_button_hint": true,
+      "reason": "Legacy firmware (< v0.2.8) still requires one short button press (< 1 s) to accept this update; later updates apply automatically on check-in."
+    }
+  ]
+}

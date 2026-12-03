@@ -3,13 +3,16 @@
 Updating our own sensor firmware over the air, after the first install by wire. Between our gateway and our sensors
 only; off unless the host asks for it (R3). Stock sensors are never offered anything.
 
-## Who may update a sensor: whoever has just pressed its button
+## Who may update a sensor
 
-No signatures (the user's decision, 2026-10-24): a sensor accepts an update only in a **window opened by a short
-press of its own pairing button** (5 minutes, closed by the update or a reset), the way pairing itself needs a hand
-on the sensor. A long press (held `>= 3.04 s` while held, matching stock `Ssf_buttonClockCb`) pairs, as on stock; the
-short press (`< 1 s`; stock ignores short presses) is ours, so an update never re-pairs a sensor. A remote attacker would have to be in radio range at that moment. The gateway also offers an update only
-when its host has asked for one for that sensor (a host command, next to scan/verify).
+Originally a sensor accepted an update only inside a 5-minute window opened by a short press of its pairing button.
+With link-layer integrity (#28, `docs/design/security.md` §4.4) authenticating gateway → sensor commands, the button
+gate is removed: a paired sensor accepts a newer staged offer on any normal check-in (`A1` heartbeat + poll). Link-layer
+integrity remains optional for backward compatibility — if no network key is configured, OTA runs in plaintext and the
+host warns the user on confirmation. A short press (`< 1 s`; stock ignores short presses; long press `>= 3.04 s` pairs)
+still triggers an immediate check-in and 5-minute fast-polling window when the user wants to start an update right away
+instead of waiting for the next heartbeat. The gateway offers an update only when its host has enabled `GW_FLAG_OTA`
+and staged an offer for that sensor.
 
 **Integrity** (not security) is still checked: the offer carries the image's size and CRC32; the sensor checks the
 CRC32 of what it wrote before it ever runs it. Each frame already has its own CRC-32 (FCS) and each block its offset.
