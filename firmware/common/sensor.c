@@ -943,6 +943,10 @@ static bool on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
                 return ota_block(s, pt + 1, n - 1, now);
             }
             return sl_message(s, pt, n, now);
+        case 0xC0:  // legacy unsealed OTA offer (unsecured sensors only)
+            return !sl_on(s) && ota_offered(s, pt, n, false, now);
+        case 0xC2:  // legacy unsealed OTA block (unsecured sensors only)
+            return !sl_on(s) && !s->sl.session && ota_block(s, pt, n, now);
         case APP_OWS_CMD:
             if (sl_on(s)) {
                 return false;  // secured sensor rejects unsealed commands

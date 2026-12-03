@@ -48,6 +48,7 @@
 #include "input.h"
 #include "nv_page.h"
 #include "ota.h"
+#include "seclink.h"
 #include "radio.h"
 #include "uart.h"
 #include "wyze_app.h"
@@ -223,6 +224,18 @@ static void restore(sensor_app_t *a)
         memcpy(a->sensor.sl.key, k, 16);
         a->sensor.sl.have_key = true;
     }
+#ifdef OWS_MIGRATE_NET_KEY
+    // Transient migration build only: derive K_sensor once from the compile-time K_net, persist to NV,
+    // and enable A6_OURS_SECURE so an already-paired pre-seclink sensor upgrades without pressing its button.
+    if (!a->sensor.sl.have_key && a->sensor.state == SENSOR_JOINED) {
+        static const uint8_t mk[16] = OWS_MIGRATE_NET_KEY;
+        sl_sensor_key(mk, a->sensor.cfg.mac, a->sensor.sl.key);
+        a->sensor.sl.have_key = true;
+        a->sensor.gw_ours = true;
+        a->sensor.gw_features |= A6_OURS_INFO | A6_OURS_CMD | A6_OURS_SECURE;
+        save(a);
+    }
+#endif
 }
 
 static uint8_t mv_to_raw(uint32_t mv)  // the reports' battery byte: 1/32 V

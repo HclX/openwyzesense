@@ -1071,31 +1071,49 @@ static void ota_request(gateway_t *gw, uint16_t src, const uint8_t *pt)
 // Returns whether a frame went.
 static bool ota_poll(gateway_t *gw, uint16_t src, uint8_t seq)
 {
-    uint8_t pt[1 + 6 + OTA_BLOCK] = {APP_OURS}, mac[8];
+    uint8_t pt[1 + 6 + OTA_BLOCK], mac[8];
     if (!ota_acquire_for(gw, src, mac)) {
         return false;
     }
+    bool sec = session_of(gw, src) != NULL;
     if (gw->ota.active_src != src || !gw->ota.started) {
         gw->ota.active_src = src;
         memcpy(gw->ota.active_mac, mac, 8);
         gw->ota.active_ms = gw->now_ms;
         gw->ota.started = false;
         gw->ota.want_len = gw->ota.filled = 0;
-        pt[1] = APP_OTA_OFFER;
-        memcpy(pt + 2, gw->ota.offer, OTA_OFFER_LEN);
         send_ack(gw, seq, true);
-        send_app(gw, src, pt, 2 + OTA_OFFER_LEN);  // sealed for a secured sensor: then no button needed (#28)
+        if (sec) {
+            pt[0] = APP_OURS;
+            pt[1] = APP_OTA_OFFER;
+            memcpy(pt + 2, gw->ota.offer, OTA_OFFER_LEN);
+            send_app(gw, src, pt, 2 + OTA_OFFER_LEN);  // sealed for a secured sensor (#28)
+        } else {
+            // Unsecured / pre-seclink (v0.2.11) sensor: legacy 0xC0 offer for seamless migration
+            pt[0] = 0xC0;
+            memcpy(pt + 1, gw->ota.offer, OTA_OFFER_LEN);
+            send_data(gw, src, pt, 1 + OTA_OFFER_LEN);
+        }
         return true;
     }
     if (!gw->ota.want_len || gw->ota.filled != gw->ota.want_len) {
         return false;
     }
-    pt[1] = APP_OTA_BLOCK;
-    ota_put_be32(pt + 2, gw->ota.want);
-    pt[6] = gw->ota.want_len;
-    memcpy(pt + 7, gw->ota.block, gw->ota.want_len);
     send_ack(gw, seq, true);
-    send_app(gw, src, pt, 7u + gw->ota.want_len);
+    if (sec) {
+        pt[0] = APP_OURS;
+        pt[1] = APP_OTA_BLOCK;
+        ota_put_be32(pt + 2, gw->ota.want);
+        pt[6] = gw->ota.want_len;
+        memcpy(pt + 7, gw->ota.block, gw->ota.want_len);
+        send_app(gw, src, pt, 7u + gw->ota.want_len);
+    } else {
+        pt[0] = 0xC2;
+        ota_put_be32(pt + 1, gw->ota.want);
+        pt[5] = gw->ota.want_len;
+        memcpy(pt + 6, gw->ota.block, gw->ota.want_len);
+        send_data(gw, src, pt, 6u + gw->ota.want_len);
+    }
     return true;
 }
 
@@ -1378,6 +1396,20 @@ static void handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             }
             host_send(gw, HOST_GET_R1 + 1, pt, 27);
             break;
+        case 0xC1:  // legacy unsecured OTA request (v0.2.11 sensors migrating to seclink)
+            if (n >= 14 && heard(gw, src, pt + 1, authed)) {
+                ota_request(gw, src, pt);
+            }
+            break;
+        case 0xC3: {  // legacy unsecured OTA done
+            uint8_t mac[8];
+            if (n >= 14 && heard(gw, src, pt + 1, authed) && ota_target_for(gw, src, mac)) {
+                memcpy(payload, pt + 1, 13);
+                ows_send(gw, OWS_SUB_OTA_DONE, payload, 13);
+                ota_finish_target(gw, src, mac, pt[9]);
+            }
+            break;
+        }
         case APP_OWS_INFO: {
             if (n < 22 || !heard(gw, src, pt + 1, authed)) {
                 break;
