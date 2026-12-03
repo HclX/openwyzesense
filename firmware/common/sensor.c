@@ -47,7 +47,8 @@ enum {
     ACT_OTA_REQ,
     ACT_OTA_DONE,
     ACT_OWS_INFO,
-    ACT_OWS_DEBUG
+    ACT_OWS_DEBUG,
+    ACT_OWS_CMD_ACK
 };
 
 static uint32_t heartbeat_ms(const sensor_t *s);
@@ -532,6 +533,89 @@ static void send_ows_debug(sensor_t *s, uint32_t now)
     send_message(s, pt, (size_t)(10 + s->debug_len), now);
 }
 
+static void send_ows_cmd_ack(sensor_t *s, uint32_t now)
+{
+    uint8_t pt[32] = {0};
+    pt[0] = APP_OWS_CMD_ACK;
+    memcpy(pt + 1, s->cfg.mac, 8);
+    pt[9] = s->cmd.last_seq;
+    pt[10] = s->cmd.last_op;
+    pt[11] = s->cmd.last_status;
+    pt[12] = s->cmd.last_len;
+    if (s->cmd.last_len) {
+        memcpy(pt + 13, s->cmd.last_data, s->cmd.last_len);
+    }
+    send_message(s, pt, (size_t)(13 + s->cmd.last_len), now);
+}
+
+static void cmd_run_after_ack(sensor_t *s)
+{
+    if (!s->cmd.after_ack) {
+        return;
+    }
+    s->cmd.after_ack = false;
+    if (s->io.ows_cmd_after_ack) {
+        s->io.ows_cmd_after_ack(s->io.ctx, s->cmd.last_op);
+    }
+}
+
+static bool handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
+{
+    if (n < 5 || s->state != SENSOR_JOINED || s->ota.active) {
+        return false;
+    }
+    uint8_t seq = pt[1], op = pt[2], flags = pt[3], len = pt[4];
+    if (len > OWS_CMD_MAX_DATA || (size_t)(5 + len) > n) {
+        return false;
+    }
+    // Wireless retry dedup: do not re-execute the same (seq, op) twice; resend its cached result.
+    if (!s->cmd.has_last || s->cmd.last_seq != seq || s->cmd.last_op != op) {
+        uint8_t out[OWS_CMD_ACK_MAX_DATA] = {0};
+        uint8_t out_len = 0;
+        bool after_ack = false;
+        uint8_t st = OWS_CMD_UNSUPPORTED;
+        if (op == OWS_CMD_PING) {
+            out_len = len > OWS_CMD_ACK_MAX_DATA ? OWS_CMD_ACK_MAX_DATA : len;
+            if (out_len) {
+                memcpy(out, pt + 5, out_len);
+            }
+            st = OWS_CMD_OK;
+        } else if (op == OWS_CMD_REQ_INFO) {
+            if (len != 0) {
+                st = OWS_CMD_BAD_ARG;
+            } else {
+                sensor_request_ows_info(s, 250, now);
+                st = OWS_CMD_OK;
+            }
+        } else if (s->io.ows_cmd) {
+            st = s->io.ows_cmd(s->io.ctx, op, pt + 5, len, out, &out_len, &after_ack);
+            if (out_len > OWS_CMD_ACK_MAX_DATA) {
+                out_len = OWS_CMD_ACK_MAX_DATA;
+            }
+        }
+        s->cmd.has_last = true;
+        s->cmd.last_seq = seq;
+        s->cmd.last_op = op;
+        s->cmd.last_status = st;
+        s->cmd.last_len = out_len;
+        s->cmd.after_ack = after_ack;
+        if (out_len) {
+            memcpy(s->cmd.last_data, out, out_len);
+        }
+    }
+    s->polls_left = 0;
+    if (flags & OWS_CMD_FLAG_NO_ACK) {
+        if (s->cmd.after_ack) {
+            cmd_run_after_ack(s);
+            return true;
+        }
+        next_step(s, now + REPORT_GAP_MS);
+    } else {
+        schedule(s, ACT_OWS_CMD_ACK, now + OTA_GAP_MS);
+    }
+    return true;
+}
+
 bool sensor_poll(sensor_t *s, uint32_t now)
 {
     if (s->state != SENSOR_JOINED || s->step_armed || s->awaiting_ack || s->awaiting_frame || s->n_queued ||
@@ -613,8 +697,24 @@ static void on_ack(sensor_t *s, const mac_frame_t *m, uint32_t now)
             schedule(s, ACT_POLL, now + OTA_POLL_MS);
         } else if (s->step == ACT_OTA_DONE) {
             ota_ended(s, now);
-        } else if (s->step == ACT_OWS_INFO) {
-            next_step(s, now + REPORT_GAP_MS);
+        } else if (s->step == ACT_OWS_CMD_ACK) {
+            if (s->cmd.after_ack) {
+                cmd_run_after_ack(s);
+                return;
+            }
+            if (m->pending && !s->n_queued && !s->ota.active) {
+                s->polls_left = 1;
+                schedule(s, ACT_POLL, now + OTA_POLL_MS);
+            } else {
+                next_step(s, now + REPORT_GAP_MS);
+            }
+        } else if (s->step == ACT_OWS_INFO || s->step == ACT_OWS_DEBUG) {
+            if (m->pending && !s->n_queued && !s->ota.active) {
+                s->polls_left = 1;
+                schedule(s, ACT_POLL, now + OTA_POLL_MS);
+            } else {
+                next_step(s, now + REPORT_GAP_MS);
+            }
         } else if (msg) {
             memmove(s->queued, s->queued + 1, (size_t)(--s->n_queued) * sizeof s->queued[0]);
             if (msg == APP_STATUS) {  // after A1: poll for the time / for commands
@@ -623,6 +723,11 @@ static void on_ack(sensor_t *s, const mac_frame_t *m, uint32_t now)
                 s->check_in = false;
                 s->polls_left = v2 ? JOIN_POLLS : 1;
                 schedule(s, ACT_POLL, now + (v2 ? 560 : 800));
+            } else if (m->pending && !s->n_queued && !s->ota.active) {
+                // Gateway set Frame Pending on the MAC ACK (staged OTA offer or 0x25 info request):
+                // poll immediately instead of waiting for the next A1 heartbeat.
+                s->polls_left = 1;
+                schedule(s, ACT_POLL, now + OTA_POLL_MS);
             } else {
                 next_step(s, now + REPORT_GAP_MS);
             }
@@ -695,6 +800,8 @@ static bool on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             return ota_offered(s, pt, n, now);
         case APP_OTA_BLOCK:
             return ota_block(s, pt, n, now);
+        case APP_OWS_CMD:
+            return handle_ows_cmd(s, pt, n, now);
         default:
             return false;
     }
@@ -763,6 +870,13 @@ void sensor_rx(sensor_t *s, const uint8_t *frame, size_t len, uint32_t now)
             ((s->out[0] & 7) == MAC_CMD || s->state != SENSOR_JOINED)) {
             s->awaiting_ack = false;
             s->acks++;
+        }
+        // If the gateway marked more downlink frames pending on this MAC_DATA (FP=1),
+        // poll again right away so multiple queued commands drain in one wakeup.
+        if (m.pending && s->state == SENSOR_JOINED && !s->ota.active && !s->n_queued &&
+            (!s->step_armed || s->step == ACT_POLL)) {
+            s->polls_left = 1;
+            schedule(s, ACT_POLL, now + OTA_POLL_MS);
         }
     }
 }
@@ -860,6 +974,9 @@ static void act(sensor_t *s, uint32_t now)
         case ACT_OWS_DEBUG:
             send_ows_debug(s, now);
             break;
+        case ACT_OWS_CMD_ACK:
+            send_ows_cmd_ack(s, now);
+            break;
         default:
             break;
     }
@@ -939,6 +1056,14 @@ void sensor_tick(sensor_t *s, uint32_t now)
         }
         if (s->step == ACT_OTA_DONE) {
             ota_ended(s, now);
+            return;
+        }
+        if (s->step == ACT_OWS_CMD_ACK) {
+            if (s->cmd.after_ack) {
+                cmd_run_after_ack(s);
+                return;
+            }
+            next_step(s, now + REPORT_GAP_MS);
             return;
         }
         if (s->step == ACT_OTA_REQ || (s->ota.active && s->step == ACT_POLL)) {

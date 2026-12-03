@@ -24,7 +24,34 @@ enum {
     APP_OWS_INFO = 0xC4,
     // OpenWyzeSense arbitrary debug payload uplink (up to 18 B data, 32 B AES).
     APP_OWS_DEBUG = 0xC5,
+    // OpenWyzeSense generic downlink command (gw -> sensor: [0xC6, seq, op, flags, len, data[0..27]], <= 32 B AES).
+    APP_OWS_CMD = 0xC6,
+    // OpenWyzeSense generic command response (sensor -> gw: [0xC7, mac(8), seq, op, status, len, data[0..19]], <= 32 B).
+    APP_OWS_CMD_ACK = 0xC7,
 };
+
+// Generic downlink command opcodes (APP_OWS_CMD / OWS_SUB_SENSOR_CMD) and response statuses (docs/design/downlink.md).
+enum {
+    OWS_CMD_CANCEL = 0x00,    // Host -> GW only: purge all queued downlink commands for this sensor MAC
+    OWS_CMD_PING = 0x01,      // Echo data[0..min(len,19)] back in APP_OWS_CMD_ACK
+    OWS_CMD_REQ_INFO = 0x02,  // Trigger an immediate APP_OWS_INFO (0xC4) check-in
+    OWS_CMD_IDENTIFY = 0x03,  // Blink sensor LED for data[0] seconds (default 5, clamped 1..30)
+    OWS_CMD_REBOOT = 0x04,    // Soft-reset the sensor after APP_OWS_CMD_ACK is ACKed
+};
+
+enum {
+    OWS_CMD_FLAG_NO_ACK = 1u << 0,  // Suppress APP_OWS_CMD_ACK (0xC7) reply
+};
+
+enum {
+    OWS_CMD_OK = 0,
+    OWS_CMD_UNSUPPORTED = 1,
+    OWS_CMD_BAD_ARG = 2,
+    OWS_CMD_REFUSED = 3,
+};
+
+#define OWS_CMD_MAX_DATA     27  // 5-byte header + 27 B = 32 B (2 AES blocks)
+#define OWS_CMD_ACK_MAX_DATA 19  // 13-byte header + 19 B = 32 B (2 AES blocks)
 
 enum {
     SENSOR_CONTACT_V1 = 0x01,
@@ -71,6 +98,7 @@ enum {
     A6_OURS_OTA = 1u << 0,   // the gateway takes OTA offers from its host (GW_FLAG_OTA)
     A6_OURS_INFO = 1u << 1,  // the gateway forwards APP_OWS_INFO (0xC4) as OWS_SUB_SENSOR_INFO
     B0_REQ_INFO = 1u << 2,   // 0xB0 only: host asks this sensor to send APP_OWS_INFO once
+    A6_OURS_CMD = 1u << 3,   // the gateway supports generic APP_OWS_CMD (0xC6/0xC7) & MAC ACK Frame Pending wakeup
 };
 
 // Marks an A6 built by app_build_join_done (n = 11) as ours; returns the new length, 16

@@ -447,6 +447,51 @@ static bool get_ows_info(void *ctx, uint32_t *board_id, uint32_t *version, int8_
     return true;
 }
 
+static uint8_t on_ows_cmd(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, uint8_t *out, uint8_t *out_len,
+                          bool *after_ack)
+{
+    sensor_app_t *a = ctx;
+    (void)out;
+    (void)out_len;
+    switch (op) {
+        case OWS_CMD_IDENTIFY: {
+            if (len > 1) {
+                return OWS_CMD_BAD_ARG;
+            }
+            uint8_t sec = len == 1 && data[0] ? data[0] : 5u;
+            if (sec > 30u) {
+                sec = 30u;
+            }
+            // Blink BOARD_LED_OK at 2 Hz regardless of board_battery() so USB-powered LaunchPads blink too.
+            board_led(BOARD_LED_OK, 1);
+            a->led_on = true;
+            a->led_half_ms = 250;
+            a->led_edges = (uint8_t)(4u * sec - 1u);
+            a->led_at = a->now_ms + 250u;
+            uart_puts("cmd identify\r\n");
+            return OWS_CMD_OK;
+        }
+        case OWS_CMD_REBOOT:
+            if (len != 0) {
+                return OWS_CMD_BAD_ARG;
+            }
+            *after_ack = true;
+            return OWS_CMD_OK;
+        default:
+            return OWS_CMD_UNSUPPORTED;
+    }
+}
+
+static void on_ows_cmd_after_ack(void *ctx, uint8_t op)
+{
+    (void)ctx;
+    if (op == OWS_CMD_REBOOT) {
+        uart_puts("cmd reboot\r\n");
+        uart_flush();
+        chip_reset();
+    }
+}
+
 static void print_frame(const radio_frame_t *f)
 {
     static const char hex[] = "0123456789abcdef";
@@ -838,7 +883,9 @@ static bool command(sensor_app_t *a, char *line)
 void sensor_app_init(sensor_app_t *a)
 {
     static const char hex[] = "0123456789ABCDEF";
-    sensor_io_t io = {radio_send, on_joined, NULL, save, a, ota_offer, ota_write, ota_check, ota_end, get_ows_info};
+    sensor_io_t io = {radio_send, on_joined, NULL,          save,         a,
+                      ota_offer,  ota_write, ota_check,     ota_end,      get_ows_info,
+                      on_ows_cmd, on_ows_cmd_after_ack};
     sensor_config_t cfg = {OWS_SENSOR_TYPE, {'7', '7', 'F', 'E'}, 0, {0}, OWS_PAN, 0, 0};
     uint64_t ieee = chip_ieee();
 
