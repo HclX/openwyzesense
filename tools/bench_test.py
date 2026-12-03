@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Automated hardware-in-the-loop (HIL) RF bench test suite for OpenWyzeSense.
+
+Exercises real 906.8 MHz RF communication between a Wyze USB dongle running our gateway firmware and a CC1310
+LaunchPad running our sensor firmware (no manual button presses required; uplinks are triggered over the LaunchPad
+UART console).
+
+    uv run python tools/bench_test.py --skip-ota
+    uv run python tools/bench_test.py --fw-dir build/fw/firmware
+    uv run python tools/bench_test.py --dongle /dev/hidraw0 --sensor-tty /dev/ttyACM0 --cases ping,multi_drain
+
+Test cases:
+  1. idle_a2      Plain A2 with nothing queued -> MAC_ACK FP=0 (0200xx), no extra poll, 0x5319 alarm delivered
+  2. unknown_mac  OWS_SUB_SENSOR_CMD (0x28) for an unknown MAC -> GW_CCFG_REFUSED (0xE0), queue untouched
+  3. ping         Single OWS_CMD_PING via MAC_ACK FP=1 -> 0x53F1 0x29 exact echo
+  4. multi_drain  5-command FIFO burst on ONE A2 (PING, IDENTIFY, REQ_INFO->0x24, unknown 0x7F, PING+FLAG_NO_ACK)
+  5. cap_cancel   PEND_DOWNLINK 12/16 occupancy cap (13th -> 0xE0) + OWS_CMD_CANCEL purge
+  6. reboot       OWS_CMD_REBOOT -> 0x29 OK received before soft-reset, sensor reboots and returns to state 4
+  7. legacy_info  Legacy OWS_SUB_REQ_SENSOR_INFO (0x25) -> MAC_ACK FP=1 -> 0x53F1 0x24 SENSOR_INFO
+  8. ota_mid_cmd  Buttonless RF OTA (version+1 to opposite slot) via plain A2 + mid-OTA OWS_CMD_PING concurrency
+"""
+
+import argparse
+import glob
+import os
+import pathlib
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'reference'))
+
+import host_link  # noqa: E402
+import slot_image  # noqa: E402
+from wyzesense_ref import host  # noqa: E402
+
+ALL_CASES = [
+    'idle_a2',
+    'unknown_mac',
+    'ping',
+    'multi_drain',
+    'cap_cancel',
+    'reboot',
+    'legacy_info',
+    'ota_mid_cmd',
+]
+
+INFO_RE = re.compile(
+    r'info\s+([0-9A-Fa-f]{8})\s+type\s+([0-9A-Fa-f]{2})\s+state\s+(\d+)\s+pan\s+([0-9A-Fa-f]{4})'
+    r'(?:.*?slot\s+([AB])\s+v(\d+))?'
+)
+
+
+class RawSerial:
+    """Minimal non-blocking 115200 8N1 serial wrapper using only stdlib termios."""
+
+    def __init__(self, path):
+        self.path = path
+        self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        attr = termios.tcgetattr(self.fd)
+        attr[0] = attr[1] = 0
+        attr[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+        attr[3] = 0
+        attr[4] = attr[5] = termios.B115200
+        termios.tcsetattr(self.fd, termios.TCSANOW, attr)
+        termios.tcflush(self.fd, termios.TCIOFLUSH)
+
+    def write(self, data):
+        os.write(self.fd, data)
+
+    def read(self, n=4096, timeout=0.04):
+        ready, _, _ = select.select([self.fd], [], [], timeout)
+        if not ready:
+            return b''
+        try:
+            return os.read(self.fd, n)
+        except BlockingIOError:
+            return b''
+
+    def drain(self, wait_s=0.12):
+        time.sleep(wait_s)
+        buf = b''
+        while True:
+            chunk = self.read(4096, timeout=0.03)
+            if not chunk:
+                break
+            buf += chunk
+        return buf.decode('utf-8', 'replace')
+
+    def cmd(self, text, wait_s=0.45):
+        self.drain(0.05)
+        self.write((text + '\r\n').encode('ascii'))
+        return self.drain(wait_s)
+
+    def close(self):
+        os.close(self.fd)
+
+
+def parse_sensor_info(text):
+    m = INFO_RE.search(text)
+    if not m:
+        return None
+    return {
+        'mac': m.group(1).upper(),
+        'type': int(m.group(2), 16),
+        'state': int(m.group(3)),
+        'pan': m.group(4).upper(),
+        'slot': m.group(5),
+        'version': int(m.group(6)) if m.group(6) else None,
+        'raw': m.group(0),
+    }
+
+
+def detect_sensor_tty(explicit=None):
+    candidates = [explicit] if explicit else sorted(glob.glob('/dev/ttyACM*'))
+    for path in candidates:
+        try:
+            ser = RawSerial(path)
+        except OSError:
+            continue
+        try:
+            out = ser.cmd('info', wait_s=0.4)
+            info = parse_sensor_info(out)
+            if info:
+                return ser, info
+        finally:
+            if not (locals().get('info')):
+                ser.close()
+    raise FileNotFoundError(f'no LaunchPad sensor console answered "info" on {candidates!r}; pass --sensor-tty PATH')
+
+
+def parse_cmd_rsp(sub):
+    t_ms = int.from_bytes(sub[0:8], 'big')
+    mac = sub[8:16].decode('ascii', 'replace')
+    seq, op, status, dlen = sub[16], sub[17], sub[18], sub[19]
+    data = sub[20 : 20 + dlen]
+    rssi = sub[20 + dlen]
+    return {'t_ms': t_ms, 'mac': mac, 'seq': seq, 'op': op, 'status': status, 'data': data, 'rssi': rssi}
+
+
+def collect_host(link, duration_s=1.0):
+    pkts = list(link.backlog)
+    link.backlog.clear()
+    end = time.time() + duration_s
+    while time.time() < end:
+        m = link._read(min(0.05, max(0.005, end - time.time())))
+        if m is not None and m['cmd'] != host.ACK:
+            pkts.append(m)
+    return pkts
+
+
+def trigger_and_pump(ser, link, cmd, duration_s=1.5):
+    """Issue a LaunchPad UART command while actively pumping HostLink so async packets are ACKed immediately."""
+    ser.drain(0.05)
+    pkts = list(link.backlog)
+    link.backlog.clear()
+    ser.write((cmd + '\r\n').encode('ascii'))
+    ubuf = b''
+    end = time.time() + duration_s
+    while time.time() < end:
+        chunk = ser.read(4096, timeout=0.02)
+        if chunk:
+            ubuf += chunk
+        m = link._read(0.02)
+        if m is not None and m['cmd'] != host.ACK:
+            pkts.append(m)
+    return ubuf.decode('utf-8', 'replace'), pkts
+
+
+def find_acks_and_datas(uart_text):
+    acks = re.findall(r'RX\s+-?\d+\s+((?:02|12)00[0-9a-fA-F]{2})\b', uart_text)
+    datas = re.findall(r'RX\s+-?\d+\s+((?:61|71)88[0-9a-fA-F]+)\b', uart_text)
+    return acks, datas
+
+
+def cmd_rsps_from(pkts):
+    tag = bytes([host.OWS_SUB_SENSOR_CMD_RSP])
+    return [parse_cmd_rsp(p['payload'][1:]) for p in pkts if p['cmd'] == host.OWS_RSP and p['payload'][:1] == tag]
+
+
+def sensor_infos_from(pkts):
+    tag = bytes([host.OWS_SUB_SENSOR_INFO])
+    return [p['payload'][1:] for p in pkts if p['cmd'] == host.OWS_RSP and p['payload'][:1] == tag]
+
+
+def find_openocd():
+    for candidate in sorted(glob.glob(str(ROOT / '.toolchain' / '*' / 'bin' / 'openocd'))):
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return shutil.which('openocd')
+
+
+def restore_slot_via_openocd(slot_to_erase):
+    ocd = find_openocd()
+    if not ocd:
+        raise RuntimeError('openocd not found; cannot restore slot')
+    addr = '0x01000' if slot_to_erase == 'A' else '0x0F000'
+    subprocess.run(
+        [
+            ocd,
+            '-f',
+            'interface/xds110.cfg',
+            '-c',
+            'transport select jtag',
+            '-f',
+            'target/ti_cc13x0.cfg',
+            '-c',
+            f'init; halt; flash erase_address {addr} 0x1000; reset run; exit',
+        ],
+        check=True,
+    )
+
+
+def case_idle_a2(ser, link, mac, _ctx):
+    u, pkts = trigger_and_pump(ser, link, 'event 1', 1.0)
+    acks, datas = find_acks_and_datas(u)
+    print(f'  UART ACKs: {acks} DATAs: {datas}')
+    assert acks and all(a.startswith('0200') for a in acks), f'expected FP=0 ACK, got {acks}'
+    assert not datas, f'unexpected downlink on idle A2: {datas}'
+    assert any(p['cmd'] == host.ALARM and mac in p['payload'] for p in pkts), 'missing 0x5319 alarm'
+
+
+def case_unknown_mac(ser, link, _mac, _ctx):
+    st = link.sensor_cmd(b'NOSUCH01', 99, host.OWS_CMD_PING, 0, b'nope')
+    print(f'  unknown MAC status: 0x{st:02X}' if st is not None else '  unknown MAC: timeout')
+    assert st == 0xE0, f'expected GW_CCFG_REFUSED (0xE0), got {st!r}'
+    u, _ = trigger_and_pump(ser, link, 'event 0', 1.0)
+    acks, datas = find_acks_and_datas(u)
+    print(f'  UART ACKs after unknown MAC: {acks}')
+    assert acks and all(a.startswith('0200') for a in acks), f'queue polluted: ACKs={acks}'
+    assert not datas
+
+
+def case_ping(ser, link, mac, _ctx):
+    assert link.sensor_cmd(mac, 1, host.OWS_CMD_PING, 0, b'bench-ping') == 0x00
+    u, pkts = trigger_and_pump(ser, link, 'event 1', 1.5)
+    acks, datas = find_acks_and_datas(u)
+    rsps = cmd_rsps_from(pkts)
+    print(f'  UART ACKs: {acks} DATAs: {[d[:10] for d in datas]} CMD_RSPs: {rsps}')
+    assert any(a.startswith('1200') for a in acks), f'expected FP=1 ACK, got {acks}'
+    assert any(d.startswith('6188') for d in datas), f'expected final DATA FP=0, got {datas}'
+    assert len(rsps) == 1
+    r = rsps[0]
+    assert r['mac'] == mac.decode() and r['seq'] == 1 and r['op'] == host.OWS_CMD_PING
+    assert r['status'] == host.OWS_CMD_OK and r['data'] == b'bench-ping'
+
+
+def case_multi_drain(ser, link, mac, _ctx):
+    assert link.sensor_cmd(mac, 10, host.OWS_CMD_PING, 0, b'first') == 0x00
+    assert link.sensor_cmd(mac, 11, host.OWS_CMD_IDENTIFY, 0, bytes([2])) == 0x00
+    assert link.sensor_cmd(mac, 12, host.OWS_CMD_REQ_INFO, 0, b'') == 0x00
+    assert link.sensor_cmd(mac, 13, 0x7F, 0, b'unk') == 0x00
+    assert link.sensor_cmd(mac, 14, host.OWS_CMD_PING, host.OWS_CMD_FLAG_NO_ACK, b'silent') == 0x00
+
+    u, pkts = trigger_and_pump(ser, link, 'event 0', 3.0)
+    acks, datas = find_acks_and_datas(u)
+    fp1 = [d for d in datas if d.startswith('7188')]
+    fp0 = [d for d in datas if d.startswith('6188')]
+    rsps = cmd_rsps_from(pkts)
+    infos = sensor_infos_from(pkts)
+    print(f'  UART ACKs ({len(acks)}): {acks}')
+    print(f'  UART DATAs ({len(datas)}): FP=1={len(fp1)}, FP=0={len(fp0)}')
+    print(f'  CMD_RSPs: {[(r["seq"], hex(r["op"]), r["status"], r["data"]) for r in rsps]}')
+    print(f'  SENSOR_INFO (0x24) count: {len(infos)}')
+    assert any(a.startswith('1200') for a in acks)
+    assert len(fp1) >= 4 and len(fp0) >= 1 and len(datas) >= 5
+    assert 'cmd identify' in u, f'missing "cmd identify" in UART:\n{u}'
+    assert [r['seq'] for r in rsps] == [10, 11, 12, 13], f'unexpected FIFO order: {rsps}'
+    assert rsps[0]['status'] == host.OWS_CMD_OK and rsps[0]['data'] == b'first'
+    assert rsps[1]['status'] == host.OWS_CMD_OK and rsps[1]['op'] == host.OWS_CMD_IDENTIFY
+    assert rsps[2]['status'] == host.OWS_CMD_OK and rsps[2]['op'] == host.OWS_CMD_REQ_INFO
+    assert rsps[3]['status'] == host.OWS_CMD_UNSUPPORTED and rsps[3]['op'] == 0x7F
+    assert not any(r['seq'] == 14 for r in rsps), 'FLAG_NO_ACK unexpectedly emitted CMD_RSP'
+    assert any(mac in info for info in infos), 'REQ_INFO did not emit OWS_SUB_SENSOR_INFO (0x24)'
+    collect_host(link, 0.8)  # let 2 s identify blink finish
+
+
+def case_cap_cancel(ser, link, mac, _ctx):
+    for i in range(12):
+        st = link.sensor_cmd(mac, 20 + i, host.OWS_CMD_PING, 0, b'')
+        assert st == 0x00, f'slot {i} unexpectedly failed with {st!r}'
+    st_over = link.sensor_cmd(mac, 32, host.OWS_CMD_PING, 0, b'')
+    print(f'  13th PEND_DOWNLINK status: 0x{st_over:02X}' if st_over is not None else '  13th: timeout')
+    assert st_over == 0xE0, f'expected occupancy cap REFUSED (0xE0), got {st_over!r}'
+    assert link.sensor_cmd(mac, 0, host.OWS_CMD_CANCEL, 0, b'') == 0x00
+
+    u, pkts = trigger_and_pump(ser, link, 'event 1', 1.2)
+    acks, datas = find_acks_and_datas(u)
+    rsps = cmd_rsps_from(pkts)
+    print(f'  after CANCEL -> ACKs: {acks}, CMD_RSPs: {len(rsps)}')
+    assert acks and all(a.startswith('0200') for a in acks)
+    assert not datas and not rsps
+
+
+def case_reboot(ser, link, mac, _ctx):
+    assert link.sensor_cmd(mac, 40, host.OWS_CMD_REBOOT, 0, b'') == 0x00
+    u, pkts = trigger_and_pump(ser, link, 'event 0', 3.0)
+    rsps = cmd_rsps_from(pkts)
+    print(f'  CMD_RSPs: {rsps}')
+    assert any(r['seq'] == 40 and r['op'] == host.OWS_CMD_REBOOT and r['status'] == host.OWS_CMD_OK for r in rsps)
+    assert 'cmd reboot' in u, f'missing "cmd reboot" in UART:\n{u}'
+    info = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    print(f'  post-reboot sensor info: {info["raw"] if info else None}')
+    assert info and info['mac'] == mac.decode() and info['state'] == 4
+
+
+def case_legacy_info(ser, link, mac, _ctx):
+    assert link.ows_call(host.OWS_SUB_REQ_SENSOR_INFO, mac, timeout=2.0) == b'\x00'
+    u, pkts = trigger_and_pump(ser, link, 'event 1', 3.0)
+    acks, _ = find_acks_and_datas(u)
+    infos = sensor_infos_from(pkts)
+    print(f'  UART ACKs: {acks}, SENSOR_INFO count: {len(infos)}')
+    assert any(a.startswith('1200') for a in acks)
+    assert any(mac in info for info in infos)
+
+
+def case_ota_mid_cmd(ser, link, mac, ctx):
+    fw_dir = ctx['fw_dir']
+    if not fw_dir:
+        raise RuntimeError('ota_mid_cmd requires --fw-dir containing sensor-launchpad-slot-{a,b}.raw')
+    raw_a = fw_dir / 'sensor-launchpad-slot-a.raw'
+    raw_b = fw_dir / 'sensor-launchpad-slot-b.raw'
+    if not raw_a.exists() or not raw_b.exists():
+        raise FileNotFoundError(f'missing slot .raw images in {fw_dir}')
+
+    info_before = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    assert info_before and info_before['slot'] in ('A', 'B') and info_before['version'] is not None, (
+        f'sensor is not running a dual-slot image: {info_before}'
+    )
+    target_ver = info_before['version'] + 1
+    target_slot = 'B' if info_before['slot'] == 'A' else 'A'
+
+    with tempfile.TemporaryDirectory(prefix='ows-bench-ota-') as tmp:
+        tmp_p = pathlib.Path(tmp)
+        img_a = slot_image.make(raw_a.read_bytes(), ctx['board_name'], target_ver, slot='a')
+        img_b = slot_image.make(raw_b.read_bytes(), ctx['board_name'], target_ver, slot='b')
+        slot_image.validate_builds([img_a, img_b])
+        (tmp_p / 'slot-a.img').write_bytes(img_a)
+        (tmp_p / 'slot-b.img').write_bytes(img_b)
+
+    builds = [img_a, img_b]
+
+    def fields(img):
+        return img[12:16][::-1] + img[16:20][::-1]
+
+    offer = img_a[4:8][::-1] + img_a[8:12][::-1] + fields(img_a) + fields(img_b)
+    assert link.ows_call(host.OWS_SUB_OTA_OFFER, mac + offer, timeout=2.0) == b'\x00', 'OTA offer refused'
+    print(
+        f'  staged v{target_ver} (slot {info_before["slot"]} v{info_before["version"]} -> slot {target_slot}); '
+        'triggering plain A2...'
+    )
+    ser.cmd('event 0', wait_s=0.25)
+
+    needs = 0
+    mid_queued = False
+    early_rsp = None
+    ota_done = None
+    t0 = time.time()
+    deadline = t0 + 60.0
+    max_end = t0 + 420.0
+
+    while time.time() < min(deadline, max_end):
+        m = link._read(0.15)
+        if m is None or m['cmd'] != host.OWS_RSP or not m['payload']:
+            continue
+        sub_id, sub = m['payload'][0], m['payload'][1:]
+        if sub_id == host.OWS_SUB_OTA_NEED and len(sub) == 14:
+            rmac, slot = sub[:8], sub[8]
+            off = int.from_bytes(sub[9:13], 'big')
+            blen = sub[13]
+            if rmac == mac and slot in (0, 1):
+                needs += 1
+                deadline = time.time() + 60.0
+                chunk = builds[slot][off : off + blen]
+                for pos in range(0, len(chunk), 32):
+                    link.send_ows(host.OWS_SUB_OTA_DATA, (off + pos).to_bytes(4, 'big') + chunk[pos : pos + 32])
+                if needs == 15 and not mid_queued:
+                    mid_queued = True
+                    link.send_ows(
+                        host.OWS_SUB_SENSOR_CMD,
+                        mac + bytes([50, host.OWS_CMD_PING, 0, len(b'post-ota')]) + b'post-ota',
+                    )
+                    print(f'  [block #{needs}, off={off}] queued mid-OTA PING (seq=50, "post-ota")')
+                elif needs % 100 == 0:
+                    print(f'  [block #{needs}, off={off}/{len(builds[slot])}] ({time.time() - t0:.1f}s)')
+        elif sub_id == host.OWS_SUB_SENSOR_CMD and len(sub) == 1:
+            print(f'  mid-OTA OWS_SUB_SENSOR_CMD status: 0x{sub[0]:02X}')
+            assert sub[0] == 0x00
+        elif sub_id == host.OWS_SUB_OTA_DONE and len(sub) == 13:
+            st_done = sub[8]
+            ver_done = int.from_bytes(sub[9:13], 'big')
+            print(f'  OTA_DONE status={st_done} ver={ver_done} in {time.time() - t0:.1f}s ({needs} blocks)')
+            ota_done = (st_done, ver_done)
+            break
+        elif sub_id == host.OWS_SUB_SENSOR_CMD_RSP:
+            rsp = parse_cmd_rsp(sub)
+            if rsp['seq'] == 50:
+                early_rsp = rsp
+
+    assert mid_queued, 'OTA never reached block #15'
+    assert early_rsp is None, f'mid-OTA PING fired before OTA_DONE: {early_rsp}'
+    assert ota_done == (0, target_ver), f'OTA failed or wrong version: {ota_done}'
+
+    post_rsp = next((r for r in cmd_rsps_from(collect_host(link, 4.0)) if r['seq'] == 50), None)
+    if post_rsp is None:
+        _, pkts_after = trigger_and_pump(ser, link, 'event 1', 1.5)
+        post_rsp = next((r for r in cmd_rsps_from(pkts_after) if r['seq'] == 50), None)
+    print(f'  post-OTA PING CMD_RSP: {post_rsp}')
+    assert post_rsp is not None and post_rsp['status'] == host.OWS_CMD_OK and post_rsp['data'] == b'post-ota'
+
+    info_after = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    print(f'  post-OTA sensor info: {info_after["raw"] if info_after else None}')
+    assert info_after and info_after['slot'] == target_slot and info_after['version'] == target_ver
+
+    if ctx['restore_slot']:
+        print(f'  restoring original slot {info_before["slot"]} by erasing slot {target_slot} header via OpenOCD...')
+        restore_slot_via_openocd(target_slot)
+        time.sleep(1.5)
+        info_restored = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+        print(f'  restored sensor info: {info_restored["raw"] if info_restored else None}')
+        assert info_restored and info_restored['slot'] == info_before['slot']
+
+
+CASE_FUNCS = {
+    'idle_a2': case_idle_a2,
+    'unknown_mac': case_unknown_mac,
+    'ping': case_ping,
+    'multi_drain': case_multi_drain,
+    'cap_cancel': case_cap_cancel,
+    'reboot': case_reboot,
+    'legacy_info': case_legacy_info,
+    'ota_mid_cmd': case_ota_mid_cmd,
+}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--dongle', default='dongle', help='Gateway device path or "dongle" (auto-detect /dev/hidraw*)')
+    ap.add_argument('--sensor-tty', default=None, help='LaunchPad sensor UART (/dev/ttyACM*); auto-detected if omitted')
+    ap.add_argument(
+        '--fw-dir',
+        default=None,
+        help='Directory with sensor-launchpad-slot-{a,b}.raw for ota_mid_cmd (default: build/fw/firmware if present)',
+    )
+    ap.add_argument('--board-name', default='LAUNCHXL-CC1310', help='Board name stamped into temporary OTA slot images')
+    ap.add_argument('--skip-ota', action='store_true', help='Skip ota_mid_cmd (~25 s fast regression)')
+    ap.add_argument('--cases', default=None, help=f'Comma-separated subset of: {",".join(ALL_CASES)}')
+    ap.add_argument('--restore-slot', action='store_true', help='Erase upgraded slot via OpenOCD after ota_mid_cmd')
+    args = ap.parse_args()
+
+    if args.cases:
+        selected = [c.strip() for c in args.cases.split(',') if c.strip()]
+        unknown = [c for c in selected if c not in CASE_FUNCS]
+        if unknown:
+            ap.error(f'unknown case(s): {", ".join(unknown)}')
+    else:
+        selected = [c for c in ALL_CASES if not (args.skip_ota and c == 'ota_mid_cmd')]
+
+    fw_dir = pathlib.Path(args.fw_dir) if args.fw_dir else (ROOT / 'build' / 'fw' / 'firmware')
+    if not (fw_dir / 'sensor-launchpad-slot-a.raw').exists():
+        fw_dir = None
+        if 'ota_mid_cmd' in selected and not args.cases:
+            print('Note: no sensor-launchpad-slot-{a,b}.raw found; skipping ota_mid_cmd (pass --fw-dir to include it).')
+            selected = [c for c in selected if c != 'ota_mid_cmd']
+
+    ser, sinfo = detect_sensor_tty(args.sensor_tty)
+    link = host_link.HostLink(args.dongle)
+    try:
+        print(f'=== Bench HIL Setup (dongle={link.port}, sensor={ser.path}) ===')
+        hs = link.handshake()
+        bi = link.build_info()
+        wanted = host.FLAG_DEDUP | host.FLAG_OTA | host.FLAG_ANNOUNCE
+        flags_on, flags_sup = link.flags(wanted)
+        assert flags_on == wanted, f'failed to enable gateway flags: on={flags_on:#x} sup={flags_sup:#x}'
+        sensors = link.sensors()
+        mac = sinfo['mac'].encode('ascii')
+        print(f'  Gateway: MAC={hs["mac"].decode()} build={bi}')
+        print(f'  Sensor : {sinfo["raw"]}')
+        assert mac in sensors, f'sensor {sinfo["mac"]} is not paired to gateway ({[s.decode() for s in sensors]})'
+
+        link.ota_cancel()
+        assert link.sensor_cmd(mac, 0, host.OWS_CMD_CANCEL) == 0x00
+        collect_host(link, 0.3)
+
+        ctx = {'fw_dir': fw_dir, 'board_name': args.board_name, 'restore_slot': args.restore_slot}
+        for idx, name in enumerate(selected, 1):
+            print(f'\n=== [{idx}/{len(selected)}] {name} ===')
+            CASE_FUNCS[name](ser, link, mac, ctx)
+            print(f'  PASS {name}')
+
+        print(f'\nALL {len(selected)}/{len(selected)} BENCH HIL CASES PASSED!')
+    finally:
+        link.close()
+        ser.close()
+
+
+if __name__ == '__main__':
+    main()

@@ -2125,6 +2125,15 @@ static void test_ows_sensor_cmd(void)
     const pkt_t *r4 = find_cmd_rsp(pk0, 4, 0xFE);
     CHECK(r4 && r4->p[19] == OWS_CMD_UNSUPPORTED);
 
+    // 1b. OWS_CMD_FLAG_NO_ACK executes the command (REQ_INFO -> 0x24) while suppressing APP_OWS_CMD_ACK (0x29)
+    const pkt_t *qnoack = queue_sensor_cmd(7, OWS_CMD_REQ_INFO, OWS_CMD_FLAG_NO_ACK, NULL, 0);
+    CHECK(qnoack && qnoack->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("event 0", "ok", 200));
+    run(3000);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) != NULL);
+    CHECK(find_cmd_rsp(pk0, 7, OWS_CMD_REQ_INFO) == NULL);
+
     // 2. Cancel queued commands via OWS_CMD_CANCEL -> next A2 triggers zero extra polls & zero responses
     const pkt_t *q5 = queue_sensor_cmd(5, OWS_CMD_PING, 0, "no", 2);
     const pkt_t *qc = queue_sensor_cmd(0, OWS_CMD_CANCEL, 0, NULL, 0);
