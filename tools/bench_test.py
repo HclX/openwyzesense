@@ -118,22 +118,28 @@ def parse_sensor_info(text):
     }
 
 
-def detect_sensor_tty(explicit=None):
+def detect_sensor_tty(explicit=None, expected_mac=None):
+    want = expected_mac.upper() if expected_mac else None
     candidates = [explicit] if explicit else sorted(glob.glob('/dev/ttyACM*'))
     for path in candidates:
         try:
             ser = RawSerial(path)
         except OSError:
             continue
+        matched = False
         try:
             out = ser.cmd('info', wait_s=0.4)
             info = parse_sensor_info(out)
-            if info:
+            if info and (want is None or info['mac'] == want):
+                matched = True
                 return ser, info
         finally:
-            if not (locals().get('info')):
+            if not matched:
                 ser.close()
-    raise FileNotFoundError(f'no LaunchPad sensor console answered "info" on {candidates!r}; pass --sensor-tty PATH')
+    hint = f' matching MAC {want}' if want else ''
+    raise FileNotFoundError(
+        f'no LaunchPad sensor console{hint} answered "info" on {candidates!r}; pass --sensor-tty PATH'
+    )
 
 
 def parse_cmd_rsp(sub):
@@ -443,7 +449,11 @@ CASE_FUNCS = {
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--dongle', default='dongle', help='Gateway device path or "dongle" (auto-detect /dev/hidraw*)')
+    ap.add_argument('--dongle-mac', default=None, help='Expected gateway MAC (8-char ASCII) to verify after handshake')
     ap.add_argument('--sensor-tty', default=None, help='LaunchPad sensor UART (/dev/ttyACM*); auto-detected if omitted')
+    ap.add_argument(
+        '--sensor-mac', default=None, help='Expected LaunchPad sensor MAC (8-char ASCII) to select/verify over UART'
+    )
     ap.add_argument(
         '--fw-dir',
         default=None,
@@ -470,18 +480,21 @@ def main():
             print('Note: no sensor-launchpad-slot-{a,b}.raw found; skipping ota_mid_cmd (pass --fw-dir to include it).')
             selected = [c for c in selected if c != 'ota_mid_cmd']
 
-    ser, sinfo = detect_sensor_tty(args.sensor_tty)
+    ser, sinfo = detect_sensor_tty(args.sensor_tty, expected_mac=args.sensor_mac)
     link = host_link.HostLink(args.dongle)
     try:
         print(f'=== Bench HIL Setup (dongle={link.port}, sensor={ser.path}) ===')
         hs = link.handshake()
+        gw_mac = hs['mac'].decode('ascii', 'replace').upper()
+        if args.dongle_mac and gw_mac != args.dongle_mac.upper():
+            raise RuntimeError(f'gateway MAC mismatch: got {gw_mac}, expected {args.dongle_mac.upper()}')
         bi = link.build_info()
         wanted = host.FLAG_DEDUP | host.FLAG_OTA | host.FLAG_ANNOUNCE
         flags_on, flags_sup = link.flags(wanted)
         assert flags_on == wanted, f'failed to enable gateway flags: on={flags_on:#x} sup={flags_sup:#x}'
         sensors = link.sensors()
         mac = sinfo['mac'].encode('ascii')
-        print(f'  Gateway: MAC={hs["mac"].decode()} build={bi}')
+        print(f'  Gateway: MAC={gw_mac} build={bi}')
         print(f'  Sensor : {sinfo["raw"]}')
         assert mac in sensors, f'sensor {sinfo["mac"]} is not paired to gateway ({[s.decode() for s in sensors]})'
 
