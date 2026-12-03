@@ -1,0 +1,1478 @@
+{
+  "format": "openwyzesense-ota-catalog",
+  "schema": 1,
+  "generated_at": "2026-12-03T04:41:26Z",
+  "releases": {
+    "openwyzesense": [
+      {
+        "version": "v0.2.7",
+        "version_u32": 132864,
+        "channel": "stable",
+        "published_at": "2026-11-08T16:50:02Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.7",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay, and the `ows-flash` tool. Step by step,",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.7",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.7/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.7.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 39156,
+            "sha256": "82fe80bade0254f05d04ce422dce2108db00dbc36cb6fe5264677ea0c1297b85"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.7.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 41208,
+            "sha256": "e8bef7f230be0176fe8304aed934a3cab32c29e11967064bae0dc870e1ed5ea0"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.7.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.7.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44348,
+            "sha256": "4dfdfae72765c9417cee272926d80d9a25491f20f3d36c05dfc7e1a02fe52b95"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.7.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44348,
+            "sha256": "d348eb2268c7d5ec9f12763d380d5901bd574c4652b8829dc081de4c88b1ac64"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.7.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.7.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44340,
+            "sha256": "23a2d2112d12f2025bccf481ed42cd5807e2880768309d3ceaf6e50defc3b007"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.7.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44340,
+            "sha256": "efa9c74e6ae3d4fe8c50bf6dc0c46d3b402c8d901b883d0a25096e6a1ebd5fe7"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.7.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079968,
+            "sha256": "02d7566cd5c319e7d7153cb28c4cf424e5c0cae1472c9ebb10dfba5b98cdc603"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.7.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948896,
+            "sha256": "d0aab0d43a2e9612236ac42866404bd109674a035ee11132da831be5b5930383"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.7.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1090224,
+            "sha256": "bfe516db411dc27b745af81573068a918407b818feeb381064d7b9827a20ccad"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.7.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 959152,
+            "sha256": "2f15105698e666b32c12d332b067d1505a6f6105798a1b33612f9039c0e568f5"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.7.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421648,
+            "sha256": "8f55959a9d7f3754bfc1891466ce91b7770dbdd3daa12e344c802717de2651ae"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.7",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1234712,
+            "sha256": "bb5230a1dfac58e2faf10e593dd2771f42221f1fcf891792767206c907d82a08"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.2.6",
+        "version_u32": 132608,
+        "channel": "prerelease",
+        "published_at": "2026-11-08T15:44:53Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.6",
+        "summary": "> **Known issue (#85):** with this build the radio can still freeze in receive, rarely (seen once in ~8 hours on a busy network): the gateway keeps answering its host but receives nothing until reset. v0.2.7 adds a receiver health check. Un",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.6",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.6/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.6.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 39016,
+            "sha256": "f1ef8fc27a93f728ff12a928ffb12e9811ce57d03a71c9a03f1e9b833b316d38"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.6.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 41068,
+            "sha256": "acb386c960061bcbd7e50a1b1bd3212f21f5396a85e8483a577ea28c76197c71"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.6.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.6.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44296,
+            "sha256": "9a8303ae386df8d35870878ab3d7c88527af2ded066505d9f27bf01a85d880c3"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.6.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44296,
+            "sha256": "5ba06ca546e361cec9b0287e0284161374aa276263b8058b99b5d38c457a2177"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.6.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.6.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44288,
+            "sha256": "28eae19fa7e48cc2135248b53b1268073d89e76a6f8fbd65147e9c1f510cbdc5"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.6.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44288,
+            "sha256": "205d6eda3e95315d465c015f75591f839132a0f25327f0598bfc08762fbbe90b"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.6.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079824,
+            "sha256": "b491823a427e87a7c677a2bfa2d4191b14f2c5d5a0833f2459d6f4844bfcbfa1"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.6.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948752,
+            "sha256": "5468f8a8fae224249e56a2e811d04133764a234e6b425f7105529e01227d172d"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.6.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1090096,
+            "sha256": "369e301294a33bcd8060645d2c6f8f653a7c8e20f038af09e24478698f074c6a"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.6.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 959024,
+            "sha256": "4320f3ea3218b878252bbdad39611d6b4b8a14f8afc40b9bbeb61e0056d86a2e"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.6.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421504,
+            "sha256": "1c903210d8bc276ef237bfe6c842ebfc64bf0d2af9f3b8ba818589c695615645"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.6",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1234688,
+            "sha256": "18eba9c9f0d8bc1434c4662719a8d2107bbcb7b077c95dd8a92c3fd541c235ea"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.2.5",
+        "version_u32": 132352,
+        "channel": "stable",
+        "published_at": "2026-11-04T01:02:35Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.5",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay, and the `ows-flash` tool. Step by step,",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.5",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.5/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.5.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38660,
+            "sha256": "6f66e5f7145c67a2a4fc6d8b9c17e2d10fb575e15f3d625b82692be666750651"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.5.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40712,
+            "sha256": "c36cc306ae21cfdca2bb13008e3868a2b52150f86f9a294606e43266f0de66e0"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.5.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.5.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44112,
+            "sha256": "7ca55d97df8351362878960bd3aced3419c56f076f53a806c6b880ace4660eb1"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.5.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44112,
+            "sha256": "509b4b20d44e02e6269ca462b8bb1ef245783bafedff6613fe3e83c3c7000e47"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.5.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.5.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44104,
+            "sha256": "62bf495c70c7d3a0cce316dbdedd57208443c672c244910c8a97c2e8ce3ee0d1"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.5.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44104,
+            "sha256": "a6e8b5b4f63fd7e0fb8f89a3bfae3c8db60207fdaa453a57c2e76ab9cd2d117b"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.5.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079472,
+            "sha256": "54c9a7e2ecbda04844f00104f9cba10b0c55be5b7aca9b38f5f947a0de9aa9c4"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.5.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948400,
+            "sha256": "6e612c50935a4f99cacd4e7cf1bd1985ba582dc101ab8d38f8ea403557a1f600"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.5.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089728,
+            "sha256": "e48557534c6dfd248c3cc7ea3c9d2c6bcac3c1ef1c8f2df7f87f3a08bf5745a5"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.5.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958656,
+            "sha256": "11dacc1b0357fcdd7a11b8f79f908075e75a7326be8823a8c5b26d8467eb0dd1"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.5.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421152,
+            "sha256": "734252cb0ec54ed5b409ecfb8d1f8d6cb85ba001c511d45f94e7de5fabd637c3"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.5",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1235120,
+            "sha256": "6665498a31ad5fa57613239a918da360457ec2b65ac74fea500b1fbf5c244398"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.2.4",
+        "version_u32": 132096,
+        "channel": "stable",
+        "published_at": "2026-11-03T22:35:45Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.4",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay, and the `ows-flash` tool. Step by step,",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.4",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.4/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.4.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38644,
+            "sha256": "03d90588ccb29415680fd484d174ddcb7e65b7d2b97f31a12c92b1b2728d9a32"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.4.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40696,
+            "sha256": "f632a5433c0ada6da3e1ce7243865dd12533a125913199e269db6be9357154d9"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.4.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.4.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44112,
+            "sha256": "6710f3c7e0e26e397d99440025a2284c0f592ea6dc943ade0843da28c42a9afa"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.4.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44112,
+            "sha256": "f41753b6fd451d336f06251f208e0e2a2d2cc017e48399f66d4f59a73fee8dc3"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.4.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.4.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44104,
+            "sha256": "875a48af3e585719de79f0fd1a0165ce8912c10362e6ead032a773950de6cd55"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.4.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44104,
+            "sha256": "f3425c595efbb6fdcb5deab9ea78c10c8b46c4139b9065751dc6edbb61d117d2"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.4.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079456,
+            "sha256": "ec53c9f8edf57d8cfc3208fd8883adb55f221bd1e123bcd13d425d27cd0816bf"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.4.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948384,
+            "sha256": "b0cf79aaf0240872b2ec74bdd0b441027a428bb4b2f64ed3456742ddd47a0d3f"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.4.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089712,
+            "sha256": "7c5d0ce35f8f87477121e6879ee1dd1673ef407168ffbafc4f71180cd023e63b"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.4.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958640,
+            "sha256": "70818553c1dba1cb1c3389a1c03ca1fa51c09722eee709a529caffb606e13a1b"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.4.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421136,
+            "sha256": "d3b734d35e5af25a01f94b19055c3d4373acd00f25538b67d6f446cab7aea8e4"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.4",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1234672,
+            "sha256": "3b97ff52a811373ae3738b2b907649f0022484c49ffddf5c8dfdc4589456f407"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.2.3",
+        "version_u32": 131840,
+        "channel": "stable",
+        "published_at": "2026-11-03T05:58:35Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.3",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay. The tools are in the repository at this",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.3",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.3/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.3.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38664,
+            "sha256": "6491ba1a2ef2098c88befcb886b190d6f28db076cda984200606dbe3dedb8dc7"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.3.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40716,
+            "sha256": "7d6cedf0c435eaabff1e6f7ad2dfeaa690f89781ba738378ba5ca2045046d3e2"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.3.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.3.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "15b3a1cba972cc264c48dff8b58f72c88dc05a20685f8e05c1bebba5aa997003"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.3.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "9e0d64a940e479c4f685150555478b4232d598c6bc0fdbcdc78661c08277d37a"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.3.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.3.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "689eb03f2c050a1cf85cc312fd2554b41db9a01c71343317ffbe34e4b9a5d014"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.3.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "53828362673ab070ea30b8bba413633139a42f107c1b879379034a5ba20baf58"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.3.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079504,
+            "sha256": "5289d5266d88b0d38483826d2d8b08c3fa84d9f109b35359f8d0b92ce9d0b71e"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.3.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948432,
+            "sha256": "429596e53dfdd5ea018583c5321aed9646edbafc0a3a6f446a689ddaa669f3ce"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.3.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089776,
+            "sha256": "1a20cd2cd8e7e2fed4b23ed24d3dbd246df70cb845368905294b3cad36e7bc90"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.3.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958704,
+            "sha256": "88e0166bcee7c68e32ec875dac86b2826a6243b22440465c8d4c6ed2e08baec8"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.3.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421200,
+            "sha256": "2a5bbead5c7972ec3ec4135460db09c2547509da9eece8f2a85a5adedb3f5ef1"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.3",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1233336,
+            "sha256": "801fdf9988fec259f5f784098b5626d1b2ac6333eea7c0b098f552f3da5fa848"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.2.2",
+        "version_u32": 131584,
+        "channel": "stable",
+        "published_at": "2026-11-03T04:03:57Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.2",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay. The tools are in the repository at this",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.2",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.2/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.2.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38656,
+            "sha256": "03d5d9df58cfa7329df4ff83724f1c8ee161e332c3d958cda74d6b256ab13521"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.2.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40708,
+            "sha256": "ccde255b8926f7bba0d769cea059cbc2b3712a82a7eb0eeb2353a41aa9c99662"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.2.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.2.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "1ad5fa92656960cc8b509bfd48a5da904bd777f72c0ce1571d953e3938d27b80"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.2.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "60435cc5c8794552a731d492f830685a0c93aa91a8781021c0026f27b8a2a153"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.2.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.2.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "f85e9c3ad71bbcd3f99081c42c076ee6eef8f52dfb1ecec49b739e68f898f2ab"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.2.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "66f9b047eda9dd4c0991ceeb120daa22b844b3af3ee3c7e3223841e2d8f60177"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.2.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079488,
+            "sha256": "0fcc3535c2b1fb2c5d4d23a86d8c2608948de0f44eebaa7bf517ff47ec2f4e26"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.2.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948416,
+            "sha256": "72d4dfc7e8734418fd15d567d3fde67dc3f8d17899243edcdb8802ef3202b6b5"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.2.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089776,
+            "sha256": "900f1eba6a126523377cccf3f110097ac4e4d9fda449bf49bc9565d6815a96fa"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.2.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958704,
+            "sha256": "d93e648a4d47aa3c9bc51854299d0849fb47d5a41a6fddb42a38ec5f73cec3b8"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.2.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421184,
+            "sha256": "4417ee2883da1b3fa9d8a35af28edcbf132be396f53e73f613ef0fc5a88cb895"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.2",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1232664,
+            "sha256": "d15d99c5c5f44b3745fa1e1869c49293fc70893825cd790044203898befcb5fe"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.2.1",
+        "version_u32": 131328,
+        "channel": "stable",
+        "published_at": "2026-11-02T23:50:27Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.1",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay. The tools are in the repository at this",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.1",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.1/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.1.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38656,
+            "sha256": "0efc8f541cb78ed4331899b7e9ba4a5f03966f648ec96a5b22b02e86ed32f523"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.1.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40708,
+            "sha256": "0baf2d7d94a31fc3217b50d68d96fcc846097eadac18c5617127bda0f658fa5d"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.1.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.1.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "2f85147509191332e3231fbe526ba3fffed94913e23a858f60855590da5b259e"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.1.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "f83abc1bc540a3211a2e707e6892062403a20fae26484e40264671b0e91e516a"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.1.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.1.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "a915ae94bd33e8edd13f02d0a23cdd8643a489d044f100597bcb7273188cc3fa"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.1.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "641586e7ed347375d4c96e70ef36a28b47615724ff8add1816a00927c56d8298"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.1.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079488,
+            "sha256": "42e26711672883e5047a2c72461376b14d2619f88aee7dd438b5740f0a5a8fae"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.1.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948416,
+            "sha256": "83641996c974fea4a31164586f9ee6dde757c58e14073340403a8d090d5845cf"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.1.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089776,
+            "sha256": "fa460580626dc6b0350adafd0ff42f34de0bb8617d40911dd53956d952d77ff5"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.1.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958704,
+            "sha256": "fe2d3ec5e37a98b795df5394214c7a00fe95684c34d8eb792483e084e8e06035"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.1.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421184,
+            "sha256": "5a60e146e01229defd30f93e9d7e7e52b289bb68dc520ad540a517e7741d609e"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.1",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1233400,
+            "sha256": "c31098a451f850d0f86453887e40949bdaa0f41ad4063b248ca20977272f3ee3"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.2.0",
+        "version_u32": 131072,
+        "channel": "stable",
+        "published_at": "2026-11-02T22:30:53Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.0",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay. The tools are in the repository at this",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.0",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.0/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.0.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38656,
+            "sha256": "d632619d8f32032e5871dfc2ace40d8b7f76c00066132970e4a82658f8b33795"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.0.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40708,
+            "sha256": "91aef3f72e4c322ca27fb92cc4163ff803cd1973e752cb7f20c8d032a8fc36cd"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.0.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.0.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "5dfd1910072598870257eef08826bd28938aa6bc4244bae589af36ed401d2b4d"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.0.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "b0239862c94f29f0da1aff8ac1ea126df500532962adf0bcf315124f80d2a4db"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.0.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.0.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "beaac61e9c9553967ec4063ed57dcaf0654eb4eedab9a0ce7e2e82a020b6e9f4"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.0.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "ac700e4712c7eb24b84b39a156c18482573d58553318515b669a44241f7a7395"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.2.0.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079328,
+            "sha256": "b3066743e15df5b94599ef7cd44dfa49573620ac97f3e93fc13a9e3f73b88cce"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.2.0.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948256,
+            "sha256": "1cc29fc956705619ceb82c38757dd7204a60f323d88555e3430a26e0e735d607"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.2.0.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089632,
+            "sha256": "faab7b695c84909a71a3334b2bb2667fa1bf1f5092cbd211791554c5016412b7"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.2.0.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958560,
+            "sha256": "70eebbc53f844ab105122b5856b7ddc8b5fb1fb9fc14431281bd07d3a4e5726a"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.2.0.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421040,
+            "sha256": "68c163bb063f0b1117c6c4197e6e44db3c7f10f8aef9280dc1b95066629b04b1"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.0",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1233400,
+            "sha256": "00cd34f7306847a71bac015f26381ebc5e995abf7513a65cac0d253934ef9794"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.1.0",
+        "version_u32": 65536,
+        "channel": "stable",
+        "published_at": "2026-11-02T21:30:28Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.1.0",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay. The tools are in the repository at this",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.1.0",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.1.0/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.1.0.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38656,
+            "sha256": "496ae30b83e3128f025384f27f990cd61e973d6afcc117315cd53ed37686377e"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.1.0.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40708,
+            "sha256": "46d18a953552557a67ebedea8841879aab77d7a4d167c6e6cd6d31e266d13716"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.1.0.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.1.0.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "ab62ec205cf7a4a5b1ca122255800bd281b08d03282044b3a7067700c6ea0f54"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.1.0.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "0745ba08d6f36b4783cadc4a11e44b501b3bd97f096875ef3aa7057275663682"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.1.0.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.1.0.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "35ebf197b6d11caa9ce7a6c4b087dcbb71e058ede5936bb6ac73926a167018a1"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.1.0.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "4783062b7fdb0037da6c4852242097ba59b705a16a7a4513de04856c88d7c496"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.1.0.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079328,
+            "sha256": "4b99f97d4ebe225e35c1b8eba7a5fd3a96600be72c786ea561804a4d85c0f656"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.1.0.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948256,
+            "sha256": "4d10c37d3cc443add83ee58e832fa9989a6b8323c58173562b2b7acaa298027a"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.1.0.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089632,
+            "sha256": "dad835e8589a832a5500034db732c336e3c824d0ee60b003c00736cba1c3e392"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.1.0.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958560,
+            "sha256": "01869f4db6b74e2ed5c38000c4f8fe8a260e6ffa129d70f32093b2732bb32330"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.1.0.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421040,
+            "sha256": "6b273fac87ac684fb68cd4afd3c9c7fd39671670dd8e8f1868081a31f1341563"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.1.0",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 972016,
+            "sha256": "5d9159a1b691dc0439b5b9b1710be66f368cb73cc94d731d2c4d27ce50441202"
+          }
+        ]
+      }
+    ],
+    "wyzesenserelay": []
+  },
+  "rules": [
+    {
+      "id": "legacy-pre-buttonless-hint",
+      "product": "sensor-*",
+      "from_version": "<0.2.8",
+      "action": "annotate",
+      "legacy_button_hint": true,
+      "reason": "Legacy firmware (< v0.2.8) still requires one short button press (< 1 s) to accept this update; later updates apply automatically on check-in."
+    }
+  ]
+}
