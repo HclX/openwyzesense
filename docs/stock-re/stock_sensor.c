@@ -28,12 +28,16 @@
  *           DIO7  = Reed switch input (`0x80000007`)
  *           DIO11 = Pairing button input (`0x8005000B`)
  *   - motion_v1 :
- *       * Flash 0x000156b0 (`BoardGpioInitTable`):
+ *       * Flash 0x000156b0 (v0.0.0.25) / 0x000156b8 (v0.0.0.30) (`BoardGpioInitTable`):
  *           DIO12 = LED output (active high, initially low)
  *           DIO1  = UART RX pad (input, pull-up)
  *           DIO0  = UART TX pad (input, pull-up)
  *           DIO2  = Factory test 'W' pad input (`0x80002002`: pull-up)
- *       * PIR primary input = DIO9 / DIO10; pairing button input = DIO13
+ *       * SRAM 0x20002194 (LZSS-compressed `.data`, opened in `Sensor_init`):
+ *           DIO9  = PIR comparator primary input (`0x80060009`: no pull, posedge IRQ)
+ *           DIO10 = PIR comparator secondary input (`0x8006000a`: no pull, posedge IRQ)
+ *           DIO11 = PIR front-end power/enable output (`0x8080080b`: push-pull, PIN_DRVSTR_MAX, active-high)
+ *           DIO13 = Pairing button input (`0x8005000d`: no pull, negedge IRQ)
  */
 enum StockSensorPins {
     CONTACT_PIN_REED = 7,
@@ -44,6 +48,7 @@ enum StockSensorPins {
     MOTION_PIN_FACTEST_W = 2,
     MOTION_PIN_PIR = 9,
     MOTION_PIN_PIR_ALT = 10,
+    MOTION_PIN_PIR_EN = 11,
     MOTION_PIN_LED = 12,
     MOTION_PIN_BUTTON = 13,
 };

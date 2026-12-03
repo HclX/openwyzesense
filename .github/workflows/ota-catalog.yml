@@ -1,0 +1,52 @@
+name: ota-catalog
+
+on:
+  release:
+    types: [published, edited, deleted]
+  push:
+    branches: [main]
+    paths:
+      - 'ota/rules.json'
+      - 'tools/ota_catalog.py'
+  schedule:
+    # Pick up new HclX/wyzesenserelay releases automatically
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Generate ota-catalog.json
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          uv run tools/ota_catalog.py --rules ota/rules.json --out dist/ota-catalog.json
+          head -n 40 dist/ota-catalog.json
+
+      - name: Publish to ota-catalog branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin ota-catalog >/dev/null 2>&1; then
+            git fetch origin ota-catalog
+            git checkout -B ota-catalog origin/ota-catalog
+          else
+            git checkout --orphan ota-catalog
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cp dist/ota-catalog.json ota-catalog.json
+          git add ota-catalog.json
+          if git diff --cached --quiet; then
+            echo "Catalog unchanged"
+          else
+            git commit -m "Update ota-catalog.json"
+            git push origin ota-catalog
+          fi

@@ -1054,8 +1054,7 @@ static void test_ota_battery(void)
     CHECK(sn->resets == 0 && sn->slot == 0 && strstr(sn_text, "ota stopped: battery low"));
 }
 
-// Refused: not newer than what runs; offered without a button press (no window), or when the window has closed.
-// Nothing written any time.
+// Refused: not newer than what runs. Accepted without a button press on a normal A1 check-in.
 static void test_ota_refused(void)
 {
     boot_ota_world(GW_FLAG_OTA);
@@ -1065,20 +1064,15 @@ static void test_ota_refused(void)
     CHECK(ota_result(30000) == OTA_DONE_REFUSED);
     CHECK(strstr(sn_text, "ota offer 9, slot B, 9000 bytes: not newer") && sn->flash_erases == 0);
 
+    // Buttonless OTA: a paired sensor with no button press takes a newer staged offer on its next A1 check-in.
     boot_ota_world(GW_FLAG_OTA);
-    pair(true);  // a long press pairs: no window
+    pair(true);
     run(15000);
-    CHECK(stage() == 0);
-    CHECK(say("status", "ok", 100));  // an A1, then its poll: the offer goes out
-    CHECK(ota_result(10000) == OTA_DONE_REFUSED);
-    CHECK(strstr(sn_text, "offer 11, slot B, 9000 bytes: no window") && sn->flash_erases == 0 && sn->slot == 0);
-
-    short_press();  // a window, unused for its 5 minutes
-    run(5 * 60000 + 1000);
     CHECK(!sensor_app.ota_window && stage() == 0);
-    CHECK(say("status", "ok", 100));
-    CHECK(ota_result(10000) == OTA_DONE_REFUSED);
-    CHECK(sn->flash_erases == 0 && sn->slot == 0);
+    CHECK(say("status", "ok", 100));  // an A1, then its poll: the offer goes out and is accepted
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(1000);
+    CHECK(sn->slot == 1 && running_version() == 11);
 }
 
 // R3: with GW_FLAG_OTA off, the gateway takes no offer and nothing changes on the air; a sensor that is no slot
@@ -1133,8 +1127,9 @@ static void test_gateway_announces_itself(void)
     handshake();
     size_t air0 = host_n_air;
     pair(false);
-    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x02", 5));  // on by default (#28), A6_OURS_INFO
-    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == A6_OURS_INFO);
+    CHECK(last_a6(air0, a6) &&
+          !memcmp(a6 + 11, "OW\x01\x00\x0a", 5));  // on by default (#28), A6_OURS_INFO | A6_OURS_CMD
+    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == (A6_OURS_INFO | A6_OURS_CMD));
 
     const pkt_t *r = ows_call(OWS_SUB_FLAGS, "\0\0\0\0", 4);  // the host turns it off: stock
     CHECK(r && r->p[4] == 0);
@@ -1147,12 +1142,12 @@ static void test_gateway_announces_itself(void)
     CHECK(r && r->p[4] == (GW_FLAG_ANNOUNCE | GW_FLAG_OTA));
     air0 = host_n_air;
     pair(true);  // paired again, by the button
-    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x03", 5));
-    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == (A6_OURS_OTA | A6_OURS_INFO));
+    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x0b", 5));
+    CHECK(sensor_app.sensor.gw_ours && sensor_app.sensor.gw_features == (A6_OURS_OTA | A6_OURS_INFO | A6_OURS_CMD));
     CHECK(strstr(sn_text, "joined") && strstr(sn_text, ", gateway ours"));
     host_boot(sn);  // kept with the join
     run(100);
-    CHECK(say("info", "gw ours 0003", 200));
+    CHECK(say("info", "gw ours 000B", 200));
     CHECK(say("leave", "ok", 200));
     CHECK(!sensor_app.sensor.gw_ours);
 }
@@ -1221,7 +1216,8 @@ static void test_secure_link(void)
     size_t air0 = host_n_air;
     pair(false);
     uint8_t a6[16];
-    CHECK(last_a6(air0, a6) && !memcmp(a6 + 11, "OW\x01\x00\x0a", 5));  // ours, A6_OURS_INFO | A6_OURS_SECURE
+    CHECK(last_a6(air0, a6) &&
+          !memcmp(a6 + 11, "OW\x01\x00\x1a", 5));  // ours, A6_OURS_INFO | A6_OURS_CMD | A6_OURS_SECURE
     run(10000);
     // the key came after the A6, the sensor said hello, and the session is up
     CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
@@ -1826,7 +1822,7 @@ static void test_zero_ladder_migration(void)
     CHECK(a && a->p[8 + 14] == 1);
 }
 
-// TASK-13: sensor-motion-v1 PIR 120 s retriggerable clear + 0xAB 12-bucket summary + dual-slot OTA
+// TASK-13: sensor-motion-v1 PIR power (DIO11), RF-TX 2 s IRQ blanking, 40 s retriggerable clear + 0xAB + dual-slot OTA
 static void pir_pulse(void)
 {
     host_input(sn, INPUT_EVENT, true);
@@ -1839,52 +1835,76 @@ static void test_motion_v1_pir_and_ota(void)
     boot_ota_world(GW_FLAG_OTA);
     sn->battery = true;
     host_boot(sn);
-    run(350);  // past boot LED blink
+    run(350);                // past boot LED blink
+    CHECK(sn->event_power);  // on while battery console window is awake
     CHECK(say("type 02", "ok", 100));
     pair_as(true, SENSOR_MOTION_V1);
     const uint8_t *mac = sensor_app.sensor.cfg.mac;
     CHECK(alarm_from(mac, APP_STATUS, 5000) != NULL);
-    run(10000);  // settle post-join polls and LED blinks
+    run(10000);  // settle post-join polls, RF-TX blanking, and LED blinks
     CHECK(!sn->led[0] && !sensor_listening(&sensor_app.sensor));
+    CHECK(sn->event_power && sn->event_irq_enabled);
 
-    // Initial PIR pulse at t=0 -> immediate 0xA2 (state=1), LED stays off
+    // Initial PIR pulse at t=0 -> immediate 0xA2 (state=1), LED stays off, and RF TX blanks DIO9/10 IRQ for 2 s
     size_t from = n_got;
     pir_pulse();
     const pkt_t *a1 = alarm_from(mac, APP_EVENT, 2000);
     CHECK(a1 && a1->p[8 + 9] == SENSOR_MOTION_V1 && a1->p[8 + 14] == 1 && !sn->led[0]);
-    run(1000);
+    CHECK(!sn->event_irq_enabled);
+    // A spurious RF-coupled pulse during the 2 s blanking window is ignored (does not increment bucket 0)
+    run(200);
+    pir_pulse();
+    run(2500);
+    CHECK(sn->event_irq_enabled);
     uint64_t rx_on_before = host_rx_on_us(sn);
 
-    // Two pulses in bucket 1 (+12 s, +14 s) and one pulse in bucket 4 (+42 s): no extra A2s, receiver stays asleep!
-    run(11000);
+    // Pulses in bucket 1 (+12 s, +14 s), bucket 4 (+42 s), bucket 7 (+75 s), bucket 10 (+105 s):
+    // no extra A2s, receiver stays asleep, and continuous retriggering keeps motion active past 120 s.
+    run(9300);
     pir_pulse();
     run(2000);
     pir_pulse();
     run(28000);
     pir_pulse();
-    run(70000);  // ~112.4 s since initial trigger: still quiet on the air
+    run(33000);
+    pir_pulse();
+    run(30000);
+    pir_pulse();
+    run(7000);  // ~112 s since initial trigger: still quiet on the air
     CHECK(event_alarms(from, 1) == 1 && event_alarms(from, 0) == 0);
     CHECK(host_rx_on_us(sn) == rx_on_before);
 
     // At 120 s from initial trigger: gateway forwards 0xAB (23 B plaintext) with exact 12 buckets; still active!
     const pkt_t *ab = alarm_from(mac, APP_MOTION_SUMMARY, 10000);
-    static const uint8_t want_buckets[12] = {1, 2, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    static const uint8_t want_buckets[12] = {1, 2, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0};
     CHECK(ab && ab->n == 8 + 23 + 1 && ab->p[8 + 9] == SENSOR_MOTION_V1 && ab->p[8 + 22] == 0x01);
     if (ab && ab->n == 32) {
         CHECK(!memcmp(ab->p + 8 + 10, want_buckets, 12));
     }
     CHECK(event_alarms(from, 0) == 0 && sensor_app.sensor.pir.active);
 
-    // At 120 s after the last pulse (+42 s + 120 s = +162 s): 0xA2 (state=0) clears motion
-    const pkt_t *a0 = alarm_from(mac, APP_EVENT, 45000);
+    // At 40 s after the last pulse (+105 s + 40 s = +145 s): 0xA2 (state=0) clears motion
+    const pkt_t *a0 = alarm_from(mac, APP_EVENT, 35000);
     CHECK(a0 && a0->p[8 + 14] == 0 && !sensor_app.sensor.pir.active);
 
-    // Dual-slot OTA updates sensor-motion-v1 into Slot B while preserving SENSOR_MOTION_V1 in NV
+    // Dual-slot OTA updates sensor-motion-v1 into Slot B while preserving SENSOR_MOTION_V1 in NV and PIR power on
     CHECK(stage() == 0);
     short_press();
     CHECK(ota_result(120000) == OTA_DONE_OK);
     run(500);
     CHECK(sn->slot == 1 && running_version() == 11 && sensor_app.sensor.cfg.type == SENSOR_MOTION_V1);
+    CHECK(sn->event_power);
+
+    // Unjoined + sleeping battery sensor powers down the PIR front-end (DIO11 low) until button press
+    CHECK(say("leave", "ok", 100));
+    CHECK(say("sleep", "ok", 100));
+    run(50);
+    CHECK(!sn->event_power);
+    host_input(sn, INPUT_BUTTON, true);
+    run(80);
+    CHECK(sn->event_power);
+    host_input(sn, INPUT_BUTTON, false);
+    run(80);
 }
 
 static size_t count_ota_ok(size_t from)
@@ -2160,11 +2180,13 @@ static void test_ows_sensor_info(void)
     CHECK(!sensor_app.sensor.gw_ours);
     CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) == NULL);
 
-    // 2. Turn ANNOUNCE on and request info via OWS_SUB_REQ_SENSOR_INFO: next A1 -> B0 latches gw_ours and triggers 0xC4
+    // 2. Turn ANNOUNCE on and request info via OWS_SUB_REQ_SENSOR_INFO (8-byte MAC): next A1 -> B0 latches gw_ours and
+    // triggers 0xC4
     const pkt_t *rf = ows_call(OWS_SUB_FLAGS, "\0\0\0\x08", 4);  // GW_FLAG_ANNOUNCE
     CHECK(rf && rf->p[4] == GW_FLAG_ANNOUNCE);
-    uint8_t req[2] = {(uint8_t)sensor_app.sensor.short_addr, (uint8_t)(sensor_app.sensor.short_addr >> 8)};
-    const pkt_t *rr = ows_call(OWS_SUB_REQ_SENSOR_INFO, req, sizeof req);
+    const pkt_t *rr_bad = ows_call(OWS_SUB_REQ_SENSOR_INFO, "UNKNOWN1", 8);
+    CHECK(rr_bad && rr_bad->n >= 2 && rr_bad->p[1] == GW_CCFG_REFUSED);
+    const pkt_t *rr = ows_call(OWS_SUB_REQ_SENSOR_INFO, sensor_app.sensor.cfg.mac, 8);
     CHECK(rr && rr->n >= 2 && rr->p[1] == 0);
     pk0 = n_got;
     CHECK(say("status", "ok", 200));
@@ -2187,6 +2209,218 @@ static void test_ows_sensor_info(void)
     run(9000);
     const pkt_t *info2 = find_ows_event(pk0, OWS_SUB_SENSOR_INFO);
     CHECK(info2 != NULL && info2->n == 32 && (info2->p[19] & (1u << 4)));
+}
+
+static void test_ack_frame_pending(void)
+{
+    boot_ota_world(GW_FLAG_ANNOUNCE | GW_FLAG_OTA);
+    // Default sensor_launchpad type is SENSOR_CONTACT_V2 (0x0E): tests both FP=1 on A2 and B0_REQ_INFO on v2!
+    pair(false);
+    run(10000);
+
+    // 1. Plain A2 with nothing queued: gateway sets FP=0 -> sensor does NOT send an extra DATA_REQ poll
+    uint32_t acks_before = sensor_app.sensor.acks;
+    CHECK(say("event 1", "ok", 200));
+    run(1500);
+    CHECK(sensor_app.sensor.acks == acks_before + 1);
+
+    // 2. Generic pending downlink + 0x25 queued together + single plain A2:
+    //    MAC_ACK(FP=1) pulls the generic downlink, whose MAC_DATA(FP=1) immediately drains B0_REQ_INFO -> 0x24
+    uint8_t dummy_cmd[16] = {0xB1, 1, 2, 3};
+    CHECK(gw_queue_downlink(&gw_app.gw, sensor_app.sensor.short_addr, dummy_cmd, sizeof dummy_cmd));
+    const pkt_t *rr = ows_call(OWS_SUB_REQ_SENSOR_INFO, sensor_app.sensor.cfg.mac, 8);
+    CHECK(rr && rr->n >= 2 && rr->p[1] == 0);
+    size_t pk0 = n_got;
+    CHECK(say("event 0", "ok", 200));
+    run(4000);
+    bool any_pending = false;
+    for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+        any_pending |= gw_app.gw.pending[i].used;
+    }
+    CHECK(!any_pending);  // generic downlink was drained on the A2 wakeup
+    const pkt_t *info = find_ows_event(pk0, OWS_SUB_SENSOR_INFO);
+    CHECK(info != NULL && info->n == 32 && info->p[9] == APP_OWS_INFO);  // second downlink drained in same wakeup!
+
+    // 3. Staged OTA offer + plain A2 (no A1, no button): gateway sets FP=1 -> sensor polls -> takes offer & finishes OTA!
+    CHECK(stage() == 0);
+    CHECK(say("event 1", "ok", 200));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(500);
+    CHECK(strstr(sn_text, "ota offer 11, slot B, 9000 bytes: taken") != NULL);
+    CHECK(sn->resets == 1 && sn->slot == 1 && running_version() == 11);
+    CHECK(slot_holds(1, img_new[1], host_ota.len[1]));
+}
+
+static const pkt_t *queue_sensor_cmd(uint8_t seq, uint8_t op, uint8_t flags, const void *data, uint8_t len)
+{
+    uint8_t p[12 + OWS_CMD_MAX_DATA];
+    memcpy(p, sensor_app.sensor.cfg.mac, 8);
+    p[8] = seq;
+    p[9] = op;
+    p[10] = flags;
+    p[11] = len;
+    if (len) {
+        memcpy(p + 12, data, len);
+    }
+    return ows_call(OWS_SUB_SENSOR_CMD, p, (size_t)(12 + len));
+}
+
+static const pkt_t *find_cmd_rsp(size_t from, uint8_t seq, uint8_t op)
+{
+    for (size_t i = from; i < n_got; i++) {
+        if (got[i].cmd == HOST_OWS_RSP && got[i].n >= 22 && got[i].p[0] == OWS_SUB_SENSOR_CMD_RSP &&
+            got[i].p[17] == seq && got[i].p[18] == op) {
+            return &got[i];
+        }
+    }
+    return NULL;
+}
+
+static void test_ows_sensor_cmd(void)
+{
+    boot_ota_world(GW_FLAG_ANNOUNCE | GW_FLAG_OTA);
+    pair(false);
+    run(10000);
+
+    // 0. Unknown MAC must be refused and leave gw->pending[] untouched
+    {
+        uint8_t bad[12] = {'N', 'O', 'S', 'U', 'C', 'H', '0', '1', 99, OWS_CMD_PING, 0, 0};
+        const pkt_t *rb = ows_call(OWS_SUB_SENSOR_CMD, bad, sizeof bad);
+        CHECK(rb && rb->p[1] == GW_CCFG_REFUSED);
+        bool any = false;
+        for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+            any |= gw_app.gw.pending[i].used;
+        }
+        CHECK(!any);
+    }
+
+    // 1. Queue 4 commands FIFO (PING + IDENTIFY + REQ_INFO + unknown op) and drain ALL 4 on ONE plain A2!
+    const char *msg = "hello";
+    uint8_t sec = 2;
+    const pkt_t *q1 = queue_sensor_cmd(1, OWS_CMD_PING, 0, msg, 5);
+    const pkt_t *q2 = queue_sensor_cmd(2, OWS_CMD_IDENTIFY, 0, &sec, 1);
+    const pkt_t *q3 = queue_sensor_cmd(3, OWS_CMD_REQ_INFO, 0, NULL, 0);
+    const pkt_t *q4 = queue_sensor_cmd(4, 0xFE, 0, NULL, 0);
+    CHECK(q1 && q1->p[1] == GW_CCFG_OK);
+    CHECK(q2 && q2->p[1] == GW_CCFG_OK);
+    CHECK(q3 && q3->p[1] == GW_CCFG_OK);
+    CHECK(q4 && q4->p[1] == GW_CCFG_OK);
+
+    size_t pk0 = n_got;
+    CHECK(say("event 1", "ok", 200));
+    run(6000);
+    pump_sensor();
+
+    const pkt_t *r1 = find_cmd_rsp(pk0, 1, OWS_CMD_PING);
+    CHECK(r1 && r1->p[19] == OWS_CMD_OK && r1->p[20] == 5 && !memcmp(r1->p + 21, "hello", 5));
+    const pkt_t *r2 = find_cmd_rsp(pk0, 2, OWS_CMD_IDENTIFY);
+    CHECK(r2 && r2->p[19] == OWS_CMD_OK && r2->p[20] == 0 && strstr(sn_text, "cmd identify") != NULL);
+    const pkt_t *r3 = find_cmd_rsp(pk0, 3, OWS_CMD_REQ_INFO);
+    CHECK(r3 && r3->p[19] == OWS_CMD_OK);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) != NULL);
+    const pkt_t *r4 = find_cmd_rsp(pk0, 4, 0xFE);
+    CHECK(r4 && r4->p[19] == OWS_CMD_UNSUPPORTED);
+
+    // 1b. OWS_CMD_FLAG_NO_ACK executes the command (REQ_INFO -> 0x24) while suppressing APP_OWS_CMD_ACK (0x29)
+    const pkt_t *qnoack = queue_sensor_cmd(7, OWS_CMD_REQ_INFO, OWS_CMD_FLAG_NO_ACK, NULL, 0);
+    CHECK(qnoack && qnoack->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("event 0", "ok", 200));
+    run(3000);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) != NULL);
+    CHECK(find_cmd_rsp(pk0, 7, OWS_CMD_REQ_INFO) == NULL);
+
+    // 2. Cancel queued commands via OWS_CMD_CANCEL -> next A2 triggers zero extra polls & zero responses
+    const pkt_t *q5 = queue_sensor_cmd(5, OWS_CMD_PING, 0, "no", 2);
+    const pkt_t *qc = queue_sensor_cmd(0, OWS_CMD_CANCEL, 0, NULL, 0);
+    CHECK(q5 && q5->p[1] == GW_CCFG_OK && qc && qc->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    uint32_t acks_before = sensor_app.sensor.acks;
+    CHECK(say("event 0", "ok", 200));
+    run(1500);
+    CHECK(sensor_app.sensor.acks == acks_before + 1);
+    CHECK(find_cmd_rsp(pk0, 5, OWS_CMD_PING) == NULL);
+
+    // 3. REBOOT: host receives 0x29 (OK) BEFORE the sensor resets cleanly
+    uint32_t resets_before = sn->resets;
+    const pkt_t *qr = queue_sensor_cmd(6, OWS_CMD_REBOOT, 0, NULL, 0);
+    CHECK(qr && qr->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("event 1", "ok", 200));
+    run(3000);
+    pump_sensor();
+    const pkt_t *rr = find_cmd_rsp(pk0, 6, OWS_CMD_REBOOT);
+    CHECK(rr && rr->p[19] == OWS_CMD_OK);
+    CHECK(sn->resets == resets_before + 1 && sn->booted);
+
+    // 4. Downlink occupancy cap: at most GW_MAX_PENDING - 4 downlinks can be queued (reserving 4 slots for joins)
+    for (uint8_t i = 0; i < GW_MAX_PENDING - 4; i++) {
+        const pkt_t *qf = queue_sensor_cmd((uint8_t)(20 + i), OWS_CMD_PING, 0, NULL, 0);
+        CHECK(qf && qf->p[1] == GW_CCFG_OK);
+    }
+    const pkt_t *qover = queue_sensor_cmd(99, OWS_CMD_PING, 0, NULL, 0);
+    CHECK(qover && qover->p[1] == GW_CCFG_REFUSED);
+    const pkt_t *qclear = queue_sensor_cmd(0, OWS_CMD_CANCEL, 0, NULL, 0);
+    CHECK(qclear && qclear->p[1] == GW_CCFG_OK);
+
+    // 5. Command queued mid-OTA must not interrupt OTA block fetches and must survive to run after OTA completes!
+    CHECK(stage() == 0);
+    CHECK(say("event 1", "ok", 200));
+    while (host_ota.needs < 5) {
+        run(200);
+    }
+    const pkt_t *qmid = queue_sensor_cmd(42, OWS_CMD_PING, 0, "after", 5);
+    CHECK(qmid && qmid->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(5000);
+    CHECK(sn->slot == 1 && running_version() == 11);
+    // Boot A1 (or next A2) after reboot picks up the queued PING cleanly
+    if (!find_cmd_rsp(pk0, 42, OWS_CMD_PING)) {
+        CHECK(say("event 0", "ok", 200));
+        run(3000);
+    }
+    const pkt_t *rmid = find_cmd_rsp(pk0, 42, OWS_CMD_PING);
+    CHECK(rmid && rmid->p[19] == OWS_CMD_OK && rmid->p[20] == 5 && !memcmp(rmid->p + 21, "after", 5));
+}
+
+static void test_secure_downlink_cmd(void)
+{
+    uint8_t f[127], ct[48];
+    boot_world();
+    handshake();
+    push_net_key();
+    pair(false);
+    run(10000);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+
+    // 1. Queued OWS_CMD_PING goes sealed over SL_FRAME and returns sealed CMD_RSP
+    size_t pk0 = n_got;
+    const pkt_t *st = queue_sensor_cmd(7, OWS_CMD_PING, 0, "sec", 3);
+    CHECK(st && st->p[1] == GW_CCFG_OK);
+    CHECK(say("event 1", "ok", 100));
+    run(4000);
+    const pkt_t *rsp = find_cmd_rsp(pk0, 7, OWS_CMD_PING);
+    CHECK(rsp && rsp->p[19] == OWS_CMD_OK && rsp->p[20] == 3 && !memcmp(rsp->p + 21, "sec", 3));
+
+    // 2. Forged unsealed APP_OWS_CMD sent directly to a secured sensor must be rejected
+    pk0 = n_got;
+    uint8_t forged_c6[9] = {APP_OWS_CMD, 8, OWS_CMD_PING, 0, 4, 'e', 'v', 'i', 'l'};
+    size_t clen = app_encrypt(forged_c6, sizeof forged_c6, ct);
+    size_t flen =
+        mac_build_data(f, 0x55, gw_app.gw.pan, sensor_app.sensor.short_addr, gw_app.gw.short_addr, ct, clen, false);
+    sensor_rx(&sensor_app.sensor, f, flen, sensor_app.now_ms);
+    run(2000);
+    CHECK(find_cmd_rsp(pk0, 8, OWS_CMD_PING) == NULL);
+
+    // 3. Gateway restarts without K_net: SL_HELLO fails and enters backoff (sl.fails > 0, no tight spin)
+    host_boot(gw);
+    host_rx_init(&host_rx);
+    run(500);
+    handshake();
+    CHECK(say("event 0", "ok", 100));
+    run(10000);
+    CHECK(sensor_app.sensor.sl.fails >= 2);
 }
 
 int main(void)
@@ -2228,6 +2462,9 @@ int main(void)
     test_sniffer_max_frame();
     test_sensor_app_edge_cases();
     test_ows_sensor_info();
+    test_ack_frame_pending();
+    test_ows_sensor_cmd();
+    test_secure_downlink_cmd();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

@@ -66,7 +66,14 @@
 #define OWS_PASSIVE 0
 #endif
 
-#define DEBOUNCE_MS        40     // stock Ssf_buttonClockCb confirms 4 x 10 ms ticks (40 ms)
+#define DEBOUNCE_MS 40  // stock Ssf_buttonClockCb confirms 4 x 10 ms ticks (40 ms)
+#ifndef BOARD_INPUT_EVENT_DEBOUNCE_MS
+#define BOARD_INPUT_EVENT_DEBOUNCE_MS DEBOUNCE_MS
+#endif
+#ifndef BOARD_INPUT_EVENT_ENABLE_DIO
+#define BOARD_INPUT_EVENT_ENABLE_DIO (-1)
+#endif
+#define PIR_TX_BLANK_MS    2000u  // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX (0x2a78 -> 0x12e70)
 #define MAX_DEBOUNCE_MS    5000u  // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
 #define SHORT_PRESS_MAX_MS 1000   // short press (40..1000 ms): check-in + 5-min OTA window
 #define LONG_PRESS_MS      3040   // stock Ssf_buttonClockCb: 40 ms debounce + 300 x 10 ms ticks while held
@@ -75,9 +82,9 @@
 #define OTA_POLL_EVERY_MS  10000  // in the window: an update staged after the press is still found within this
 #define BOOT_LOW_BAT_MV    2590   // stock 0x53 (83/32 V = 2.59 V): 5 x 200 ms low-battery blink at boot
 #define DIO_BIT(d)         ((d) >= 0 && (d) < 32 ? (1u << ((d) & 31)) : 0u)
-#define WATCH_DIOS \
-    (0x7FFFu &     \
-     ~(DIO_BIT(BOARD_UART_RX) | DIO_BIT(BOARD_UART_TX) | DIO_BIT(BOARD_LED_OK_DIO) | DIO_BIT(BOARD_LED_ERROR_DIO)))
+#define WATCH_DIOS                                                                             \
+    (0x7FFFu & ~(DIO_BIT(BOARD_UART_RX) | DIO_BIT(BOARD_UART_TX) | DIO_BIT(BOARD_LED_OK_DIO) | \
+                 DIO_BIT(BOARD_LED_ERROR_DIO) | DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO)))
 #define OTA_MIN_MV 2500  // no flash erase / write below this (the zero-MAC failure: a write at low battery)
 // The battery under load (#75, docs/design/low-battery.md): an old coin cell reads ~2.9 V at rest and sags hundreds of mV
 // while a frame goes out, where it browns out. Reports carry the loaded reading (stock samples after each frame,
@@ -261,15 +268,40 @@ static uint32_t battery_mv(const sensor_app_t *a)
     return a->have_loaded && a->last_loaded_mv < idle ? a->last_loaded_mv : idle;
 }
 
+static void update_event_power(sensor_app_t *a)
+{
+    bool want = a->sensor.state != SENSOR_IDLE || board_console_awake() ||
+                (input_present(INPUT_BUTTON) && a->in[INPUT_BUTTON].level);
+    if (want != a->event_powered) {
+        a->event_powered = want;
+        input_set_event_power(want);
+    }
+}
+
+static void blank_event_input(sensor_app_t *a, uint32_t ms)
+{
+    uint32_t until = a->now_ms + ms;
+    if (!a->event_blanked || (int32_t)(until - a->event_blank_until) > 0) {
+        a->event_blank_until = until;
+    }
+    if (!a->event_blanked) {
+        a->event_blanked = true;
+        input_set_event_irq(false);
+    }
+}
+
 static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap_us)
 {
 #if OWS_PASSIVE
     (void)ctx, (void)frame, (void)len, (void)gap_us;
 #else
+    sensor_app_t *a = ctx;
+    if (a->sensor.cfg.type == SENSOR_MOTION_V1) {
+        blank_event_input(a, PIR_TX_BLANK_MS);
+    }
     radio_tx(frame, len, gap_us);
     uint32_t tx_min = radio_tx_min_mv();
     battery_loaded(ctx, tx_min);
-    sensor_app_t *a = ctx;
     a->dbg_tx_count++;
     a->dbg_tx_min_mv = (uint16_t)tx_min;
     a->dbg_tx_post_mv = (uint16_t)chip_battery_mv();
@@ -362,8 +394,9 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
     uint32_t mv = battery_mv(a);  // the lower of idle and loaded (#75)
     int slot = boot_running_slot();
     o->slot = slot == 0 ? 1 : 0;  // the build for the slot not running
+    bool sec = a->sensor.sl.have_key && a->sensor.gw_ours && (a->sensor.gw_features & A6_OURS_SECURE);
     const char *why = slot < 0                               ? "not a slot image"
-                      : !a->ota_window && !o->sealed         ? "no window"  // sealed: from our own gateway (#28)
+                      : sec && !o->sealed                    ? "unsealed offer"
                       : o->board_id != boot_board()          ? "another board"
                       : o->version <= boot_running_version() ? "not newer"
                       : mv < OTA_MIN_MV                      ? "battery low"
@@ -373,7 +406,7 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
     uart_puts(m);
     if (!why) {
         led_blink(a, 100, 2);
-    } else if (mv < OTA_MIN_MV && (a->ota_window || o->sealed) && slot >= 0 && o->board_id == boot_board() &&
+    } else if (mv < OTA_MIN_MV && (!sec || o->sealed) && slot >= 0 && o->board_id == boot_board() &&
                o->version > boot_running_version()) {
         led_blink(a, 200, 5);
     }
@@ -432,6 +465,51 @@ static bool get_ows_info(void *ctx, uint32_t *board_id, uint32_t *version, int8_
     return true;
 }
 
+static uint8_t on_ows_cmd(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, uint8_t *out, uint8_t *out_len,
+                          bool *after_ack)
+{
+    sensor_app_t *a = ctx;
+    (void)out;
+    (void)out_len;
+    switch (op) {
+        case OWS_CMD_IDENTIFY: {
+            if (len > 1) {
+                return OWS_CMD_BAD_ARG;
+            }
+            uint8_t sec = len == 1 && data[0] ? data[0] : 5u;
+            if (sec > 30u) {
+                sec = 30u;
+            }
+            // Blink BOARD_LED_OK at 2 Hz; odd edge count turns LED off on battery boards, even keeps it on for mains.
+            board_led(BOARD_LED_OK, 1);
+            a->led_on = true;
+            a->led_half_ms = 250;
+            a->led_edges = (uint8_t)(board_battery() ? (4u * sec - 1u) : (4u * sec));
+            a->led_at = a->now_ms + 250u;
+            uart_puts("cmd identify\r\n");
+            return OWS_CMD_OK;
+        }
+        case OWS_CMD_REBOOT:
+            if (len != 0) {
+                return OWS_CMD_BAD_ARG;
+            }
+            *after_ack = true;
+            return OWS_CMD_OK;
+        default:
+            return OWS_CMD_UNSUPPORTED;
+    }
+}
+
+static void on_ows_cmd_after_ack(void *ctx, uint8_t op)
+{
+    (void)ctx;
+    if (op == OWS_CMD_REBOOT) {
+        uart_puts("cmd reboot\r\n");
+        uart_flush();
+        chip_reset();
+    }
+}
+
 static void print_frame(const radio_frame_t *f)
 {
     static const char hex[] = "0123456789abcdef";
@@ -472,6 +550,7 @@ static void join(sensor_app_t *a)
     }
     s->cfg.a3_extra[3] = (uint8_t)a->now_ms;  // changes on every join, like the stock sensors
     sensor_join(s, a->now_ms);
+    update_event_power(a);
 }
 
 static void on_input(sensor_app_t *a, int input, bool level)
@@ -491,6 +570,10 @@ static void on_input(sensor_app_t *a, int input, bool level)
         return;
     }
     if (level) {
+        if (!a->event_powered) {  // stock motion_v1 (0x18f0): power PIR front-end on button press
+            a->event_powered = true;
+            input_set_event_power(true);
+        }
         a->button_down_ms = a->in[INPUT_BUTTON].since;
         a->long_press_done = false;
     } else if (!a->long_press_done && a->in[INPUT_BUTTON].since - a->button_down_ms <= SHORT_PRESS_MAX_MS) {
@@ -529,6 +612,9 @@ static uint32_t poll_inputs(sensor_app_t *a)
         if (!input_present(i)) {
             continue;
         }
+        if (i == INPUT_EVENT && a->event_blanked) {
+            continue;
+        }
         bool v = input_level(i);
         if (v != in->seen) {
             in->seen = v;
@@ -537,7 +623,8 @@ static uint32_t poll_inputs(sensor_app_t *a)
         if (in->seen == in->level) {
             continue;
         }
-        uint32_t db = (i == INPUT_EVENT && a->event_debounce_ms) ? a->event_debounce_ms : DEBOUNCE_MS;
+        uint32_t db = i == INPUT_EVENT ? (a->event_debounce_ms ? a->event_debounce_ms : BOARD_INPUT_EVENT_DEBOUNCE_MS)
+                                       : DEBOUNCE_MS;
         uint32_t held = a->now_ms - in->since;
         if (held >= db) {
             in->level = in->seen;
@@ -599,7 +686,7 @@ static const char *pull_name(int pull)
 static void print_cfg(const sensor_app_t *a)
 {
     char m[96];
-    uint16_t db = a->event_debounce_ms ? a->event_debounce_ms : DEBOUNCE_MS;
+    uint16_t db = a->event_debounce_ms ? a->event_debounce_ms : BOARD_INPUT_EVENT_DEBOUNCE_MS;
     if (a->cfg_type) {
         snprintf(m, sizeof m, "cfg type %02X invert %d pull %s debounce %u\r\n", a->cfg_type, a->event_invert ? 1 : 0,
                  pull_name(a->event_pull), db);
@@ -637,7 +724,7 @@ static bool set_profile(sensor_app_t *a, const char *name)
         t = SENSOR_MOTION_V1;
         inv = false;
         pull = BOARD_PULL_NONE;
-        db = DEBOUNCE_MS;
+        db = 50;
     } else {
         return false;
     }
@@ -818,7 +905,8 @@ static bool command(sensor_app_t *a, char *line)
 void sensor_app_init(sensor_app_t *a)
 {
     static const char hex[] = "0123456789ABCDEF";
-    sensor_io_t io = {radio_send, on_joined, NULL, save, a, ota_offer, ota_write, ota_check, ota_end, get_ows_info};
+    sensor_io_t io = {radio_send, on_joined, NULL,    save,         a,          ota_offer,
+                      ota_write,  ota_check, ota_end, get_ows_info, on_ows_cmd, on_ows_cmd_after_ack};
     sensor_config_t cfg = {OWS_SENSOR_TYPE, {'7', '7', 'F', 'E'}, 0, {0}, OWS_PAN, 0, 0};
     uint64_t ieee = chip_ieee();
 
@@ -842,6 +930,7 @@ void sensor_app_init(sensor_app_t *a)
         restore_cfg(a);
         restore(a);
     }
+    update_event_power(a);
     for (int i = 0; i < INPUT_COUNT; i++) {
         if (input_present(i)) {
             a->in[i].level = a->in[i].seen = input_level(i);  // as they are: no event at boot
@@ -940,6 +1029,16 @@ uint32_t sensor_app_step(sensor_app_t *a)
         a->watch_until = 0;
         uart_puts("watch done\r\n");
     }
+    if (a->event_blanked && (int32_t)(a->now_ms - a->event_blank_until) >= 0) {
+        a->event_blanked = false;
+        input_set_event_irq(true);
+        if (input_present(INPUT_EVENT)) {
+            bool v = input_level(INPUT_EVENT);
+            a->in[INPUT_EVENT].level = a->in[INPUT_EVENT].seen = v;
+            a->in[INPUT_EVENT].since = a->now_ms;
+        }
+    }
+    update_event_power(a);
     uint32_t input_wait = poll_inputs(a);
     uint32_t long_wait = check_long_press(a);
     if (a->watch_until) {
@@ -953,6 +1052,7 @@ uint32_t sensor_app_step(sensor_app_t *a)
         input_wait = long_wait;
     }
     sensor_tick(s, a->now_ms);
+    update_event_power(a);
 #if OWS_BAT_DEBUG
     if (s->state == SENSOR_JOINED && (int32_t)(a->now_ms - a->next_bat_debug_ms) >= 0) {
         a->next_bat_debug_ms = a->now_ms + OWS_BAT_DEBUG_MS;
@@ -986,6 +1086,12 @@ uint32_t sensor_app_step(sensor_app_t *a)
     }
     if (a->led_edges && a->led_at - a->now_ms < wait) {
         wait = a->led_at - a->now_ms;
+    }
+    if (a->event_blanked) {
+        uint32_t rem = (int32_t)(a->event_blank_until - a->now_ms) > 0 ? a->event_blank_until - a->now_ms : 0;
+        if (rem < wait) {
+            wait = rem;
+        }
     }
 #if OWS_BAT_DEBUG
     if (s->state == SENSOR_JOINED && (int32_t)(a->next_bat_debug_ms - a->now_ms) > 0 &&

@@ -339,6 +339,14 @@ class HostLink:
         """Cancels a staged OTA offer for `mac` (default `********`: clear the entire staged wave)."""
         return self.ows_call(host.OWS_SUB_OTA_OFFER, mac + bytes(24))
 
+    def sensor_cmd(self, mac, seq, op, flags=0, data=b'', timeout=2.0):
+        """Queues a generic downlink command (OWS_SUB_SENSOR_CMD 0x28) for `mac` (8-byte ASCII).
+        Returns the gateway status byte (0x00 = queued/ok, 0xE0 = refused), or None on timeout."""
+        mb = mac.encode('ascii') if isinstance(mac, str) else bytes(mac)
+        payload = mb.upper() + bytes([seq & 0xFF, op & 0xFF, flags & 0xFF, len(data)]) + bytes(data)
+        rsp = self.ows_call(host.OWS_SUB_SENSOR_CMD, payload, timeout=timeout)
+        return rsp[0] if rsp and len(rsp) == 1 else None
+
     def ota_batch(self, macs, builds, timeout=360, progress=None, staged=None, on_alarm=None):
         """Stages `builds` ([slot_a_img, slot_b_img]) for multiple sensor MACs (or wildcard `None` / `[b'********']`)
         and serves blocks until all targeted sensors report OWS_SUB_OTA_DONE or idle `timeout` expires. Dynamically

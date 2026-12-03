@@ -13,7 +13,8 @@
 #define BOARD_LED_ERROR_DIO          -1
 #define BOARD_INPUT_EVENT_DIO        7  // the reed switch: closed (magnet near) pulls it low; open = high = "open"
 #define BOARD_INPUT_EVENT_ACTIVE_LOW 0
-#define BOARD_INPUT_EVENT_PULL_UP    1   // the reed switch closes to GND (the stock PIN table: pull-ups only)
+#define BOARD_INPUT_EVENT_PULL       1   // BOARD_PULL_NONE: PCB has external high-ohm pull-up (stock 0x80070007)
 #define BOARD_INPUT_BUTTON_DIO       11  // the pairing button (pressed: low)
+#define BOARD_INPUT_BUTTON_PULL      1   // BOARD_PULL_NONE: PCB has external pull-up (stock 0x8005000b)
 #define BOARD_MAC_IN_CCFG            1   // the sensor's ASCII MAC at 0x1FFCC (CCFG IEEE_MAC_1 + IEEE_BLE_0)
 #define BOARD_LOW_POWER              1   // a coin cell: standby between events

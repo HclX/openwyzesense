@@ -71,6 +71,8 @@ typedef struct {
     bool input[INPUT_COUNT];    // logical levels (host_input)
     bool event_invert;          // input_configure_event(): invert INPUT_EVENT active level
     int event_pull;             // input_configure_event(): BOARD_PULL_* or INPUT_PULL_DEFAULT (-1)
+    bool event_power;           // input_set_event_power(): PIR front-end power/enable pin state
+    bool event_irq_enabled;     // input_set_event_irq(): INPUT_EVENT edge interrupt enabled
     uint32_t dio_levels;        // raw pin mask returned by board_pin_levels()
     bool radio_ready, rx_on;
     uint64_t rx_since_us, rx_on_us;  // receiver: on since, total on-time

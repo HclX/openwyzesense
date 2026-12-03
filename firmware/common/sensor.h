@@ -7,6 +7,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "wyze_app.h"
+
 #include "gateway.h"  // gw_io_t-style callbacks
 
 typedef enum {
@@ -46,6 +48,12 @@ typedef struct {
     void (*ota_end)(void *ctx, uint8_t status);
     // ows_info (optional): fill board_id, running version, slot (-1 if single-image), confirmed, ota_window
     bool (*ows_info)(void *ctx, uint32_t *board_id, uint32_t *version, int8_t *slot, bool *confirmed, bool *ota_window);
+    // ows_cmd (optional): execute an APP_OWS_CMD (0xC6) opcode not handled by sensor.c itself (e.g. IDENTIFY, REBOOT).
+    // Fill out[0..*out_len] (max OWS_CMD_ACK_MAX_DATA) and return OWS_CMD_*. Set *after_ack = true to defer a
+    // disruptive action (like chip_reset) to ows_cmd_after_ack() once 0xC7 is ACKed by the gateway.
+    uint8_t (*ows_cmd)(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, uint8_t *out, uint8_t *out_len,
+                       bool *after_ack);
+    void (*ows_cmd_after_ack)(void *ctx, uint8_t op);
 } sensor_io_t;
 
 typedef struct {
@@ -132,7 +140,13 @@ typedef struct {
         uint8_t fails;      // hellos / secured reports in a row nobody answered: the backoff
         uint32_t retry_at;  // no hello before this
     } sl;
-    struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + 120 s retriggerable clear
+    struct {  // generic downlink command (APP_OWS_CMD 0xC6 -> APP_OWS_CMD_ACK 0xC7)
+        bool has_last;
+        bool after_ack;
+        uint8_t last_seq, last_op, last_status, last_len;
+        uint8_t last_data[OWS_CMD_ACK_MAX_DATA];
+    } cmd;
+    struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + retriggerable clear (default 40 s, B0[9])
         bool active;
         bool pin_high;
         uint8_t idx;
@@ -142,6 +156,7 @@ typedef struct {
         uint32_t bucket_at;
         uint32_t summary_at;
         uint32_t clear_at;
+        uint32_t clear_ms;  // 0: default PIR_CLEAR_MS (40 s), else B0[9] * 1000
     } pir;
 } sensor_t;
 
@@ -157,7 +172,8 @@ void sensor_leave(sensor_t *s);
 void sensor_restore(sensor_t *s, uint16_t pan, uint16_t coord, uint16_t short_addr, uint16_t counter, uint32_t now_ms);
 
 // Reports. sensor_event: contact open / motion active (A2); sensor_pir: v1 motion PIR pulse (A2=1 on trigger,
-// 12 x 10 s buckets -> 0xAB summary, retriggerable 120 s clear -> A2=0); sensor_climate: E8; sensor_status: A1.
+// 12 x 10 s buckets -> 0xAB summary, retriggerable clear -> A2=0, default 40 s or B0[9]); sensor_climate: E8;
+// sensor_status: A1.
 void sensor_event(sensor_t *s, bool active, uint32_t now_ms);
 void sensor_pir(sensor_t *s, bool active, uint32_t now_ms);
 void sensor_climate(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now_ms);
