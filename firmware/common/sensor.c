@@ -127,6 +127,12 @@ static void schedule(sensor_t *s, uint8_t action, uint32_t at)
 }
 
 // Sends a frame. With ack: keeps it for resending until its ACK comes.
+static uint32_t retry_jitter_ms(const sensor_t *s)
+{
+    uint32_t id = s->short_addr ? s->short_addr : s->cfg.mac[7];
+    return (((id ^ (uint32_t)s->tries) & 0x01u) * 64u) + (((id >> 1) & 0x01u) * 16u);
+}
+
 static void send(sensor_t *s, const uint8_t *f, size_t len, bool ack, uint32_t now)
 {
     s->io.tx(s->io.ctx, f, len, 0);
@@ -137,7 +143,7 @@ static void send(sensor_t *s, const uint8_t *f, size_t len, bool ack, uint32_t n
     s->out_len = len;
     s->awaiting_ack = true;
     s->tries = 1;
-    s->retry_at = now + ACK_TIMEOUT_MS;
+    s->retry_at = now + ACK_TIMEOUT_MS + retry_jitter_ms(s);
 }
 
 static void send_ack(sensor_t *s, uint8_t seq)
@@ -1223,7 +1229,7 @@ void sensor_tick(sensor_t *s, uint32_t now)
         if (s->tries < MAX_TRIES) {  // resend, same sequence number
             s->io.tx(s->io.ctx, s->out, s->out_len, 0);
             s->tries++;
-            s->retry_at = now + ACK_TIMEOUT_MS;
+            s->retry_at = now + ACK_TIMEOUT_MS + retry_jitter_ms(s);
             return;
         }
         s->awaiting_ack = false;  // gave up on this frame
