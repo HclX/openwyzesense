@@ -1254,7 +1254,7 @@ static void handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
         case APP_CLIMATE:
         case APP_MOTION_SUMMARY: {
             size_t len;
-            if (n < 9 || !heard(gw, src, pt + 1, authed)) {
+            if (n < 16 || !heard(gw, src, pt + 1, authed)) {
                 break;
             }
             // byte 13 is the data length; byte 12 the low-battery flag (FACTS.md: 0x01 once a stock sensor latched
@@ -1747,9 +1747,12 @@ static void sort_sensors(gateway_t *gw)
             gw_sensor_t t = gw->sensors[j];
             gw->sensors[j] = gw->sensors[j - 1];
             gw->sensors[j - 1] = t;
-            if (gw->ota.wildcard && j < 64) {
-                gw->ota.wildcard_done = bit_swap_adj(gw->ota.wildcard_done, j - 1);
-                gw->ota.wildcard_skip = bit_swap_adj(gw->ota.wildcard_skip, j - 1);
+            if (j < 64) {
+                gw->info_req_bits = bit_swap_adj(gw->info_req_bits, j - 1);
+                if (gw->ota.wildcard) {
+                    gw->ota.wildcard_done = bit_swap_adj(gw->ota.wildcard_done, j - 1);
+                    gw->ota.wildcard_skip = bit_swap_adj(gw->ota.wildcard_skip, j - 1);
+                }
             }
         }
     }

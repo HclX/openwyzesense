@@ -26,7 +26,11 @@ static RF_CmdHandle rx_cmd;
 static bool rx_on;
 static bool rx_wanted;          // caller wants RX active (radio_rx_start vs radio_rx_stop)
 static volatile bool rx_ended;  // the receive command has ended (stopped, aborted, cancelled): rx_callback
+static bool rx_aborted;         // rx_stop_ended() escalated to hard CMD_ABORT: RF core needs full reopen (#104)
+static volatile bool rf_error;  // RF driver reported RF_EventError (e.g. ERROR_SYNTH_PROG): reopen on next check
 static uint32_t tx_stuck;       // transmits the radio core never finished (#85), since the start
+static uint32_t last_rx_total;  // nRxOk + nRxNok at the last radio_rx_check()
+static uint8_t quiet_checks;    // consecutive radio_rx_check() calls with zero RX activity
 static uint8_t rx_buf[RX_ENTRIES * RX_ENTRY_SIZE] __attribute__((aligned(4)));
 static dataQueue_t rx_queue;
 static rfc_dataEntryGeneral_t *rx_current;
@@ -62,14 +66,12 @@ static void rx_queue_init(void)
 }
 
 // RF driver callback (software interrupt context): move finished entries into the FIFO.
+// Always drain rx_current even when RF_EventCmdStopped / RF_EventLastCmdDone masked out RF_EventRxEntryDone (#104).
 static void rx_callback(RF_Handle h, RF_CmdHandle ch, RF_EventMask e)
 {
     (void)h;
     if (ch == rx_cmd && (e & (RF_EventLastCmdDone | RF_EventCmdCancelled | RF_EventCmdAborted | RF_EventCmdStopped))) {
         rx_ended = true;  // only the current receive command's end counts, not a late event of an earlier one
-    }
-    if (!(e & RF_EventRxEntryDone)) {
-        return;
     }
     while (rx_current->status == DATA_ENTRY_FINISHED) {
         const uint8_t *d = &rx_current->data;
@@ -93,20 +95,51 @@ static void rx_callback(RF_Handle h, RF_CmdHandle ch, RF_EventMask e)
     }
 }
 
+static void rf_err_cb(RF_Handle h, RF_CmdHandle ch, RF_EventMask e)
+{
+    (void)h, (void)ch;
+    if (e & RF_EventError) {
+        rf_error = true;
+    }
+}
+
+static bool fs_run_ok(void)
+{
+    phy_cmd_fs.status = 0;
+    return (RF_runCmd(rf, (RF_Op *)&phy_cmd_fs, RF_PriorityNormal, NULL, 0) & RF_EventLastCmdDone) &&
+           phy_cmd_fs.status == 0x0400;  // DONE_OK (RF_EventLastCmdDone is also set on ERROR_SYNTH_PROG)
+}
+
 bool radio_init(void)
 {
     RF_Params params;
     rx_on = false;
     rx_wanted = false;
     rx_ended = false;
+    rx_aborted = false;
+    rf_error = false;
+    quiet_checks = 0;
+    last_rx_total = (uint32_t)rx_stats.nRxOk + rx_stats.nRxNok;
     RF_Params_init(&params);
     params.nInactivityTimeout = 2000;  // µs: with nothing to do (a sensor between events), the RF core
                                        // powers down; a gateway never stops receiving, so never
+    params.pErrCb = rf_err_cb;
     rf = RF_open(&rf_object, &phy_mode, (RF_RadioSetup *)&phy_cmd_setup, &params);
     if (!rf) {
         return false;
     }
-    return RF_runCmd(rf, (RF_Op *)&phy_cmd_fs, RF_PriorityNormal, NULL, 0) & RF_EventLastCmdDone;
+    return fs_run_ok();
+}
+
+// Close and reopen the RF handle so PRCM_DOMAIN_RFCORE powers down and reloads CMD_PROP_RADIO_DIV_SETUP + patches
+// (#104: a hard CMD_ABORT mid-FCS under sl_longrange can leave the demodulator deaf while CMD_FS still succeeds).
+static bool radio_reopen(void)
+{
+    if (rf) {
+        RF_close(rf);
+        rf = NULL;
+    }
+    return radio_init();
 }
 
 bool radio_rx_start(void)
@@ -117,16 +150,19 @@ bool radio_rx_start(void)
     }
     rx_queue_init();
     phy_cmd_rx.status = 0;
+    phy_cmd_rx.maxPktLen = RADIO_MAX_FRAME;  // cap at 127 B at runtime so false syncs cannot hold RX for ~1.6 s (#104)
     phy_cmd_rx.pQueue = &rx_queue;
     phy_cmd_rx.pOutput = (uint8_t *)&rx_stats;
     phy_cmd_rx.pktConf.bRepeatOk = 1;  // keep receiving after each frame
     phy_cmd_rx.pktConf.bRepeatNok = 1;
     phy_cmd_rx.endTrigger.triggerType = TRIG_NEVER;
+    uintptr_t key = HwiP_disable();
     rx_ended = false;
     rx_cmd = RF_postCmd(rf, (RF_Op *)&phy_cmd_rx, RF_PriorityNormal, rx_callback,
                         RF_EventRxEntryDone | RF_EventLastCmdDone | RF_EventCmdCancelled | RF_EventCmdAborted |
                             RF_EventCmdStopped);
     rx_on = rx_cmd >= 0;
+    HwiP_restore(key);
     return rx_on;
 }
 
@@ -142,16 +178,17 @@ static bool rx_wait_ended(uint32_t max_us)
 // The receiver stopped gracefully (a frame being received is finished first) and waited for until its command has
 // ended, before anything else is given to the radio. #85: a hard abort followed at once by a transmit (posted while
 // the receive command had not ended yet) now and then left the transmit ACTIVE for hours without it ever going on
-// the air (the SDR: no carrier, and no other frame arriving at the time); a beacon hit it within ~10-30 tries, on the
-// gateway and on a sensor alike. Bounded: a frame on the air is at most ~45 ms long; then a hard abort.
+// the air. #104: at sl_longrange 5 kbit/s (1.6 ms/byte), a max 127 B frame takes ~225 ms post-sync, so wait 250 ms
+// before escalating to hard CMD_ABORT (which can wedge the sl_longrange demodulator if it lands mid-FCS).
 static bool rx_stop_ended(void)
 {
     if (!rx_on) {
         return true;
     }
     RF_cancelCmd(rf, rx_cmd, 1);  // 1: stop gracefully
-    bool ended = rx_wait_ended(50000);
+    bool ended = rx_wait_ended(250000);
     if (!ended) {
+        rx_aborted = true;
         RF_cancelCmd(rf, rx_cmd, 0);  // 0: abort
         ended = rx_wait_ended(10000);
     }
@@ -165,17 +202,36 @@ void radio_rx_stop(void)
     (void)rx_stop_ended();
 }
 
-// #85: the radio core also froze in receive (the house dongle, once in ~8 h: the receive command ACTIVE, nothing
-// received for 18 minutes, the host link alive). A live core ends a graceful stop within ms; a frozen one never.
-// Also re-run CMD_FS so a synthesizer/PLL unlock or RF core power-down is healed within 60 s.
+// #85 / #104: verify the receiver is alive without disrupting an actively receiving radio. When quiet, run a graceful
+// stop + CMD_FS; if a hard CMD_ABORT or RF_EventError occurred, or RX has been silent for 5 consecutive checks, power-
+// cycle PRCM_DOMAIN_RFCORE via radio_reopen() so patches and radio setup reload cleanly.
 bool radio_rx_check(void)
 {
+    uint32_t cur_total = (uint32_t)rx_stats.nRxOk + rx_stats.nRxNok;
+    if (rx_on && !rx_ended && !rx_aborted && !rf_error && cur_total != last_rx_total) {
+        last_rx_total = cur_total;
+        quiet_checks = 0;
+        return true;
+    }
     if (!rx_stop_ended()) {
         return false;
     }
-    phy_cmd_fs.status = 0;
-    if (!(RF_runCmd(rf, (RF_Op *)&phy_cmd_fs, RF_PriorityNormal, NULL, 0) & RF_EventLastCmdDone)) {
-        return false;
+    bool need_reopen = rx_aborted || rf_error;
+    if (cur_total != last_rx_total) {
+        last_rx_total = cur_total;
+        quiet_checks = 0;
+    } else if (++quiet_checks >= 5u) {
+        quiet_checks = 0;
+        need_reopen = true;
+    }
+    if (need_reopen) {
+        if (!radio_reopen()) {
+            return false;
+        }
+    } else if (!fs_run_ok()) {
+        if (!radio_reopen()) {
+            return false;
+        }
     }
     return radio_rx_start();
 }
@@ -223,7 +279,12 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     reverse_bits(tx_buf + 2, len);
     phy_cmd_tx.pktLen = (uint16_t)(2 + len);
     phy_cmd_tx.pPkt = tx_buf;
-    radio_rx_stop();  // the receiver: stopped for the frame, on again after it
+    rx_wanted = false;
+    if (!rx_stop_ended()) {  // the receiver: stopped for the frame, on again after it
+        if (!radio_reopen()) {
+            chip_reset();
+        }
+    }
     if (gap_us) {
         last_start += gap_us * 4;
         phy_cmd_tx.startTrigger.triggerType = TRIG_ABSTIME;
@@ -272,6 +333,9 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
         ok = RF_pendCmd(rf, h, RF_EventLastCmdDone) & RF_EventLastCmdDone;  // the command has ended: no wait
     } else {
         ok = false;
+    }
+    if (rx_aborted || rf_error) {
+        (void)radio_reopen();
     }
     return radio_rx_start() && ok;
 }
