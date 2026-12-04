@@ -48,6 +48,7 @@
 #include "input.h"
 #include "nv_page.h"
 #include "ota.h"
+#include "seclink.h"
 #include "radio.h"
 #include "uart.h"
 #include "wyze_app.h"
@@ -98,8 +99,10 @@
 // - NV_SENSOR_JOIN (0x20, 12 B): type, flags (bit 0: gateway ours), PAN, coordinator, short address, 00 00, gw_features
 // - NV_CFG (0x21, 8 B): type (0: board default), flags (bit 0: invert INPUT_EVENT), pull (0=up, 1=none, 2=down,
 //   0xFF=board default), 0, debounce_ms (LE16, 0: default 40 ms), 00 00
+// - NV_SENSOR_KEY (0x22, 16 B): the secured link's key from the gateway at the pairing (seclink.h; prototype, #28)
 #define NV_SENSOR_JOIN 0x20
 #define NV_CFG         0x21
+#define NV_SENSOR_KEY  0x22
 
 static void save(void *ctx)
 {
@@ -119,6 +122,15 @@ static void save(void *ctx)
                      (uint8_t)(s->gw_features >> 8)};
     if (a->nv_ok) {
         nv_write(&a->nv, NV_SENSOR_JOIN, 0, r, sizeof r);
+        uint16_t len;
+        if (s->sl.have_key) {
+            const uint8_t *k = nv_find(&a->nv, NV_SENSOR_KEY, 0, &len);
+            if (!k || len != 16 || memcmp(k, s->sl.key, 16) != 0) {  // written only when it changes: a pairing
+                nv_write(&a->nv, NV_SENSOR_KEY, 0, s->sl.key, 16);
+            }
+        } else if (nv_find(&a->nv, NV_SENSOR_KEY, 0, &len)) {
+            nv_delete(&a->nv, NV_SENSOR_KEY, 0);
+        }
     }
 }
 
@@ -207,6 +219,23 @@ static void restore(sensor_app_t *a)
     sensor_restore(&a->sensor, pan, (uint16_t)(r[4] | r[5] << 8), (uint16_t)(r[6] | r[7] << 8), 0, a->now_ms);
     a->sensor.gw_ours = r[1] & 1;
     a->sensor.gw_features = (uint16_t)(r[10] | r[11] << 8);
+    const uint8_t *k = nv_find(&a->nv, NV_SENSOR_KEY, 0, &len);
+    if (k && len == 16) {  // the secured link: a new session at its first report (seclink.h)
+        memcpy(a->sensor.sl.key, k, 16);
+        a->sensor.sl.have_key = true;
+    }
+#ifdef OWS_MIGRATE_NET_KEY
+    // Transient migration build only: derive K_sensor once from the compile-time K_net, persist to NV,
+    // and enable A6_OURS_SECURE so an already-paired pre-seclink sensor upgrades without pressing its button.
+    if (!a->sensor.sl.have_key && a->sensor.state == SENSOR_JOINED) {
+        static const uint8_t mk[16] = OWS_MIGRATE_NET_KEY;
+        sl_sensor_key(mk, a->sensor.cfg.mac, a->sensor.sl.key);
+        a->sensor.sl.have_key = true;
+        a->sensor.gw_ours = true;
+        a->sensor.gw_features |= A6_OURS_INFO | A6_OURS_CMD | A6_OURS_SECURE;
+        save(a);
+    }
+#endif
 }
 
 static uint8_t mv_to_raw(uint32_t mv)  // the reports' battery byte: 1/32 V
@@ -378,7 +407,9 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
     uint32_t mv = battery_mv(a);  // the lower of idle and loaded (#75)
     int slot = boot_running_slot();
     o->slot = slot == 0 ? 1 : 0;  // the build for the slot not running
+    bool sec = a->sensor.sl.have_key && a->sensor.gw_ours && (a->sensor.gw_features & A6_OURS_SECURE);
     const char *why = slot < 0                               ? "not a slot image"
+                      : sec && !o->sealed                    ? "unsealed offer"
                       : o->board_id != boot_board()          ? "another board"
                       : o->version <= boot_running_version() ? "not newer"
                       : mv < OTA_MIN_MV                      ? "battery low"
@@ -388,7 +419,7 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
     uart_puts(m);
     if (!why) {
         led_blink(a, 100, 2);
-    } else if (mv < OTA_MIN_MV && a->ota_window && slot >= 0 && o->board_id == boot_board() &&
+    } else if (mv < OTA_MIN_MV && (!sec || o->sealed) && slot >= 0 && o->board_id == boot_board() &&
                o->version > boot_running_version()) {
         led_blink(a, 200, 5);
     }
@@ -788,6 +819,7 @@ static bool command(sensor_app_t *a, char *line)
         sensor_leave(s);
         if (a->nv_ok) {
             nv_delete(&a->nv, NV_SENSOR_JOIN, 0);
+            nv_delete(&a->nv, NV_SENSOR_KEY, 0);
         }
     } else if (!strcmp(line, "join")) {
         join(a);
@@ -855,6 +887,9 @@ static bool command(sensor_app_t *a, char *line)
                          (const char *)s->cfg.mac, s->cfg.type, s->state, s->pan, s->coord, s->short_addr, s->counter);
         if (s->gw_ours && n > 0 && n < (int)sizeof m) {
             n += snprintf(m + n, sizeof m - (size_t)n, " gw ours %04X", s->gw_features);
+        }
+        if (s->sl.have_key && n > 0 && n < (int)sizeof m) {
+            n += snprintf(m + n, sizeof m - (size_t)n, " secure %s", s->sl.session ? "session" : "key");
         }
         if (boot_running_slot() >= 0 && n > 0 && n < (int)sizeof m) {
             n += snprintf(m + n, sizeof m - (size_t)n, " slot %c v%lu", "AB"[boot_running_slot()],

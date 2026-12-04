@@ -23,6 +23,7 @@ typedef struct {
     uint32_t board_id, version;
     uint32_t size[2], crc[2];  // of the slot-A and slot-B builds, as their slot headers have them
     uint8_t slot;              // the build to take (ota_offer sets it: the slot not running)
+    bool sealed;               // it came in an SL_FRAME, from the gateway the sensor shares a session with (#28)
 } sensor_ota_offer_t;
 
 typedef struct {
@@ -128,6 +129,17 @@ typedef struct {
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];
+    struct {            // the secured link (seclink.h, docs/design/security.md), with a gateway that has A6_OURS_SECURE
+        bool have_key;  // its key, from the gateway at the pairing (kept with the join: the app saves key[])
+        bool session;   // a session with the gateway since this start
+        bool hello_sent;  // waiting for the gateway's SL_SESSION
+        uint8_t key[16];
+        uint8_t sess[16];  // the session key
+        uint8_t snonce[8];
+        uint32_t tx_ctr, rx_ctr;
+        uint8_t fails;      // hellos / secured reports in a row nobody answered: the backoff
+        uint32_t retry_at;  // no hello before this
+    } sl;
     struct {  // generic downlink command (APP_OWS_CMD 0xC6 -> APP_OWS_CMD_ACK 0xC7)
         bool has_last;
         bool after_ack;

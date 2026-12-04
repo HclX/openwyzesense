@@ -7,6 +7,7 @@
 #include "build_info.h"
 #include "mac154.h"
 #include "ota.h"
+#include "seclink.h"
 #include "wyze_app.h"
 
 #define SUPERFRAME        0x4FFF  // non-beacon PAN coordinator, association permit off
@@ -32,7 +33,7 @@
 
 static const char VERSION[] = "0.0.0.47 V1.8 Gateway GW3U";
 
-enum { PEND_ASSOC_RESP, PEND_JOIN_TOKEN, PEND_JOIN_DONE, PEND_KEYPAD_REPLY, PEND_DOWNLINK };
+enum { PEND_ASSOC_RESP, PEND_JOIN_TOKEN, PEND_JOIN_DONE, PEND_KEYPAD_REPLY, PEND_OURS, PEND_DOWNLINK };
 
 void gw_init(gateway_t *gw, uint16_t pan, uint16_t short_addr, uint64_t ext, const uint8_t mac[8], const gw_io_t *io)
 {
@@ -46,6 +47,7 @@ void gw_init(gateway_t *gw, uint16_t pan, uint16_t short_addr, uint64_t ext, con
     gw->rng = (uint32_t)(ext ^ ext >> 32) | 1;  // differs per chip; never 0 (xorshift)
     gw->addr_first = 0x0001;
     gw->addr_last = 0xFFFD;
+    gw->flags = GW_FLAG_ANNOUNCE;  // our devices recognise each other by default (R3 amended, #28)
 }
 
 static uint32_t next_random(gateway_t *gw)
@@ -62,6 +64,7 @@ static uint32_t next_random(gateway_t *gw)
 // --- the NV page (stock records) ---
 
 enum { NV_NETWORK = 1, NV_COUNT = 4, NV_SENSOR = 5 };
+enum { NV_SENSOR_SECURE = 0x01 };  // a sensor record's byte 18 (ours, #28): it proved its secured-link key
 
 static bool nv_save_count(gateway_t *gw)
 {
@@ -82,6 +85,7 @@ static bool nv_save_sensor(gateway_t *gw, const gw_sensor_t *s)
     r[3] = (uint8_t)(s->short_addr >> 8);
     memcpy(r + 4, s->mac, 8);
     r[17] = 0x01;
+    r[18] = s->secure ? NV_SENSOR_SECURE : 0;  // ours (#28): a stock page has 0 there
     return nv_write(gw->nv, NV_SENSOR, s->nv_sub, r, sizeof r);
 }
 
@@ -110,6 +114,7 @@ static bool load_sensor(void *arg, uint16_t item, uint16_t sub, const uint8_t *d
     memcpy(s->mac, d + 4, 8);
     s->short_addr = (uint16_t)(d[2] | d[3] << 8);
     s->nv_sub = sub;
+    s->secure = (d[18] & NV_SENSOR_SECURE) != 0;
     return true;
 }
 
@@ -173,6 +178,7 @@ bool gw_add_sensor(gateway_t *gw, const uint8_t mac[8], uint16_t short_addr)
         }
         s = &gw->sensors[gw->n_sensors];
         memcpy(s->mac, mac, 8);
+        s->secure = false;  // not a stale mark from the slot's last sensor
         s->nv_sub = free_sub(gw);
         gw->n_sensors++;
     } else if (s->short_addr == short_addr) {
@@ -222,6 +228,9 @@ static uint64_t bit_remove(uint64_t m, size_t idx)
     return lo | hi;
 }
 
+static void drop_session(gateway_t *gw, uint16_t short_addr);
+static void send_app_fp(gateway_t *gw, uint16_t dst, const uint8_t *pt, size_t n, bool frame_pending);
+
 static void remove_sensor(gateway_t *gw, const uint8_t mac[8])
 {
     forget_joining_mac(gw, mac);
@@ -241,6 +250,7 @@ static void remove_sensor(gateway_t *gw, const uint8_t mac[8])
         }
     }
     forget_joining_short(gw, addr);
+    drop_session(gw, addr);
     if (idx < 64) {
         gw->info_req_bits = bit_remove(gw->info_req_bits, idx);
     }
@@ -522,14 +532,19 @@ static void send_pending(gateway_t *gw, gw_pending_t *p)
         case PEND_JOIN_DONE: {
             size_t n = app_build_join_done(pt, data, gw->clock_ms);
             if (gw->flags & GW_FLAG_ANNOUNCE) {
-                n = app_mark_ours(pt, n, A6_OURS_INFO | A6_OURS_CMD | (gw->flags & GW_FLAG_OTA ? A6_OURS_OTA : 0));
+                n = app_mark_ours(pt, n,
+                                  A6_OURS_INFO | A6_OURS_CMD | (gw->flags & GW_FLAG_OTA ? A6_OURS_OTA : 0) |
+                                      (gw->have_net_key ? A6_OURS_SECURE : 0));
             }
             send_data(gw, (uint16_t)dst, pt, n);
             break;
         }
         case PEND_KEYPAD_REPLY:
-        case PEND_DOWNLINK:
+        case PEND_OURS:
             send_data_fp(gw, (uint16_t)dst, data, len, more);
+            break;
+        case PEND_DOWNLINK:
+            send_app_fp(gw, (uint16_t)dst, data, len, more);
             break;
         default:
             break;
@@ -756,18 +771,119 @@ static bool seen_lately(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n
 // A report's sender is a sensor in the table: its short address and the MAC in the report both match one entry.
 // Anything else (an unpaired sensor still on our PAN, a stock v1 contact that lost its MAC and reports zeros) is
 // dropped silently, as the stock dongle does (stock-unknowns.md D8; #31): never forwarded, never "recovered".
-static bool paired(const gateway_t *gw, uint16_t src, const uint8_t mac[8])
+static gw_sensor_t *paired(gateway_t *gw, uint16_t src, const uint8_t mac[8])
 {
     static const uint8_t zero[8];
     if (!memcmp(mac, zero, 8)) {
-        return false;
+        return NULL;
     }
     for (size_t i = 0; i < gw->n_sensors; i++) {
         if (gw->sensors[i].short_addr == src && !memcmp(gw->sensors[i].mac, mac, 8)) {
-            return true;
+            return &gw->sensors[i];
         }
     }
-    return false;
+    return NULL;
+}
+
+// --- the secured link (seclink.h, docs/design/security.md) ---
+
+static gw_session_t *session_of(gateway_t *gw, uint16_t short_addr)
+{
+    for (size_t i = 0; i < GW_MAX_SESSIONS; i++) {
+        if (gw->sessions[i].used && gw->sessions[i].short_addr == short_addr) {
+            return &gw->sessions[i];
+        }
+    }
+    return NULL;
+}
+
+static void drop_session(gateway_t *gw, uint16_t short_addr)
+{
+    gw_session_t *x = session_of(gw, short_addr);
+    if (x) {
+        memset(x, 0, sizeof *x);
+    }
+}
+
+// A session for short_addr: its old one, a free one, or the least recently used (that sensor will be asked again)
+static gw_session_t *new_session(gateway_t *gw, uint16_t short_addr)
+{
+    gw_session_t *x = session_of(gw, short_addr);
+    for (size_t i = 0; i < GW_MAX_SESSIONS && !x; i++) {
+        if (!gw->sessions[i].used) {
+            x = &gw->sessions[i];
+        }
+    }
+    for (size_t i = 0; i < GW_MAX_SESSIONS && !x; i++) {
+        if (!x || (int32_t)(gw->sessions[i].last_ms - x->last_ms) < 0) {
+            x = &gw->sessions[i];
+        }
+    }
+    if (!x) {
+        x = &gw->sessions[0];
+        for (size_t i = 1; i < GW_MAX_SESSIONS; i++) {
+            if ((int32_t)(gw->sessions[i].last_ms - x->last_ms) < 0) {
+                x = &gw->sessions[i];
+            }
+        }
+    }
+    memset(x, 0, sizeof *x);
+    x->used = true;
+    x->short_addr = short_addr;
+    x->last_ms = gw->now_ms;
+    return x;
+}
+
+// One of our messages (4F ..) for dst's next poll
+static void queue_ours(gateway_t *gw, uint16_t dst, const uint8_t *msg, size_t n)
+{
+    gw_pending_t *p = n <= sizeof p->data ? queue(gw, dst, PEND_OURS) : NULL;
+    if (p) {
+        memcpy(p->data, msg, n);
+        p->len = (uint8_t)n;
+    }
+}
+
+// SL_HELLO: the sensor proves it has its key; a new session, and our half of it (SL_SESSION) on its next poll
+static void secure_hello(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n)
+{
+    uint8_t ks[16], tag[SL_TAG], reply[SL_SESSION_LEN] = {APP_OURS, SL_SESSION};
+    gw_sensor_t *ps = n >= SL_HELLO_LEN && gw->have_net_key ? paired(gw, src, pt + 2) : NULL;
+    if (!ps) {
+        return;
+    }
+    sl_sensor_key(gw->net_key, pt + 2, ks);
+    sl_hello_tag(ks, pt + 2, pt + 10, tag);
+    if (!sl_equal(tag, pt + 18, SL_TAG)) {
+        return;  // not the key we gave it (another network key, or forged)
+    }
+    gw_session_t *x = new_session(gw, src);
+    platform_random(reply + 2, SL_NONCE);
+    sl_session_key(ks, pt + 10, reply + 2, x->key);
+    sl_session_tag(ks, pt + 10, reply + 2, reply + 2 + SL_NONCE);
+    if (!ps->secure) {  // saved once: a secured sensor says hello after each of its starts
+        ps->secure = true;
+        nv_save_sensor(gw, ps);
+    }
+    queue_ours(gw, src, reply, sizeof reply);
+}
+
+// What a data request is answered with, sealed for a sensor with a session
+static void send_app_fp(gateway_t *gw, uint16_t dst, const uint8_t *pt, size_t n, bool frame_pending)
+{
+    uint8_t f[APP_MAX_PAYLOAD];
+    gw_session_t *x = session_of(gw, dst);
+    size_t len = x ? sl_seal(x->key, SL_DOWN, ++x->tx_ctr, pt, n, f) : 0;
+    if (len) {
+        send_data_fp(gw, dst, f, len, frame_pending);
+    } else {
+        send_data_fp(gw, dst, pt, n, frame_pending);
+    }
+}
+
+static void send_app(gateway_t *gw, uint16_t dst, const uint8_t *pt, size_t n)
+{
+    send_app_fp(gw, dst, pt, n, false);
 }
 
 // --- OTA (common/ota.h) ---
@@ -877,7 +993,7 @@ static bool gw_has_downlink(gateway_t *gw, uint16_t src)
     return next_pending(gw, src) != NULL || ota_can_offer_now(gw, src) || has_info_req(gw, src);
 }
 
-// Serializes the single 96-byte block buffer to one active sensor at a time; yields if the active sensor goes silent.
+// Serializes the single block buffer (OTA_BLOCK bytes) to one active sensor at a time; yields if the active sensor goes silent.
 static bool ota_acquire_for(gateway_t *gw, uint16_t src, uint8_t mac_out[8])
 {
     if (!ota_target_for(gw, src, mac_out)) {
@@ -955,31 +1071,49 @@ static void ota_request(gateway_t *gw, uint16_t src, const uint8_t *pt)
 // Returns whether a frame went.
 static bool ota_poll(gateway_t *gw, uint16_t src, uint8_t seq)
 {
-    uint8_t pt[6 + OTA_BLOCK], mac[8];
+    uint8_t pt[1 + 6 + OTA_BLOCK], mac[8];
     if (!ota_acquire_for(gw, src, mac)) {
         return false;
     }
+    bool sec = session_of(gw, src) != NULL;
     if (gw->ota.active_src != src || !gw->ota.started) {
         gw->ota.active_src = src;
         memcpy(gw->ota.active_mac, mac, 8);
         gw->ota.active_ms = gw->now_ms;
         gw->ota.started = false;
         gw->ota.want_len = gw->ota.filled = 0;
-        pt[0] = APP_OTA_OFFER;
-        memcpy(pt + 1, gw->ota.offer, OTA_OFFER_LEN);
         send_ack(gw, seq, true);
-        send_data(gw, src, pt, 1 + OTA_OFFER_LEN);
+        if (sec) {
+            pt[0] = APP_OURS;
+            pt[1] = APP_OTA_OFFER;
+            memcpy(pt + 2, gw->ota.offer, OTA_OFFER_LEN);
+            send_app(gw, src, pt, 2 + OTA_OFFER_LEN);  // sealed for a secured sensor (#28)
+        } else {
+            // Unsecured / pre-seclink (v0.2.11) sensor: legacy 0xC0 offer for seamless migration
+            pt[0] = 0xC0;
+            memcpy(pt + 1, gw->ota.offer, OTA_OFFER_LEN);
+            send_data(gw, src, pt, 1 + OTA_OFFER_LEN);
+        }
         return true;
     }
     if (!gw->ota.want_len || gw->ota.filled != gw->ota.want_len) {
         return false;
     }
-    pt[0] = APP_OTA_BLOCK;
-    ota_put_be32(pt + 1, gw->ota.want);
-    pt[5] = gw->ota.want_len;
-    memcpy(pt + 6, gw->ota.block, gw->ota.want_len);
     send_ack(gw, seq, true);
-    send_data(gw, src, pt, 6u + gw->ota.want_len);
+    if (sec) {
+        pt[0] = APP_OURS;
+        pt[1] = APP_OTA_BLOCK;
+        ota_put_be32(pt + 2, gw->ota.want);
+        pt[6] = gw->ota.want_len;
+        memcpy(pt + 7, gw->ota.block, gw->ota.want_len);
+        send_app(gw, src, pt, 7u + gw->ota.want_len);
+    } else {
+        pt[0] = 0xC2;
+        ota_put_be32(pt + 1, gw->ota.want);
+        pt[5] = gw->ota.want_len;
+        memcpy(pt + 6, gw->ota.block, gw->ota.want_len);
+        send_data(gw, src, pt, 6u + gw->ota.want_len);
+    }
     return true;
 }
 
@@ -1062,17 +1196,65 @@ static void ota_data_command(gateway_t *gw, const uint8_t *payload, size_t len)
     gw->ota.filled = (uint8_t)(gw->ota.filled + n);
 }
 
-static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi)
+static void handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi, bool authed);
+
+// A secured sensor's reports come only inside SL_FRAMEs (authed): the stock format from it is a forgery
+static bool heard(gateway_t *gw, uint16_t src, const uint8_t mac[8], bool authed)
+{
+    gw_sensor_t *ps = paired(gw, src, mac);
+    return ps && (authed || !ps->secure);
+}
+
+// SL_FRAME: opened with src's session; a sensor without one is asked for a new one (SL_RESYNC)
+static void secure_frame(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi)
+{
+    static const uint8_t resync[2] = {APP_OURS, SL_RESYNC};
+    uint8_t inner[APP_MAX_PAYLOAD];
+    size_t len;
+    uint32_t ctr;
+    gw_session_t *x = session_of(gw, src);
+    if (!x) {
+        queue_ours(gw, src, resync, sizeof resync);
+        return;
+    }
+    if (!sl_open(x->key, SL_UP, pt, n, inner, &len, &ctr) || ctr <= x->rx_ctr || !len ||
+        (inner[0] == APP_OURS && (len < 2 || inner[1] <= SL_RESYNC))) {
+        return;  // forged, another session's, a replay, or the link's own messages nested (only OTA ones are carried)
+    }
+    x->rx_ctr = ctr;
+    x->last_ms = gw->now_ms;
+    handle_message(gw, src, inner, len, rssi, true);
+}
+
+static void handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi, bool authed)
 {
     static const uint8_t zero[8];
     uint8_t payload[HOST_MAX_PACKET];
     switch (pt[0]) {
+        case APP_OURS:
+            if (n >= 2 && pt[1] == SL_HELLO) {
+                secure_hello(gw, src, pt, n);
+            } else if (n >= 2 && pt[1] == SL_FRAME && !authed) {
+                secure_frame(gw, src, pt, n, rssi);
+            } else if (n >= 15 && (pt[1] == APP_OTA_REQUEST || pt[1] == APP_OTA_DONE) &&
+                       heard(gw, src, pt + 2, authed)) {
+                const uint8_t *m = pt + 1;  // the message after APP_OURS: sub-ID, MAC, ...
+                uint8_t mac[8];
+                if (m[0] == APP_OTA_REQUEST) {
+                    ota_request(gw, src, m);
+                } else if (ota_target_for(gw, src, mac)) {
+                    memcpy(payload, m + 1, 13);  // MAC, status, version
+                    ows_send(gw, OWS_SUB_OTA_DONE, payload, 13);
+                    ota_finish_target(gw, src, mac, m[9]);
+                }
+            }
+            break;
         case APP_STATUS:
         case APP_EVENT:
         case APP_CLIMATE:
         case APP_MOTION_SUMMARY: {
             size_t len;
-            if (n < 9 || !paired(gw, src, pt + 1)) {
+            if (n < 9 || !heard(gw, src, pt + 1, authed)) {
                 break;
             }
             // byte 13 is the data length; byte 12 the low-battery flag (FACTS.md: 0x01 once a stock sensor latched
@@ -1127,7 +1309,7 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             break;
         }
         case APP_HISTORY_LOG: {  // AD: stock v1 50-entry offline missed-event record -> synthetic A2 HOST_ALARM
-            if (n < 22 || pt[18] != APP_EVENT || !paired(gw, src, pt + 1)) {
+            if (n < 22 || pt[18] != APP_EVENT || !heard(gw, src, pt + 1, authed)) {
                 break;
             }
             set_type(gw, src, pt[9]);
@@ -1214,24 +1396,22 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             }
             host_send(gw, HOST_GET_R1 + 1, pt, 27);
             break;
-        case APP_OTA_REQUEST:
-            if (n < 14) {
-                break;
+        case 0xC1:  // legacy unsecured OTA request (v0.2.11 sensors migrating to seclink)
+            if (n >= 14 && heard(gw, src, pt + 1, authed)) {
+                ota_request(gw, src, pt);
             }
-            ota_request(gw, src, pt);
             break;
-        case APP_OTA_DONE: {
+        case 0xC3: {  // legacy unsecured OTA done
             uint8_t mac[8];
-            if (n < 14 || !ota_target_for(gw, src, mac)) {
-                break;
+            if (n >= 14 && heard(gw, src, pt + 1, authed) && ota_target_for(gw, src, mac)) {
+                memcpy(payload, pt + 1, 13);
+                ows_send(gw, OWS_SUB_OTA_DONE, payload, 13);
+                ota_finish_target(gw, src, mac, pt[9]);
             }
-            memcpy(payload, pt + 1, 13);  // MAC, status, version
-            ows_send(gw, OWS_SUB_OTA_DONE, payload, 13);
-            ota_finish_target(gw, src, mac, pt[9]);
             break;
         }
         case APP_OWS_INFO: {
-            if (n < 22) {
+            if (n < 22 || !heard(gw, src, pt + 1, authed)) {
                 break;
             }
             uint8_t out[31];
@@ -1245,7 +1425,7 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             break;
         }
         case APP_OWS_DEBUG: {
-            if (n < 10) {
+            if (n < 10 || !heard(gw, src, pt + 1, authed)) {
                 break;
             }
             uint8_t plen = pt[9];
@@ -1267,7 +1447,7 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             break;
         }
         case APP_OWS_CMD_ACK: {
-            if (n < 13) {
+            if (n < 13 || !heard(gw, src, pt + 1, authed)) {
                 break;
             }
             uint8_t plen = pt[12];
@@ -1289,6 +1469,11 @@ static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
     }
 }
 
+static void sensor_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi)
+{
+    handle_message(gw, src, pt, n, rssi, false);
+}
+
 // GW_FLAG_ROAM: a report from a sensor another gateway owns, heard but not ACKed, for the host to compare signal
 // strengths and to fill in what the owner missed. Best effort: sent once, not kept for resending (it would crowd out
 // the gateway's own async packets).
@@ -1297,6 +1482,23 @@ static void overheard(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, 
     static const uint8_t zero[8];
     uint8_t buf[OWS_MAX_PAYLOAD], pkt[HOST_MAX_PACKET];
     size_t len;
+    if (n >= SL_FRAME_HDR && pt[0] == APP_OURS && pt[1] == SL_FRAME) {
+        // a secured sensor's report: sealed under its session with its owner, so passed on whole, for the signal
+        // strength (and for a host that knows the session key). Hellos and the rest are the owner's business.
+        len = SL_OVERHEAD + (size_t)pt[2];
+        if (len > n || 4 + len > sizeof buf || ((gw->flags & GW_FLAG_DEDUP) && seen_lately(gw, src, pt, len))) {
+            return;
+        }
+        buf[0] = OWS_SUB_OVERHEARD_SEALED;
+        put_le16(buf + 1, src);
+        buf[3] = (uint8_t)-rssi;
+        memcpy(buf + 4, pt, len);
+        len = host_build(pkt, HOST_OWS_RSP, buf, 4 + len, true);
+        if (len) {
+            gw->io.host(gw->io.ctx, pkt, len);
+        }
+        return;
+    }
     if (pt[0] != APP_STATUS && pt[0] != APP_EVENT && pt[0] != APP_CLIMATE && pt[0] != APP_MOTION_SUMMARY) {
         return;
     }
@@ -1382,7 +1584,8 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
             uint8_t pt[APP_MAX_PAYLOAD];
             size_t n = app_build_time_sync(pt, gw->clock_ms);
             if (gw->flags & GW_FLAG_ANNOUNCE) {
-                uint16_t feats = A6_OURS_INFO | A6_OURS_CMD | (gw->flags & GW_FLAG_OTA ? A6_OURS_OTA : 0);
+                uint16_t feats = A6_OURS_INFO | A6_OURS_CMD | (gw->flags & GW_FLAG_OTA ? A6_OURS_OTA : 0) |
+                                 (gw->have_net_key ? A6_OURS_SECURE : 0);
                 for (size_t i = 0; i < gw->n_sensors && i < 64; i++) {
                     if (gw->sensors[i].short_addr == (uint16_t)m.src && (gw->info_req_bits & (1ull << i))) {
                         feats |= B0_REQ_INFO;
@@ -1392,18 +1595,26 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
                 }
                 n = app_mark_ours(pt, n, feats);
             }
-            send_data_fp(gw, (uint16_t)m.src, pt, n, gw_has_downlink(gw, (uint16_t)m.src));
+            send_app_fp(gw, (uint16_t)m.src, pt, n, gw_has_downlink(gw, (uint16_t)m.src));
         }
     } else if (m.type == MAC_DATA && m.ack_req) {
         uint8_t pt[APP_MAX_PAYLOAD];
-        if (ours) {
-            bool fp = m.src_mode == MAC_ADDR_SHORT && gw_has_downlink(gw, (uint16_t)m.src);
-            send_ack(gw, m.seq, fp);
-        }
         if (m.src_mode != MAC_ADDR_SHORT || !m.payload_len || m.payload_len > sizeof pt || m.payload_len % 16) {
+            if (ours) {
+                send_ack(gw, m.seq, false);
+            }
             return;
         }
         aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+        // a secured frame it cannot open (no network key yet since the start, or no session with that sensor, as
+        // after a restart): no ACK, so the sensor keeps the report, starts a new session and sends it again
+        // (docs/design/security.md 4.6.1)
+        bool unkeyed =
+            pt[0] == APP_OURS && pt[1] == SL_FRAME && (!gw->have_net_key || !session_of(gw, (uint16_t)m.src));
+        if (ours && !unkeyed) {
+            bool fp = gw_has_downlink(gw, (uint16_t)m.src);
+            send_ack(gw, m.seq, fp);
+        }
         if (ours) {
             sensor_message(gw, (uint16_t)m.src, pt, m.payload_len, rssi);
         } else {
@@ -1664,7 +1875,7 @@ static void nv_import_command(gateway_t *gw, const uint8_t *payload, size_t len)
     }
     if (op == OWS_NV_ADD_SENSOR) {
         uint8_t mac[8];
-        if ((len != 12 && len != 14) || !normalize_mac(payload + 1, mac)) {
+        if (len < 12 || len > 15 || !normalize_mac(payload + 1, mac)) {
             out[1] = GW_CCFG_REFUSED;
             out[2] = (uint8_t)gw->n_sensors;
             ows_send(gw, OWS_SUB_NV_IMPORT, out, 3);
@@ -1672,7 +1883,8 @@ static void nv_import_command(gateway_t *gw, const uint8_t *payload, size_t len)
         }
         uint16_t addr = (uint16_t)(payload[9] | payload[10] << 8);
         uint8_t type = payload[11];
-        bool have_sub = len == 14;
+        bool have_sub = len == 14 || len == 15;
+        bool have_flags = len == 13 || len == 15;  // the secured mark carried over in a handover (#28)
         uint16_t sub = have_sub ? (uint16_t)(payload[12] | payload[13] << 8) : 0;
         if (addr == 0x0000 || addr >= 0xFFFE || addr == gw->short_addr) {
             out[1] = GW_CCFG_REFUSED;
@@ -1715,6 +1927,9 @@ static void nv_import_command(gateway_t *gw, const uint8_t *payload, size_t len)
             s->nv_sub = sub;
         }
         s->short_addr = addr;
+        if (have_flags) {
+            s->secure = (payload[len - 1] & OWS_NV_SENSOR_SECURE) != 0;
+        }
         bool ok = nv_save_sensor(gw, s) && (!added || nv_save_count(gw));
         sort_sensors(gw);
         if (type) {
@@ -1728,7 +1943,7 @@ static void nv_import_command(gateway_t *gw, const uint8_t *payload, size_t len)
         return;
     }
     if (op == OWS_NV_GET_SENSOR) {
-        if (len != 2 || payload[1] >= gw->n_sensors) {
+        if ((len != 2 && len != 3) || payload[1] >= gw->n_sensors) {
             out[1] = GW_CCFG_REFUSED;
             out[2] = (uint8_t)gw->n_sensors;
             out[3] = len >= 2 ? payload[1] : 0;
@@ -1747,7 +1962,8 @@ static void nv_import_command(gateway_t *gw, const uint8_t *payload, size_t len)
         out[14] = (uint8_t)s->short_addr;
         out[15] = (uint8_t)(s->short_addr >> 8);
         out[16] = t >= 0 ? (uint8_t)t : 0;
-        ows_send(gw, OWS_SUB_NV_IMPORT, out, 17);
+        out[17] = s->secure ? OWS_NV_SENSOR_SECURE : 0;  // only when asked: older hosts expect 17 bytes
+        ows_send(gw, OWS_SUB_NV_IMPORT, out, len == 3 ? 18 : 17);
         return;
     }
     out[1] = GW_CCFG_REFUSED;
@@ -1840,6 +2056,14 @@ static void ows_command(gateway_t *gw, const host_pkt_t *h)
             ows_send(gw, OWS_SUB_REQ_SENSOR_INFO, &st, 1);
             break;
         }
+        case OWS_SUB_NET_KEY:  // the secured link's network key: RAM only, pushed by the host at every start
+            if (sub_len == 16) {
+                memcpy(gw->net_key, sub, 16);
+                gw->have_net_key = true;
+            }
+            out[0] = gw->have_net_key;
+            ows_send(gw, OWS_SUB_NET_KEY, out, 1);
+            break;
         case OWS_SUB_SENSOR_CMD: {
             uint8_t st = GW_CCFG_REFUSED;
             if (sub_len >= 12) {
@@ -1939,6 +2163,20 @@ void gw_host(gateway_t *gw, const uint8_t *pkt, size_t len)
             gw_pending_t *p = s >= 0 ? queue(gw, (uint64_t)s, PEND_JOIN_DONE) : NULL;
             if (p) {
                 memcpy(p->data, h.payload + 8, 2);
+            }
+            if (s >= 0) {  // a (re)pairing: no session until it says hello with the key it gets now
+                drop_session(gw, (uint16_t)s);
+                for (size_t i = 0; i < gw->n_sensors; i++) {
+                    if (gw->sensors[i].short_addr == (uint16_t)s && gw->sensors[i].secure) {
+                        gw->sensors[i].secure = false;  // a sensor back on stock firmware reports again
+                        nv_save_sensor(gw, &gw->sensors[i]);
+                    }
+                }
+            }
+            if (p && gw->have_net_key && (gw->flags & GW_FLAG_ANNOUNCE)) {  // its key, after the A6 (4.1 F1: in clear)
+                uint8_t key[2 + 16] = {APP_OURS, SL_KEY};
+                sl_sensor_key(gw->net_key, h.payload, key + 2);
+                queue_ours(gw, (uint16_t)s, key, sizeof key);
             }
             if (h.len >= 8) {
                 forget_joining_mac(gw, h.payload);

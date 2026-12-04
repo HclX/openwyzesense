@@ -63,7 +63,9 @@ clone without tags) a build is `0.0.0` + the commit count (saturated), below eve
 
 ## On the air
 
-Our own application messages C0-C3 (`firmware/common/ota.h`, encrypted as all the others), on the existing poll /
+Our own application messages `4F 10`–`13` (`firmware/common/ota.h`; they were C0-C3, which collide with the stock
+gateway's `0xC0` command), sealed in a secured link's frame when there is one, else encrypted as all the others, on
+the existing poll /
 pending-frame mechanism, so the sensor drives everything and its receiver is on only around its own frames.
 Nothing a stock peer sees changes (R3): our sensor joins exactly as before (an early version flagged itself in an
 A3 byte, which a stock dongle would have seen: dropped), and our gateway offers an update only with `GW_FLAG_OTA`
