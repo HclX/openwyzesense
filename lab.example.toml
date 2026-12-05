@@ -1,0 +1,84 @@
+# A hardware bench for the OpenWyzeSense hardware tests (docs/lab.md). Copy this file to lab.toml (git-ignored) or
+# point OWS_LAB at your copy, and describe YOUR hardware. Tests ask for roles ("a gateway", "a sensor we can reflash
+# and drive from a console", "an attacker"); owslab picks the devices from here, and skips a test this bench cannot
+# serve. Check a bench without touching any radio or flash:
+#
+#     uv run python tools/lab.py check       # devices, where they are, which test layouts this bench can run
+#
+# Describing hardware enables nothing: hardware tests still need OWS_HW=1 (and OWS_HW_TX=1 to transmit).
+# Paths are relative to this file.
+
+schema = 1
+name = 'example bench'
+
+[radio]
+# PANs a test may transmit on: every network below, and any a test sensor joins
+test_pans = [0x65FE, 0x65FD]
+# never transmitted on, whatever a test says: e.g. your house network
+forbidden_pans = [0x845B]
+
+[host]  # optional: what the full-stack tests run
+# w2m = '../wyzesense2mqtt-rs/target/release/wyzesense2mqtt-rs'
+# mosquitto = '/usr/sbin/mosquitto'
+# w2m_config = 'w2m/config.yaml'  # the tests push its openwyzesense.network_key (or OWS_NETWORK_KEY), not their own
+
+# The networks the bench keeps up between tests. Sensors join one through their `home` gateway; tests move only
+# sensors they may reflash (a LaunchPad), and put the bench back as they found it.
+[networks.home]
+pan = 0x65FE
+gateways = ['dongle', 'relay']
+roaming = true
+
+[networks.stock]  # a stock dongle's own network: our sensors' compatibility with stock (R1)
+gateways = ['stock-dongle']
+# pan = 0x65FD    # what it formed; must be in radio.test_pans
+
+# One table per device; the name is yours. Common keys:
+#   kind       launchpad | wyze-dongle | esp-relay | sensor | stock-sensor | sdr
+#   roles      optional: only some of what it can be (e.g. ['sensor'] for a LaunchPad you keep as a sensor)
+#   protected  a test may never reflash or attack it (default: true for sensors and stock firmware)
+#   notes      free text
+
+[devices.launchpad]
+kind = 'launchpad'  # LAUNCHXL-CC1310: the sensor tests drive from its console and reflash by JTAG
+# probe_serial = 'L20009K7'  # its XDS110 serial (in /dev/serial/by-id): needed only with several probes
+# buttons = { input = 13, pair = 14 }  # BTN-1 (reed / PIR), BTN-2 (pairing): the DIOs the debugger presses
+
+[devices.dongle]
+kind = 'wyze-dongle'
+mac = '77000001'  # as it reports it (Get MAC)
+firmware = 'ows'  # ows (release build) | ows-debug (also an attacker) | stock (kept stock, never flashed)
+backup = 'backups/dongle_77000001'  # `ows-flash backup` of it: without one no test reflashes it
+# usb_port = '1-2.3'  # its sysfs USB port: needed with several dongles (tools/lab.py check lists them)
+
+[devices.debug-dongle]
+kind = 'wyze-dongle'
+mac = '77000002'
+firmware = 'ows-debug'  # forges frames for the attack tests
+backup = 'backups/dongle_77000002'
+
+[devices.stock-dongle]
+kind = 'wyze-dongle'
+mac = '77000003'
+firmware = 'stock'
+
+[devices.relay]
+kind = 'esp-relay'  # HclX/wyzesenserelay with a v1 contact board as its radio
+url = 'http://192.168.1.50'  # an IP where .local names do not resolve
+contact_mac = '77000004'
+
+[devices.reference-sensor]
+kind = 'sensor'  # one of ours on its own battery, no wires: over the air only, protected
+mac = '77000005'
+product = 'sensor-contact-v1'  # sensor-contact-v1 | sensor-motion-v1 | sensor-launchpad
+home = 'dongle'
+ota = 'vetted'  # vetted (releases only) | nightly (each night's build: a fleet sensor)
+
+[devices.stock-contact]
+kind = 'stock-sensor'  # paired once by hand; tests only listen to it
+mac = '77000006'
+type = 'contact-v2'  # contact-v1 | motion-v1 | contact-v2 | motion-v2 | leak | climate | keypad
+home = 'dongle'
+
+# [devices.sdr]
+# kind = 'sdr'  # an RTL-SDR, for recordings (FACTS.md §1)

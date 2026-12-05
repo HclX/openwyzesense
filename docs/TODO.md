@@ -21,6 +21,9 @@ On 2026-11-03 (#67) this file took over what was open in `tasks.md` (the TASK-01
   wyzesense2mqtt-rs pushing `K_net`, carrying the secured mark in handovers and taking only the RSSI from
   `OWS_SUB_OVERHEARD` for secured sensors ([roaming.md](design/roaming.md)); the ESP relay's `gwnv.c` carrying
   `secure` in `nv.json` (`GET_SENSOR [.., 1]`, `ADD_SENSOR` flags); a plain B0 still accepted by a secured sensor.
+- **The hardware lab** (#121, [lab.md](lab.md), latest run: [lab-report.md](lab-report.md)): `lab.toml`, roles and
+  `tools/lab_pair.py` are in; `test_hw_sensor`, `_secure` and `_ota` use them. Left (#125): the other hardware tests
+  and bench scripts on roles, a nightly runner (one LaunchPad flash per run), runtime test hooks, state restore (#123).
 - **For discussion with the user, nothing to build yet**: #63 (a sensor's LED on trigger), #64 (recovering a dongle
   left in update mode, see `TASK-20` below).
 - **`ows-flash` on the bench**: `ows-flash ota` (LaunchPad sensor through the spare dongle) and `ows-flash v1

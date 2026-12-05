@@ -9,3 +9,6 @@ build/
 # local stock-firmware backups of Wyze devices and session data (recordings, scripts): never committed
 /backups/
 /target
+
+# a bench description (lab.example.toml, docs/lab.md): each bench has its own
+/lab.toml
