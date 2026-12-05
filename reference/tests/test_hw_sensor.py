@@ -1,5 +1,5 @@
-# Our sensor firmware (LaunchPad, preset fw: sensor-launchpad.elf) pairing with a stock dongle (the user's spare,
-# 77A85A36 on /dev/hidraw6) as every sensor type, with this test playing wyzesense2mqtt on the dongle's host
+# Our sensor firmware (LaunchPad, preset fw: sensor-launchpad.elf) pairing with a stock dongle (lab.toml's dongle,
+# docs/lab.md) as every sensor type, with this test playing wyzesense2mqtt on the dongle's host
 # side, and the dongle forwarding the sensor's reports. It TRANSMITS (the sensor joins only PAN 0x65FE): opt in
 # with OWS_HW=1 and OWS_HW_TX=1. Each pairing window is a few seconds; the sensor is deleted from the dongle
 # afterwards. OWS_HW_SAVE=<dir> keeps the dongle's host traffic and the board's log there.
@@ -13,6 +13,7 @@ import threading
 import time
 
 import hw
+import owslab
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -20,9 +21,11 @@ sys.path.insert(0, str(ROOT / 'tools'))
 from host_link import HostLink  # noqa: E402
 from wyzesense_ref import app, host  # noqa: E402
 
-UART = os.environ.get('OWS_HW_UART') or hw.uart()
-DONGLE = os.environ.get('OWS_HW_DONGLE', '/dev/hidraw6')
-SPARE_MAC = b'77A85A36'
+# The bench (lab.toml, docs/lab.md; hw.sensor_bench): OWS_HW_UART / OWS_HW_DONGLE still override
+BENCH = hw.sensor_bench()
+UART = os.environ.get('OWS_HW_UART') or BENCH.uart
+DONGLE = os.environ.get('OWS_HW_DONGLE') or BENCH.dongle
+SPARE_MAC = BENCH.dongle_mac  # the dongle this bench lets tests use
 TYPES = [0x0E, 0x07, 0x02, 0x0F, 0x03, 0x01]  # v2 contact, climate, v1 motion, v2 motion, leak, v1 contact
 SENSOR = ROOT / 'build' / 'fw' / 'firmware' / 'sensor-launchpad.elf'
 
@@ -119,6 +122,22 @@ def flash_sensor():
     hw.flash(SENSOR)
 
 
+TEST_PAN = 0x65FE  # the PAN the sensor-launchpad image joins and our gateway build forms
+
+
+@pytest.fixture(autouse=True)
+def _bench_ok():
+    """Imported by the tests that use this bench: a lab.toml that cannot give it, or that does not allow the test
+    PAN, fails the test before anything is flashed."""
+    if BENCH.problem:
+        pytest.fail(BENCH.problem)
+    if BENCH.radio:
+        try:
+            BENCH.radio.check_tx_pan(TEST_PAN)
+        except owslab.LabError as e:
+            pytest.fail(str(e))
+
+
 def test_our_sensor_pairs_with_a_stock_dongle():
     log = []
     board = Board(UART)
@@ -151,7 +170,7 @@ def test_our_sensor_pairs_with_a_stock_dongle():
             (d / 'launchpad_uart.log').write_text(''.join(f'{t:.3f} {line}\n' for t, line in board.lines))
 
 
-BTN_EVENT, BTN_PAIR = 13, 14  # LaunchPad BTN-1 (the reed switch / PIR), BTN-2 (pairing)
+BTN_EVENT, BTN_PAIR = BENCH.buttons['input'], BENCH.buttons['pair']  # BTN-1 (reed / PIR), BTN-2 (pairing)
 
 
 def pair_and_report(board, dongle, mac, typ, token, by_button=False):

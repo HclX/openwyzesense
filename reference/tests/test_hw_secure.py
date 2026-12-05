@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / 'tools'))
 import sbl_common  # noqa: E402
 from host_link import HostLink  # noqa: E402
-from test_hw_sensor import DONGLE, SENSOR, SPARE_MAC, UART, Board, reset_board  # noqa: E402
+from test_hw_sensor import BENCH, DONGLE, SENSOR, SPARE_MAC, UART, Board, _bench_ok, reset_board  # noqa: E402,F401
 from wyzesense_ref import app, host  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
@@ -117,7 +117,7 @@ def test_secured_link_on_hardware():
     try:
         if mac in dongle.sensors():
             dongle.call(host.DELETE_SENSOR, mac)
-        key = os.urandom(16)
+        key = BENCH.net_key or os.urandom(16)  # the bench host's key: no sensor left secured under another
         assert dongle.net_key(key), 'the gateway did not take the network key'
         on = dongle.flags(host.FLAG_ANNOUNCE)
         assert on and on[0] & host.FLAG_ANNOUNCE, on

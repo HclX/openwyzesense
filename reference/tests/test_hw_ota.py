@@ -16,7 +16,7 @@ import time
 
 import hw
 import pytest
-from test_hw_sensor import BTN_PAIR, DONGLE, SPARE_MAC, UART, Board, reset_board
+from test_hw_sensor import BENCH, BTN_PAIR, DONGLE, SPARE_MAC, UART, Board, _bench_ok, reset_board  # noqa: F401
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -160,7 +160,7 @@ def test_ota_update_over_the_air(secure):
         if mac in dongle.sensors():
             dongle.call(host.DELETE_SENSOR, mac)
         if secure:
-            assert dongle.net_key(os.urandom(16)), 'the gateway did not take the network key'
+            assert dongle.net_key(BENCH.net_key or os.urandom(16)), 'the gateway did not take the network key'
 
         pair(board, dongle, mac)
         dongle.packets(10)  # its first reports and polls
