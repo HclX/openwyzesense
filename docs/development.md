@@ -58,12 +58,12 @@ Additional headless checks:
 
 ### Hardware-in-the-loop tests (opt-in)
 
-Hardware tests (`reference/tests/test_hw*.py`) are skipped by default and require physical bench hardware. Build `fw` first (`cmake --preset fw && cmake --build --preset fw`), then opt in via environment variables:
+Hardware tests (`reference/tests/test_hw*.py`) are skipped by default and require physical bench hardware. Describe your bench once in `lab.toml` ([lab.md](lab.md): devices, roles, `uv run python tools/lab.py check`); the tests that use it pick their devices from there. Build `fw` first (`cmake --preset fw && cmake --build --preset fw`), then opt in via environment variables:
 
 | Environment Variable(s) | RF TX? | Bench Hardware Required | Test Suites & Prerequisites |
 |---|---|---|---|
 | `OWS_HW=1` | **No** | TI `LAUNCHXL-CC1310` (jumpers installed on `P4`), plus RTL-SDR + `rtl_433` for `test_hw.py` | `test_hw.py`, `test_hw_boot.py`, `test_hw_ccfg.py`.<br>For `test_hw_gateway.py` (passive house mirror), build `build/fw-mirror` first:<br>`cmake --preset fw -B build/fw-mirror -DOWS_PASSIVE=ON -DOWS_PAN=0x845B -DOWS_SHORT=0x3366 && cmake --build build/fw-mirror` |
-| `OWS_HW=1 OWS_HW_TX=1` | **Yes** (`0x65FE`) | `LAUNCHXL-CC1310` + spare dongle (`/dev/hidraw6`) / RTL-SDR | `test_hw_inputs.py`, `test_hw_sensor.py`, `test_hw_ota.py`.<br>For `test_hw_tx.py`, build `build/fw-tx-test` first:<br>`cmake --preset fw -B build/fw-tx-test -DOWS_DEBUG=ON -DOWS_PAN=0x65FE -DOWS_SHORT=0x0F0F && cmake --build build/fw-tx-test` |
+| `OWS_HW=1 OWS_HW_TX=1` | **Yes** (`0x65FE`) | `LAUNCHXL-CC1310` + spare dongle (from `lab.toml`) / RTL-SDR | `test_hw_inputs.py`, `test_hw_sensor.py`, `test_hw_ota.py`.<br>For `test_hw_tx.py`, build `build/fw-tx-test` first:<br>`cmake --preset fw -B build/fw-tx-test -DOWS_DEBUG=ON -DOWS_PAN=0x65FE -DOWS_SHORT=0x0F0F && cmake --build build/fw-tx-test` |
 | `OWS_HW=1 OWS_HW_CONTACT=1` | **No** | `LAUNCHXL-CC1310` (jumpers pulled) wired via 2-pin cJTAG to `wyze_contact_v1` (`tools/toolchain.sh uniflash`) | `test_hw_contact_gateway.py` (requires `build/fw-mirror` built as above). |
 | `OWS_HW=1 OWS_HW_TX=1 OWS_HW_CONTACT=1` | **Yes** (`0x65FE`) | `LAUNCHXL-CC1310` (jumpers pulled) wired to `wyze_contact_v1` + spare dongle | `test_hw_contact_v1.py`, `test_hw_contact_battery.py`, `test_hw_contact_ota.py`. |
 
