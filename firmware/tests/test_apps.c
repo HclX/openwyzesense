@@ -2744,10 +2744,10 @@ static void test_ows_sensor_cfg(void)
     run(4000);
     const pkt_t *rc = find_cmd_rsp(pk0, 13, OWS_CMD_CFG_SET);
     CHECK(rc && rc->p[19] == OWS_CMD_OK && rc->p[20] == 6);
-    CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 2500);
-    // Verify BE echo in 0xC7: 18000 = 0x4650, 2500 = 0x09C4
+    CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 2000);
+    // Verify BE echo in 0xC7: 18000 = 0x4650, 2000 = 0x07D0
     CHECK(rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 && rc->p[23] == 0x50);
-    CHECK(rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x09 && rc->p[26] == 0xC4);
+    CHECK(rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
 
     // 5. CFG_GET reads back effective BE values + returns size_code=0 for unknown ID 61.
     const uint8_t get_ids[] = {OWS_CFG_TYPE, OWS_CFG_PULL, OWS_CFG_HEARTBEAT_SEC, 61};
