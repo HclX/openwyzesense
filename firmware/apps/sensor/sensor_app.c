@@ -40,8 +40,6 @@
 // and, if it was joined, its gateway has ACKed a frame (it sends an A1 at start-up for that).
 #include "sensor_app.h"
 
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "board.h"
@@ -54,8 +52,24 @@
 #include "ota.h"
 #include "seclink.h"
 #include "radio.h"
-#include "uart.h"
 #include "wyze_app.h"
+
+#ifndef BOARD_SENSOR_CONSOLE
+#define BOARD_SENSOR_CONSOLE 0
+#endif
+#ifndef OWS_DEBUG
+#define OWS_DEBUG 0
+#endif
+#ifndef OWS_SENSOR_CONSOLE
+#define OWS_SENSOR_CONSOLE (BOARD_SENSOR_CONSOLE || OWS_DEBUG)
+#endif
+
+#if OWS_SENSOR_CONSOLE
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "uart.h"
+#endif
 
 #ifndef OWS_SENSOR_TYPE
 #define OWS_SENSOR_TYPE SENSOR_CONTACT_V2  // the product's (firmware/products.cmake)
@@ -120,11 +134,13 @@
 #define BOARD_BOOT_LOW_BAT_MV 2590  // stock 0x53 (83/32 V = 2.59 V): 5 x 200 ms low-battery blink at boot
 #endif
 #define BOOT_LOW_BAT_MV BOARD_BOOT_LOW_BAT_MV
-#define DIO_BIT(d)      ((d) >= 0 && (d) < 32 ? (1u << ((d) & 31)) : 0u)
+#if OWS_SENSOR_CONSOLE
+#define DIO_BIT(d) ((d) >= 0 && (d) < 32 ? (1u << ((d) & 31)) : 0u)
 #define WATCH_DIOS                                                                                                  \
     (0x7FFFu &                                                                                                      \
      ~(DIO_BIT(BOARD_UART_RX) | DIO_BIT(BOARD_UART_TX) | DIO_BIT(BOARD_LED_OK_DIO) | DIO_BIT(BOARD_LED_ERROR_DIO) | \
        DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO) | DIO_BIT(BOARD_CLIMATE_PWR_DIO)))
+#endif
 #ifndef OTA_MIN_MV
 #define OTA_MIN_MV 2000  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
 #endif
@@ -187,10 +203,12 @@ static uint16_t dbm_to_tx_power(uint8_t dbm)
                                                           : board_tx_power();
 }
 
+#if OWS_SENSOR_CONSOLE
 static uint8_t tx_power_to_dbm(uint16_t p)
 {
     return p == RADIO_TX_POWER_10DBM ? 10 : p == RADIO_TX_POWER_12DBM ? 12 : 14;
 }
+#endif
 
 static void apply_tx_power(const sensor_app_t *a)
 {
@@ -634,10 +652,14 @@ static void on_joined(void *ctx, bool ok)
 {
     sensor_app_t *a = ctx;
     sensor_t *s = &a->sensor;
+#if OWS_SENSOR_CONSOLE
     char m[64];
+#endif
     if (ok) {
+#if OWS_SENSOR_CONSOLE
         snprintf(m, sizeof m, "joined %04X %04X %04X%s\r\n", s->pan, s->coord, s->short_addr,
                  s->gw_ours ? ", gateway ours" : "");
+#endif
         led_blink(a, 400, 3);
 #if BOARD_HAS_CLIMATE
         if (climate_present() && s->cfg.type == SENSOR_CLIMATE_V2 && !a->climate_sampling) {
@@ -645,14 +667,20 @@ static void on_joined(void *ctx, bool ok)
         }
 #endif
     } else {
+#if OWS_SENSOR_CONSOLE
         snprintf(m, sizeof m, "join failed\r\n");
+#endif
         led_blink(a, 100, 3);
     }
+#if OWS_SENSOR_CONSOLE
     uart_puts(m);
+#endif
     if (!ok && a->was.active) {  // a re-pairing nobody answered: the network it had
         sensor_restore(s, a->was.pan, a->was.coord, a->was.short_addr, a->was.counter, a->now_ms);
         save(a);
+#if OWS_SENSOR_CONSOLE
         uart_puts("back on the network it had\r\n");
+#endif
     }
     a->was.active = false;
 }
@@ -674,7 +702,6 @@ static void ota_close_window(sensor_app_t *a)
 static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
 {
     sensor_app_t *a = ctx;
-    char m[96];
     uint32_t mv = battery_mv(a);  // the lower of idle and loaded (#75)
     uint32_t min_mv = eff_ota_min_mv(a);
     int slot = boot_running_slot();
@@ -686,9 +713,12 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
                       : o->version <= boot_running_version() ? "not newer"
                       : mv < min_mv                          ? "battery low"
                                                              : NULL;
+#if OWS_SENSOR_CONSOLE
+    char m[96];
     snprintf(m, sizeof m, "ota offer %lu, slot %c, %lu bytes: %s\r\n", (unsigned long)o->version, "AB"[o->slot],
              (unsigned long)o->size[o->slot], why ? why : "taken");
     uart_puts(m);
+#endif
     if (!why) {
         led_blink(a, 100, 2);
     } else if (mv < min_mv && (!sec || o->sealed) && slot >= 0 && o->board_id == boot_board() &&
@@ -702,7 +732,9 @@ static bool ota_write(void *ctx, uint32_t off, const uint8_t *data, size_t len)
 {
     const sensor_app_t *a = ctx;
     if (battery_mv(a) < eff_ota_min_mv(a)) {
+#if OWS_SENSOR_CONSOLE
         uart_puts("ota stopped: battery low\r\n");
+#endif
         return false;
     }
     return boot_update_write(off, data, len);
@@ -717,6 +749,7 @@ static uint8_t ota_check(void *ctx, const sensor_ota_offer_t *o)
 static void ota_end(void *ctx, uint8_t status)
 {
     sensor_app_t *a = ctx;
+#if OWS_SENSOR_CONSOLE
     char m[48];
     snprintf(m, sizeof m, "ota %s\r\n",
              status == OTA_DONE_OK        ? "done, restarting"
@@ -725,6 +758,7 @@ static void ota_end(void *ctx, uint8_t status)
              : status == OTA_DONE_GAVE_UP ? "failed: no blocks"
                                           : "failed: flash");
     uart_puts(m);
+#endif
     if (status != OTA_DONE_REFUSED) {
         ota_close_window(a);
     }
@@ -734,7 +768,9 @@ static void ota_end(void *ctx, uint8_t status)
         }
         return;
     }
+#if OWS_SENSOR_CONSOLE
     uart_flush();
+#endif
     chip_reset();  // the boot selector takes the new image, on probation
 }
 
@@ -1131,7 +1167,9 @@ static uint8_t on_ows_cmd(void *ctx, uint8_t op, const uint8_t *data, uint8_t le
             a->led_half_ms = 250;
             a->led_edges = (uint8_t)(board_battery() ? (4u * sec - 1u) : (4u * sec));
             a->led_at = a->now_ms + 250u;
+#if OWS_SENSOR_CONSOLE
             uart_puts("cmd identify\r\n");
+#endif
             return OWS_CMD_OK;
         }
         case OWS_CMD_REBOOT:
@@ -1155,12 +1193,15 @@ static void on_ows_cmd_after_ack(void *ctx, uint8_t op)
 {
     (void)ctx;
     if (op == OWS_CMD_REBOOT) {
+#if OWS_SENSOR_CONSOLE
         uart_puts("cmd reboot\r\n");
         uart_flush();
+#endif
         chip_reset();
     }
 }
 
+#if OWS_SENSOR_CONSOLE
 static void print_frame(const radio_frame_t *f)
 {
     static const char hex[] = "0123456789abcdef";
@@ -1172,6 +1213,7 @@ static void print_frame(const radio_frame_t *f)
     line[n++] = '\r', line[n++] = '\n';
     uart_write((const uint8_t *)line, (size_t)n);
 }
+#endif
 
 // Report bytes 10 / 11 from the chip's battery monitor: temperature in degC, battery in 1/32 V (FACTS.md §4.1)
 // The temperature, and the battery at rest: reported only until a frame has measured it under load
@@ -1215,10 +1257,12 @@ static void report_leak_state(sensor_app_t *a)
 
 static void on_input(sensor_app_t *a, int input, bool level)
 {
+#if OWS_SENSOR_CONSOLE
     static const char *const names[INPUT_COUNT] = {"event", "button", "probe", "probe_present"};
     char m[40];
     snprintf(m, sizeof m, "input %s %d\r\n", names[input], level);
     uart_puts(m);
+#endif
 #if BOARD_HAS_PROBE
     if (input == INPUT_PROBE_PRESENT) {
         sync_probe_input(a);
@@ -1259,7 +1303,9 @@ static void on_input(sensor_app_t *a, int input, bool level)
         a->long_press_done = false;
     } else if (!a->long_press_done && a->in[INPUT_BUTTON].since - a->button_down_ms <= SHORT_PRESS_MAX_MS) {
         led_blink(a, 100, 1);
+#if OWS_SENSOR_CONSOLE
         uart_puts("button short\r\n");
+#endif
         ota_open_window(a);
         sensor_check_in(&a->sensor, a->now_ms);
         sensor_request_ows_info(&a->sensor, 2000, a->now_ms);
@@ -1290,6 +1336,7 @@ static void climate_step(sensor_app_t *a)
         int16_t cc = 0;
         uint8_t hum = 0;
         bool ok = climate_finish(&cc, &hum);
+#if OWS_SENSOR_CONSOLE
         if (a->climate_print_next) {
             a->climate_print_next = false;
             if (ok) {
@@ -1302,6 +1349,7 @@ static void climate_step(sensor_app_t *a)
                 uart_puts("climate error\r\n");
             }
         }
+#endif
         if (!ok) {
             return;
         }
@@ -1325,10 +1373,12 @@ static void climate_step(sensor_app_t *a)
             a->climate_sampling = true;
             a->climate_at = a->now_ms + conv_ms;
         } else {
+#if OWS_SENSOR_CONSOLE
             if (a->climate_print_next) {
                 a->climate_print_next = false;
                 uart_puts("climate error\r\n");
             }
+#endif
             a->climate_at = a->now_ms + CLIMATE_SAMPLE_MS;
         }
     }
@@ -1347,7 +1397,9 @@ static uint32_t check_long_press(sensor_app_t *a)
     }
     a->long_press_done = true;
     led_blink(a, 400, 3);
+#if OWS_SENSOR_CONSOLE
     uart_puts("button long\r\n");
+#endif
     join(a);
     return UINT32_MAX;
 }
@@ -1398,6 +1450,7 @@ static uint32_t poll_inputs(sensor_app_t *a)
     return wait;
 }
 
+#if OWS_SENSOR_CONSOLE
 static bool parse_type_arg(const char *arg, uint8_t *out)
 {
     if (!strcmp(arg, "default")) {
@@ -1751,6 +1804,7 @@ static bool command(sensor_app_t *a, char *line)
     uart_puts("ok\r\n");
     return true;
 }
+#endif
 
 void sensor_app_init(sensor_app_t *a)
 {
@@ -1795,6 +1849,7 @@ void sensor_app_init(sensor_app_t *a)
         a->sensor.state_byte = a->in[INPUT_EVENT].level;
     }
     a->joined_at_boot = a->sensor.state == SENSOR_JOINED;
+#if OWS_SENSOR_CONSOLE
     uart_puts("\r\nOpenWyzeSense sensor " OWS_VERSION " on " BOARD_NAME ", MAC ");
     uart_write(cfg.mac, 8);
     uart_puts(OWS_PASSIVE ? ", RX only" : ", TX path built in");
@@ -1804,8 +1859,11 @@ void sensor_app_init(sensor_app_t *a)
         uart_puts(m);
     }
     uart_puts("\r\n");
+#endif
     if (!radio_init()) {
+#if OWS_SENSOR_CONSOLE
         uart_puts("radio init FAILED\r\n");
+#endif
         board_led(BOARD_LED_ERROR, 1);
         a->halted = true;
         return;
@@ -1833,7 +1891,6 @@ uint32_t sensor_app_step(sensor_app_t *a)
 {
     sensor_t *s = &a->sensor;
     radio_frame_t f;
-    uint8_t c;
 
     if (a->halted) {
         return UINT32_MAX;
@@ -1843,6 +1900,8 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (before / 1000 != a->now_ms / 1000) {
         read_batmon(a);
     }
+#if OWS_SENSOR_CONSOLE
+    uint8_t c;
     while (uart_getc(&c)) {
         if (c == '\r' || c == '\n' || (c >= 0x20 && c <= 0x7E)) {
             board_console_touch();
@@ -1857,6 +1916,7 @@ uint32_t sensor_app_step(sensor_app_t *a)
             a->line[a->n_line++] = (char)c;
         }
     }
+#endif
     if (a->ota_window && (int32_t)(a->now_ms - a->ota_window_until) >= 0) {
         ota_close_window(a);
     }
@@ -1872,8 +1932,11 @@ uint32_t sensor_app_step(sensor_app_t *a)
     }
     while (radio_poll(&f)) {
         sensor_rx(s, f.frame, f.len, a->now_ms);
+#if OWS_SENSOR_CONSOLE
         print_frame(&f);
+#endif
     }
+#if OWS_SENSOR_CONSOLE
     if (a->watch_until && (int32_t)(a->now_ms - a->watch_until) < 0) {
         uint32_t v = board_pin_levels(a->watch_mask, a->watch_pull);
         if (v != a->watch_last) {
@@ -1886,6 +1949,7 @@ uint32_t sensor_app_step(sensor_app_t *a)
         a->watch_until = 0;
         uart_puts("watch done\r\n");
     }
+#endif
     if (a->event_blanked && (int32_t)(a->now_ms - a->event_blank_until) >= 0) {
         a->event_blanked = false;
         input_set_event_irq(true);
@@ -1922,7 +1986,9 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (!a->confirmed && a->now_ms >= CONFIRM_MS && (!a->joined_at_boot || s->acks)) {
         a->confirmed = boot_running_confirm();
         if (a->confirmed) {
+#if OWS_SENSOR_CONSOLE
             uart_puts("image confirmed\r\n");
+#endif
             sensor_request_ows_info(s, 1500, a->now_ms);
         }
     }
