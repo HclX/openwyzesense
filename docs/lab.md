@@ -49,7 +49,9 @@ on the host), give a relay's `url` as an IP address.
 A device's `firmware` says what it runs **between tests**, and so what it can be without a person:
 - With several dongles, keep one `ows` (the release build under test), one `ows-debug` (it forges frames for the attack
   tests and serves as another gateway) and one `stock` (our sensors with stock, R1). Then no test has to switch a
-  device's firmware to change its role.
+  device's firmware to change its role. With two dongles, keep `ows` and `ows-debug`, and let an
+  `esp-relay` be the stock gateway: the resolver picks it for `stock-gateway`, and the test switches its contact board
+  to stock and back (`gw_fw`), which also exercises the NV migration both ways.
 - `roles = [...]` narrows a device further, e.g. `['sensor']` for a LaunchPad you keep as a sensor.
 - `protected = true`: no test may reflash or attack it. That is the default for sensors (only a person can re-pair or
   recover one) and for anything kept `stock`.

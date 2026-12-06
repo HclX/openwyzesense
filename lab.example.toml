@@ -57,7 +57,7 @@ mac = '77000002'
 firmware = 'ows-debug'  # forges frames for the attack tests
 backup = 'backups/dongle_77000002'
 
-[devices.stock-dongle]
+[devices.stock-dongle]  # optional: without one, an esp-relay switched to stock serves as the stock gateway
 kind = 'wyze-dongle'
 mac = '77000003'
 firmware = 'stock'
