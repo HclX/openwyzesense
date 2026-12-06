@@ -9,7 +9,7 @@ get_filename_component(OWS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-add_library(ows_common STATIC common/mac154.c common/host_proto.c common/wyze_app.c common/gateway.c common/sensor.c common/nvstore.c common/ccfg_check.c common/boot_slot.c common/seclink.c common/shtc3.c)
+add_library(ows_common STATIC common/mac154.c common/host_proto.c common/wyze_app.c common/gateway.c common/sensor.c common/nvstore.c common/ccfg_check.c common/boot_slot.c common/slot_hash.c common/seclink.c common/shtc3.c)
 target_include_directories(ows_common PUBLIC common)
 target_compile_options(ows_common PRIVATE -Wall -Wextra -Werror)
 
@@ -48,7 +48,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     add_test(NAME nvstore COMMAND test_nvstore "${OWS_GROUND_TRUTH}/firmware/gateway_2025-02-02_v1.4/FLASH.bin"
              "${OWS_GROUND_TRUTH}/firmware/gateway_2025-02-08_v1.8/FLASH.bin")
 
-    add_executable(test_boot tests/test_boot.c)
+    add_executable(test_boot tests/test_boot.c tests/aes_ref.c)
     target_link_libraries(test_boot ows_common)
     target_compile_options(test_boot PRIVATE -Wall -Wextra -Werror -fsanitize=address,undefined)
     target_link_options(test_boot PRIVATE -fsanitize=address,undefined)

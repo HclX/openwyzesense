@@ -56,8 +56,9 @@ enum {
     OWS_SUB_OTA_OFFER = 0x10,   // [mac(8), offer(24)] -> [0x10, status]
     OWS_SUB_OTA_NEED = 0x11,    // gw -> host: [0x11, mac(8), slot(1), off_be32(4), len(1)] (15 B)
     OWS_SUB_OTA_DATA = 0x12,    // host -> gw: [0x12, off_be32(4), data(<=32)] (<= 37 B, ACK only)
-    OWS_SUB_OTA_DONE = 0x13,    // gw -> host: [0x13, mac(8), status(1), version_be32(4)] (14 B)
-    OWS_SUB_OVERHEARD = 0x20,   // gw -> host (GW_FLAG_ROAM): [0x20, short_le16, <0x5319 payload>], not resent
+    OWS_SUB_OTA_DONE =
+        0x13,  // gw -> host: [0x13, mac(8), status(1), version_be32(4), optional detail_be16(2)] (14/16 B)
+    OWS_SUB_OVERHEARD = 0x20,         // gw -> host (GW_FLAG_ROAM): [0x20, short_le16, <0x5319 payload>], not resent
     OWS_SUB_OVERHEARD_SEALED = 0x21,  // gw -> host (GW_FLAG_ROAM): [0x21, short_le16, -rssi(1), SL_FRAME], not resent
     OWS_SUB_ADDR_RANGE = 0x23,        // [] or [first_le16, last_le16] -> [0x23, status, first_le16, last_le16]
     OWS_SUB_SENSOR_INFO = 0x24,       // gw -> host: [0x24, time_be64(8), pt[0..22](22), rssi(1)] (32 B)

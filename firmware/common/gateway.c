@@ -1243,8 +1243,9 @@ static void handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
                 if (m[0] == APP_OTA_REQUEST) {
                     ota_request(gw, src, m);
                 } else if (ota_target_for(gw, src, mac)) {
-                    memcpy(payload, m + 1, 13);  // MAC, status, version
-                    ows_send(gw, OWS_SUB_OTA_DONE, payload, 13);
+                    size_t plen = n >= 17 ? 15 : 13;  // MAC, status, version [, detail_be16]
+                    memcpy(payload, m + 1, plen);
+                    ows_send(gw, OWS_SUB_OTA_DONE, payload, plen);
                     ota_finish_target(gw, src, mac, m[9]);
                 }
             }

@@ -51,6 +51,7 @@
 #include "nv_page.h"
 #include "ota.h"
 #include "seclink.h"
+#include "slot_hash.h"
 #include "radio.h"
 #include "wyze_app.h"
 
@@ -144,6 +145,7 @@
 #ifndef OTA_MIN_MV
 #define OTA_MIN_MV 2000  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
 #endif
+#define OTA_BAT_HYSTERESIS_MV 150u  // after a battery defer, require OTA_MIN_MV + 150 mV before resuming (#134)
 // The battery under load (#75, docs/design/low-battery.md): an old coin cell reads ~2.9 V at rest and sags hundreds of mV
 // while a frame goes out, where it browns out. Reports carry the loaded reading (stock samples after each frame,
 // FACTS.md R5); the low-battery flag (byte 12) as stock sets it, but cleared again by a fresh cell
@@ -703,47 +705,118 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
 {
     sensor_app_t *a = ctx;
     uint32_t mv = battery_mv(a);  // the lower of idle and loaded (#75)
-    uint32_t min_mv = eff_ota_min_mv(a);
+    uint32_t min_mv = eff_ota_min_mv(a) + (a->ota_bat_deferred ? OTA_BAT_HYSTERESIS_MV : 0u);
     int slot = boot_running_slot();
     o->slot = slot == 0 ? 1 : 0;  // the build for the slot not running
     bool sec = a->sensor.sl.have_key && a->sensor.gw_ours && (a->sensor.gw_features & A6_OURS_SECURE);
+    bool low_bat = false;
     const char *why = slot < 0                               ? "not a slot image"
                       : sec && !o->sealed                    ? "unsealed offer"
                       : o->board_id != boot_board()          ? "another board"
                       : o->version <= boot_running_version() ? "not newer"
-                      : mv < min_mv                          ? "battery low"
                                                              : NULL;
+    if (!why && mv < min_mv) {
+        why = "battery low";
+        low_bat = true;
+    }
+    a->ota_has_table = false;
+    if (!why) {
+        a->ota_offer_size = o->size[o->slot];
+        a->ota_offer_crc = o->crc[o->slot];
+        a->ota_offer_version = o->version;
+        a->ota_offer_slot = o->slot;
+        const uint8_t *slot_flash = boot_update_flash();
+        if (slot_hash_can_resume(slot_flash, o->slot, o->board_id, o->version, o->size[o->slot], o->crc[o->slot])) {
+            a->ota_has_table = true;
+            o->start_offset = slot_hash_next_needed(slot_flash, SLOT_IMAGE_OFFSET + o->size[o->slot], 0);
+        }
+    }
 #if OWS_SENSOR_CONSOLE
-    char m[96];
-    snprintf(m, sizeof m, "ota offer %lu, slot %c, %lu bytes: %s\r\n", (unsigned long)o->version, "AB"[o->slot],
-             (unsigned long)o->size[o->slot], why ? why : "taken");
+    char m[112];
+    if (!why && o->start_offset) {
+        snprintf(m, sizeof m, "ota offer %lu, slot %c, %lu bytes: resume at %lu\r\n", (unsigned long)o->version,
+                 "AB"[o->slot], (unsigned long)o->size[o->slot], (unsigned long)o->start_offset);
+    } else {
+        snprintf(m, sizeof m, "ota offer %lu, slot %c, %lu bytes: %s\r\n", (unsigned long)o->version, "AB"[o->slot],
+                 (unsigned long)o->size[o->slot], why ? why : "taken");
+    }
     uart_puts(m);
 #endif
     if (!why) {
         led_blink(a, 100, 2);
-    } else if (mv < min_mv && (!sec || o->sealed) && slot >= 0 && o->board_id == boot_board() &&
-               o->version > boot_running_version()) {
-        led_blink(a, 200, 5);
+        return OTA_DONE_OK;
     }
-    return why ? OTA_DONE_REFUSED : OTA_DONE_OK;
+    if (low_bat) {
+        led_blink(a, 200, 5);
+        a->sensor.ota.detail = (uint16_t)mv;
+        return OTA_DEFERRED_BATTERY;
+    }
+    return OTA_DONE_REFUSED;
 }
 
-static bool ota_write(void *ctx, uint32_t off, const uint8_t *data, size_t len)
+static uint8_t ota_write(void *ctx, uint32_t off, const uint8_t *data, size_t len, uint32_t *next_off)
 {
-    const sensor_app_t *a = ctx;
-    if (battery_mv(a) < eff_ota_min_mv(a)) {
+    sensor_app_t *a = ctx;
+    uint32_t mv = battery_mv(a);
+    if (mv < eff_ota_min_mv(a)) {
 #if OWS_SENSOR_CONSOLE
-        uart_puts("ota stopped: battery low\r\n");
+        uart_puts("ota deferred: battery low\r\n");
 #endif
-        return false;
+        a->ota_bat_deferred = true;
+        a->sensor.ota.detail = (uint16_t)mv;
+        return OTA_DEFERRED_BATTERY;
     }
-    return boot_update_write(off, data, len);
+    uint32_t total = SLOT_IMAGE_OFFSET + a->ota_offer_size;
+    const uint8_t *slot_flash = boot_update_flash();
+    uint32_t boundary = (off / BOOT_PAGE + 1u) * BOOT_PAGE;
+    if (a->ota_has_table && off + len > boundary) {
+        // Block straddles a 4 KB page boundary: finish current page first, then hash-check the next page before erasing
+        size_t tail = boundary - off;
+        if (!boot_update_write(off, data, tail)) {
+            return OTA_DONE_FLASH;
+        }
+        uint32_t skip = slot_hash_next_needed(slot_flash, total, (uint8_t)(boundary / BOOT_PAGE));
+        if (skip > boundary) {
+            *next_off = skip;
+            return OTA_DONE_OK;
+        }
+        return boot_update_write(boundary, data + tail, len - tail) ? OTA_DONE_OK : OTA_DONE_FLASH;
+    }
+    if (!boot_update_write(off, data, len)) {
+        return OTA_DONE_FLASH;
+    }
+    if (!a->ota_has_table && off < SLOT_IMAGE_OFFSET && off + len >= SLOT_IMAGE_OFFSET && slot_flash &&
+        slot_hash_has_marker(slot_flash)) {
+        if (!slot_hash_can_resume(slot_flash, a->ota_offer_slot, boot_board(), a->ota_offer_version, a->ota_offer_size,
+                                  a->ota_offer_crc)) {
+            return OTA_DONE_BAD_CRC;
+        }
+        a->ota_has_table = true;
+    }
+    if (a->ota_has_table && off + len < total && (off + len) % BOOT_PAGE == 0) {
+        *next_off = slot_hash_next_needed(slot_flash, total, (uint8_t)((off + len) / BOOT_PAGE));
+    }
+    return OTA_DONE_OK;
 }
 
 static uint8_t ota_check(void *ctx, const sensor_ota_offer_t *o)
 {
     (void)ctx;
-    return boot_update_ok(o->version) ? OTA_DONE_OK : OTA_DONE_BAD_CRC;
+    if (!boot_update_ok(o->version)) {
+        return OTA_DONE_BAD_CRC;
+    }
+    const uint8_t *slot_flash = boot_update_flash();
+    if (!slot_flash) {
+        return OTA_DONE_BAD_CRC;
+    }
+    const slot_header_t *h = (const slot_header_t *)(const void *)slot_flash;
+    if (h->size != o->size[o->slot] || h->crc != o->crc[o->slot]) {
+        return OTA_DONE_BAD_CRC;
+    }
+    if (slot_hash_has_marker(slot_flash) && !slot_hash_header_valid(slot_flash, o->size[o->slot])) {
+        return OTA_DONE_BAD_CRC;
+    }
+    return OTA_DONE_OK;
 }
 
 static void ota_end(void *ctx, uint8_t status)
@@ -752,18 +825,22 @@ static void ota_end(void *ctx, uint8_t status)
 #if OWS_SENSOR_CONSOLE
     char m[48];
     snprintf(m, sizeof m, "ota %s\r\n",
-             status == OTA_DONE_OK        ? "done, restarting"
-             : status == OTA_DONE_BAD_CRC ? "failed: bad CRC"
-             : status == OTA_DONE_REFUSED ? "refused"
-             : status == OTA_DONE_GAVE_UP ? "failed: no blocks"
-                                          : "failed: flash");
+             status == OTA_DONE_OK            ? "done, restarting"
+             : status == OTA_DONE_BAD_CRC     ? "failed: bad CRC"
+             : status == OTA_DONE_REFUSED     ? "refused"
+             : status == OTA_DONE_GAVE_UP     ? "failed: no blocks"
+             : status == OTA_DEFERRED_BATTERY ? "deferred: battery low"
+                                              : "failed: flash");
     uart_puts(m);
 #endif
+    if (status == OTA_DONE_OK) {
+        a->ota_bat_deferred = false;
+    }
     if (status != OTA_DONE_REFUSED) {
         ota_close_window(a);
     }
     if (status != OTA_DONE_OK) {
-        if (status != OTA_DONE_REFUSED) {
+        if (status != OTA_DONE_REFUSED && !a->led_edges) {
             led_blink(a, 200, 5);
         }
         return;

@@ -90,7 +90,14 @@ def ows_tlv_decode(buf: bytes) -> list[tuple[int, int | None, int]]:
 
 OWS_BUILD_INFO_P0_LEN, OWS_BUILD_INFO_P1_LEN, OWS_BUILD_INFO_P2_LEN = 53, 55, 27
 FLAG_DEDUP, FLAG_OTA, FLAG_ANNOUNCE, FLAG_ROAM = 1 << 0, 1 << 2, 1 << 3, 1 << 4  # 1 << 1: reserved (#31)
-OTA_DONE_STATUS = {0: 'ok', 1: 'bad CRC', 2: 'refused', 3: 'gave up (no blocks)', 4: 'flash failed / battery low'}
+OTA_DONE_STATUS = {
+    0: 'ok',
+    1: 'bad CRC',
+    2: 'refused',
+    3: 'gave up (no blocks)',
+    4: 'flash failed',
+    5: 'deferred (battery low)',
+}
 CCFG_MAGIC = b'OWS-CCFG-RESTORE'
 CCFG_STATUS = {0x00: 'ok', 0x01: 'already right', 0xE0: 'refused', 0xE1: 'built-in CCFG not safe', 0xE2: 'failed'}
 # Legacy pre-consolidation opcodes retained for ground_truth/host/2026-10-24_ota_launchpad_over_spare_dongle replay

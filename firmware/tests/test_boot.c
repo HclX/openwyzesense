@@ -5,6 +5,7 @@
 
 #include "boot_slot.h"
 #include "mac154.h"
+#include "slot_hash.h"
 
 static int failures, checks;
 
@@ -240,6 +241,54 @@ int main(void)
     CHECK(!boot_write(&f, 1, SLOT_SIZE - 10, img, 96));
     CHECK(!boot_write(&f, 2, 0, img, 96));
     CHECK(!boot_write(&f, -1, 0, img, 96));
+
+    // Per-page AES-MMO hash table (#134): golden vector cross-checked against tools/slot_image.py
+    {
+        static uint8_t sbuf[SLOT_SIZE];
+        memset(sbuf, 0xFF, sizeof sbuf);
+        for (uint32_t i = 0; i < 5000; i++) {
+            sbuf[SLOT_IMAGE_OFFSET + i] = (uint8_t)((i * 13u + 7u) & 0xFFu);
+        }
+        put_le32(sbuf + SLOT_IMAGE_OFFSET, 0x20005000u);
+        put_le32(sbuf + SLOT_IMAGE_OFFSET + 4, 0x0F111u);
+        slot_header_t *sh = (slot_header_t *)(void *)sbuf;
+        sh->magic = SLOT_MAGIC;
+        sh->board_id = boot_board_id("host");
+        sh->version = 42;
+        sh->size = 5000;
+        sh->crc = crc32_ieee(sbuf + SLOT_IMAGE_OFFSET, 5000);
+        sh->slot = 1;
+        CHECK(slot_hash_page_count(5000) == 2);
+        sbuf[SLOT_HASH_MARKER_OFF] = SLOT_HASH_MAGIC_0;
+        sbuf[SLOT_HASH_MARKER_OFF + 1] = SLOT_HASH_MAGIC_1;
+        sbuf[SLOT_HASH_MARKER_OFF + 2] = SLOT_HASH_FORMAT;
+        sbuf[SLOT_HASH_MARKER_OFF + 3] = 2;
+        slot_hash_page(0, sbuf, sbuf + SLOT_HASH_TABLE_OFF);
+        slot_hash_page(1, sbuf, sbuf + SLOT_HASH_TABLE_OFF + 8);
+        slot_hash_root(sbuf, sbuf + SLOT_HASH_ROOT_OFF);
+        static const uint8_t exp_p0[8] = {0x6f, 0xfb, 0xd6, 0xf3, 0x6a, 0x0f, 0xcb, 0xc2};
+        static const uint8_t exp_p1[8] = {0x39, 0x8f, 0xc1, 0x48, 0x00, 0x4b, 0xb6, 0x4d};
+        static const uint8_t exp_root[16] = {0xd2, 0xb1, 0xca, 0xf8, 0xbc, 0xba, 0x33, 0xaa,
+                                             0x35, 0x27, 0xd7, 0x9d, 0x99, 0xa4, 0x8f, 0x99};
+        CHECK(memcmp(sbuf + SLOT_HASH_TABLE_OFF, exp_p0, 8) == 0);
+        CHECK(memcmp(sbuf + SLOT_HASH_TABLE_OFF + 8, exp_p1, 8) == 0);
+        CHECK(memcmp(sbuf + SLOT_HASH_ROOT_OFF, exp_root, 16) == 0);
+        CHECK(slot_hash_header_valid(sbuf, 5000));
+        CHECK(slot_hash_can_resume(sbuf, 1, sh->board_id, 42, 5000, sh->crc));
+        CHECK(slot_hash_next_needed(sbuf, SLOT_IMAGE_OFFSET + 5000, 0) == SLOT_IMAGE_OFFSET + 5000);
+        // Flip a byte in page 1: page 0 still matches, page 1 needs rewrite
+        sbuf[BOOT_PAGE + 10] ^= 0x01;
+        CHECK(slot_hash_next_needed(sbuf, SLOT_IMAGE_OFFSET + 5000, 0) == BOOT_PAGE);
+        sbuf[BOOT_PAGE + 10] ^= 0x01;
+        // Burned attempts (previously rolled-back slot) must NOT resume
+        sh->attempts[0] = 0;
+        CHECK(!slot_hash_can_resume(sbuf, 1, sh->board_id, 42, 5000, sh->crc));
+        sh->attempts[0] = 0xFFFFFFFFu;
+        // Wrong slot / size / crc must NOT resume
+        CHECK(!slot_hash_can_resume(sbuf, 0, sh->board_id, 42, 5000, sh->crc));
+        CHECK(!slot_hash_can_resume(sbuf, 1, sh->board_id, 42, 5001, sh->crc));
+        CHECK(!slot_hash_can_resume(sbuf, 1, sh->board_id, 42, 5000, sh->crc ^ 1u));
+    }
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

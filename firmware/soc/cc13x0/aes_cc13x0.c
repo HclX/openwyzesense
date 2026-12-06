@@ -39,6 +39,26 @@ void aes128_ecb_decrypt(const uint8_t key[16], const uint8_t *in, uint8_t *out, 
     ecb(key, in, out, n, false);
 }
 
+void aes128_mmo_update(uint8_t h[16], const uint8_t *in, size_t n)
+{
+    uint32_t k[4], m[4], out[4];
+    memcpy(k, h, 16);
+    Power_setDependency(PowerCC26XX_PERIPH_CRYPTO);
+    for (size_t b = 0; b < n; b += 16) {
+        memcpy(m, in + b, 16);
+        CRYPTOAesLoadKey(k, CRYPTO_KEY_AREA_0);
+        CRYPTOAesEcb(m, out, CRYPTO_KEY_AREA_0, true, false);
+        while (CRYPTOAesEcbStatus() == AES_DMA_BSY) {
+        }
+        CRYPTOAesEcbFinish();
+        for (int i = 0; i < 4; i++) {
+            k[i] = out[i] ^ m[i];
+        }
+    }
+    Power_releaseDependency(PowerCC26XX_PERIPH_CRYPTO);
+    memcpy(h, k, 16);
+}
+
 // The secured link's random numbers (seclink.h): the CC13x0 TRNG, 64 bits per conversion
 void platform_random(uint8_t *out, size_t n)
 {

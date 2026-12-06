@@ -44,7 +44,8 @@ pub fn status_text(st: u8) -> &'static str {
         1 => "bad CRC",
         2 => "refused",
         3 => "gave up (no blocks)",
-        4 => "flash failed / battery low",
+        4 => "flash failed",
+        5 => "deferred (battery low)",
         _ => "unknown status",
     }
 }
@@ -282,7 +283,7 @@ impl Ota {
                 self.end = self.end.max(now + Duration::from_secs(60));
             }
             step.events.push(Event::Progress { mac, slot, done: off_u + n, total: img.len() });
-        } else if let Some(r) = p.ows(OWS_SUB_OTA_DONE).filter(|r| r.len() == 13) {
+        } else if let Some(r) = p.ows(OWS_SUB_OTA_DONE).filter(|r| r.len() >= 13) {
             let mac: [u8; 8] = r[..8].try_into().unwrap();
             let st = r[8];
             if !self.any && !self.in_flight.contains(&mac) && !self.results.contains_key(&mac) {
