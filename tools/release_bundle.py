@@ -76,6 +76,48 @@ FIRMWARE = [
         'sensor: slot B',
         'OTA only (`ows-flash ota`, with slot A)',
     ),
+    (
+        'boot-wyze_leak.bin',
+        'ows-sensor-leak-v2-boot-{v}.bin',
+        'Wyze v2 leak',
+        'sensor: boot selector',
+        '`ows-flash v1 provision --sensor --board wyze_leak --boot FILE --slot-a <slot A>`',
+    ),
+    (
+        'sensor-leak-v2-slot-a.img',
+        'ows-sensor-leak-v2-slot-a-{v}.img',
+        'Wyze v2 leak',
+        'sensor: slot A',
+        'provision (above); OTA: `ows-flash ota MAC SLOT_A SLOT_B` (or wyzesense2mqtt-rs)',
+    ),
+    (
+        'sensor-leak-v2-slot-b.img',
+        'ows-sensor-leak-v2-slot-b-{v}.img',
+        'Wyze v2 leak',
+        'sensor: slot B',
+        'OTA only (`ows-flash ota`, with slot A)',
+    ),
+    (
+        'boot-wyze_climate.bin',
+        'ows-sensor-climate-v2-boot-{v}.bin',
+        'Wyze v2 climate',
+        'sensor: boot selector',
+        '`ows-flash v1 provision --sensor --board wyze_climate --boot FILE --slot-a <slot A>`',
+    ),
+    (
+        'sensor-climate-v2-slot-a.img',
+        'ows-sensor-climate-v2-slot-a-{v}.img',
+        'Wyze v2 climate',
+        'sensor: slot A',
+        'provision (above); OTA: `ows-flash ota MAC SLOT_A SLOT_B` (or wyzesense2mqtt-rs)',
+    ),
+    (
+        'sensor-climate-v2-slot-b.img',
+        'ows-sensor-climate-v2-slot-b-{v}.img',
+        'Wyze v2 climate',
+        'sensor: slot B',
+        'OTA only (`ows-flash ota`, with slot A)',
+    ),
 ]
 # (source name in --firmware) -> (product, board directory), as firmware/products.cmake names them
 PRODUCT_BOARD = {
@@ -87,6 +129,12 @@ PRODUCT_BOARD = {
     'boot-wyze_motion_v1.bin': ('boot', 'wyze_motion_v1'),
     'sensor-motion-v1-slot-a.img': ('sensor-motion-v1', 'wyze_motion_v1'),
     'sensor-motion-v1-slot-b.img': ('sensor-motion-v1', 'wyze_motion_v1'),
+    'boot-wyze_leak.bin': ('boot', 'wyze_leak'),
+    'sensor-leak-v2-slot-a.img': ('sensor-leak-v2', 'wyze_leak'),
+    'sensor-leak-v2-slot-b.img': ('sensor-leak-v2', 'wyze_leak'),
+    'boot-wyze_climate.bin': ('boot', 'wyze_climate'),
+    'sensor-climate-v2-slot-a.img': ('sensor-climate-v2', 'wyze_climate'),
+    'sensor-climate-v2-slot-b.img': ('sensor-climate-v2', 'wyze_climate'),
 }
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 GUIDE = 'https://github.com/HclX/openwyzesense'
@@ -123,7 +171,12 @@ UDEV = [
     ('71-ti-xds110.rules', 'LaunchPad XDS110 (v1 sensor bench)'),
 ]
 MANIFEST_FORMAT = 'openwyzesense-release'
-NO_VERSION = {'boot-wyze_contact_v1.bin', 'boot-wyze_motion_v1.bin'}  # boot selectors carry no version string
+NO_VERSION = {
+    'boot-wyze_contact_v1.bin',
+    'boot-wyze_motion_v1.bin',
+    'boot-wyze_leak.bin',
+    'boot-wyze_climate.bin',
+}  # boot selectors carry no version string
 
 
 def bundle(version, firmware, out, ows_flash=None):
