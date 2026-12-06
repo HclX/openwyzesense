@@ -10,3 +10,4 @@
 #define BOARD_LED_OK_DIO    10
 #define BOARD_LED_ERROR_DIO 13
 #define BOARD_USB_HID       1  // UART0 sits behind the CH554 USB-HID bridge: never enter raw SBL behind its back
+#define BOARD_FORCE_VDDR_HH 1  // CCFG forces VDDR_HH (+14 dBm allowed)

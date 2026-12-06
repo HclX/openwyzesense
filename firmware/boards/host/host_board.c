@@ -436,6 +436,11 @@ uint16_t board_tx_power(void)
     return cur->default_tx_power;
 }
 
+bool board_allows_tx_power_14dbm(void)
+{
+    return cur->default_tx_power == 0 || cur->default_tx_power == RADIO_TX_POWER_14DBM;
+}
+
 uint64_t chip_ieee(void)
 {
     return cur->ieee;

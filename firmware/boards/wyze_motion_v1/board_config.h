@@ -20,3 +20,4 @@
 #define BOARD_INPUT_BUTTON_DIO        13  // pairing button (pressed: low, internal pull-up)
 #define BOARD_MAC_IN_CCFG             1   // the sensor's ASCII MAC at 0x1FFCC (CCFG IEEE_MAC_1 + IEEE_BLE_0)
 #define BOARD_LOW_POWER               1   // a coin cell: standby between events
+#define BOARD_FORCE_VDDR_HH           1   // CCFG forces VDDR_HH (+14 dBm allowed)

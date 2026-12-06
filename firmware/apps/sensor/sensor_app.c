@@ -155,10 +155,10 @@ static void save(void *ctx)
 
 static uint16_t dbm_to_tx_power(uint8_t dbm)
 {
-    return dbm == 10   ? RADIO_TX_POWER_10DBM
-           : dbm == 12 ? RADIO_TX_POWER_12DBM
-           : dbm == 14 ? RADIO_TX_POWER_14DBM
-                       : board_tx_power();
+    return dbm == 10                                      ? RADIO_TX_POWER_10DBM
+           : dbm == 12                                    ? RADIO_TX_POWER_12DBM
+           : (dbm == 14 && board_allows_tx_power_14dbm()) ? RADIO_TX_POWER_14DBM
+                                                          : board_tx_power();
 }
 
 static uint8_t tx_power_to_dbm(uint16_t p)
@@ -268,7 +268,7 @@ static void restore_cfg(sensor_app_t *a)
     a->cfg_type = r[0];
     a->event_invert = (r[1] & 1u) != 0;
     a->event_pull = r[2] <= BOARD_PULL_DOWN ? (int)r[2] : INPUT_PULL_DEFAULT;
-    a->tx_power_dbm = (r[3] == 10 || r[3] == 12 || r[3] == 14) ? r[3] : 0;
+    a->tx_power_dbm = (r[3] == 10 || r[3] == 12 || (r[3] == 14 && board_allows_tx_power_14dbm())) ? r[3] : 0;
     uint16_t db = (uint16_t)(r[4] | ((uint16_t)r[5] << 8));
     a->event_debounce_ms = db <= MAX_DEBOUNCE_MS ? db : 0;
     uint16_t pulse = (uint16_t)(r[6] | ((uint16_t)r[7] << 8));
@@ -1090,6 +1090,10 @@ static bool command(sensor_app_t *a, char *line)
         } else if (!strcmp(arg, "12")) {
             a->tx_power_dbm = 12;
         } else if (!strcmp(arg, "14")) {
+            if (!board_allows_tx_power_14dbm()) {
+                uart_puts("error\r\n");
+                return true;
+            }
             a->tx_power_dbm = 14;
         } else {
             uart_puts("error\r\n");

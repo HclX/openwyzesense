@@ -16,6 +16,9 @@ JSON_FORMAT = 'openwyzesense-nv-json'
 PULL_TO_U8 = {'up': 0, 'none': 1, 'down': 2, 'default': 0xFF}
 U8_TO_PULL = {v: k for k, v in PULL_TO_U8.items()}
 MAX_DEBOUNCE_MS = 5000
+VALID_TX_POWER_DBM = (0, 10, 12, 14)
+MIN_PULSE_MS = 500
+MAX_PULSE_MS = 60000
 
 
 def crc(item, sub, data):
@@ -127,11 +130,21 @@ def cfg_data(c):
     pull_name = c.get('pull') or 'default'
     if pull_name not in PULL_TO_U8:
         raise ValueError(f'cfg pull {pull_name!r} must be one of {tuple(PULL_TO_U8)}')
+    tx_power_dbm = int(c.get('tx_power_dbm', 0))
+    if tx_power_dbm not in VALID_TX_POWER_DBM:
+        raise ValueError(f'cfg tx_power_dbm {tx_power_dbm} must be one of {VALID_TX_POWER_DBM}')
     debounce_ms = int(c.get('debounce_ms', 0))
     if not 0 <= debounce_ms <= MAX_DEBOUNCE_MS:
         raise ValueError(f'cfg debounce_ms {debounce_ms} out of range 0..{MAX_DEBOUNCE_MS}')
+    event_pulse_ms = int(c.get('event_pulse_ms', 0))
+    if event_pulse_ms != 0 and not MIN_PULSE_MS <= event_pulse_ms <= MAX_PULSE_MS:
+        raise ValueError(f'cfg event_pulse_ms {event_pulse_ms} must be 0 or {MIN_PULSE_MS}..{MAX_PULSE_MS}')
     flags = 1 if c.get('invert') else 0
-    return bytes([c_type, flags, PULL_TO_U8[pull_name], 0]) + debounce_ms.to_bytes(2, 'little') + b'\x00\x00'
+    return (
+        bytes([c_type, flags, PULL_TO_U8[pull_name], tx_power_dbm])
+        + debounce_ms.to_bytes(2, 'little')
+        + event_pulse_ms.to_bytes(2, 'little')
+    )
 
 
 def hex_mac(m):
@@ -218,15 +231,27 @@ def export(page):
     c = items.get((ITEM_CFG, 0)) if layout == 'ows' else None
     if c is not None:
         db = int.from_bytes(c[4:6], 'little') if len(c) == 8 else -1
-        if len(c) != 8 or c[2] not in U8_TO_PULL or db > MAX_DEBOUNCE_MS:
+        pulse = int.from_bytes(c[6:8], 'little') if len(c) == 8 else -1
+        if (
+            len(c) != 8
+            or c[2] not in U8_TO_PULL
+            or c[3] not in VALID_TX_POWER_DBM
+            or db > MAX_DEBOUNCE_MS
+            or (pulse != 0 and not MIN_PULSE_MS <= pulse <= MAX_PULSE_MS)
+        ):
             drop('cfg', f'sensor cfg {c.hex()} not usable')
         else:
-            out['cfg'] = {
+            cfg = {
                 'type': f'{c[0]:02X}' if c[0] else None,
                 'invert': bool(c[1] & 1),
                 'pull': U8_TO_PULL[c[2]],
                 'debounce_ms': db,
             }
+            if c[3]:
+                cfg['tx_power_dbm'] = c[3]
+            if pulse:
+                cfg['event_pulse_ms'] = pulse
+            out['cfg'] = cfg
     known = {ITEM_NETWORK, ITEM_COUNT, ITEM_SENSOR} | ({ITEM_JOIN, ITEM_CFG} if layout == 'ows' else set())
     for (item, sub), d in sorted(items.items()):
         if item not in known:

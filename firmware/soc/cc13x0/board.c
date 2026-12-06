@@ -339,6 +339,15 @@ uint16_t board_tx_power(void)
     return BOARD_TX_POWER;
 }
 
+#ifndef BOARD_FORCE_VDDR_HH
+#define BOARD_FORCE_VDDR_HH 0
+#endif
+
+bool board_allows_tx_power_14dbm(void)
+{
+    return BOARD_FORCE_VDDR_HH != 0;
+}
+
 uint32_t boot_board(void)
 {
     return boot_board_id(BOARD_NAME);

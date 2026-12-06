@@ -30,6 +30,7 @@ pub const DSLITE_IN: &str = "deskdb/content/TICloudAgent/linux/ccs_base/DebugSer
 pub const CCXML: &str = include_str!("../../../firmware/boards/wyze_contact_v1/xds110_2pin.ccxml");
 
 pub const APP_END: u32 = 0x1E000;
+pub const PAGE29: u32 = 0x1D000;
 pub const NV_PAGE: u32 = 0x1E000;
 pub const PAGE31: u32 = 0x1F000;
 pub const CCFG_ADDR: u32 = 0x1FFA8;
@@ -264,22 +265,28 @@ impl<R: Runner> Probe<R> {
         Ok(())
     }
 
-    /// The chip's CCFG and its MAC (refuses a chip without a valid one: nothing is written then).
+    /// True when a 128 KB flash backup holds a factory 8-hex-digit ASCII MAC at 0x1D000 (v2 leak/climate).
+    pub fn has_page29_mac(flash: &[u8]) -> bool {
+        flash.len() >= PAGE29 as usize + 0x1000 && valid_mac(&flash[PAGE29 as usize..PAGE29 as usize + 8])
+    }
+
+    /// The chip's CCFG and its MAC (CCFG 0x1FFCC, or page 29 0x1D000 on v2 leak/climate; refuses a chip without one).
     pub fn chip_ccfg(&mut self) -> Result<(Vec<u8>, String), Error> {
         let ccfg = self.read(CCFG_ADDR, 22)?;
         let mac = &ccfg[0x24..0x2C];
-        if !valid_mac(mac) {
-            return Err(Error::Refused(format!(
-                "chip CCFG has no valid MAC ({}): not touching flash",
-                hex::encode(mac)
-            )));
+        if valid_mac(mac) {
+            let s = String::from_utf8_lossy(mac).into_owned();
+            return Ok((ccfg, s));
         }
-        let mac = String::from_utf8_lossy(mac).into_owned();
-        Ok((ccfg, mac))
+        let p29 = self.read(PAGE29, 2)?;
+        if valid_mac(&p29) {
+            return Ok((ccfg, String::from_utf8_lossy(&p29).into_owned()));
+        }
+        Err(Error::Refused(format!("chip CCFG has no valid MAC ({}): not touching flash", hex::encode(mac))))
     }
 
     /// The backup in `dir` is this chip's: 128 KB (its SHA-256 as backup.json says), the same MAC, the same CCFG but
-    /// BL_CONFIG.
+    /// BL_CONFIG, and the same page 29 when page 29 holds the factory MAC and key.
     pub fn verify_backup(&mut self, dir: &Path) -> Result<String, Error> {
         let fl = std::fs::read(dir.join("flash.bin"))
             .map_err(|_| Error::Backup(format!("{}: no flash.bin (back the unit up first)", dir.display())))?;
@@ -294,15 +301,20 @@ impl<R: Runner> Probe<R> {
         }
         let (ccfg, mac) = self.chip_ccfg()?;
         let bak = &fl[CCFG_ADDR as usize..];
-        if bak[0x24..0x2C] != *mac.as_bytes() {
+        let p29 = Self::has_page29_mac(&fl);
+        let bak_mac = if p29 { &fl[PAGE29 as usize..PAGE29 as usize + 8] } else { &bak[0x24..0x2C] };
+        if bak_mac != mac.as_bytes() {
             return Err(Error::Refused(format!(
                 "the backup's MAC {} is not the chip's {mac}",
-                String::from_utf8_lossy(&bak[0x24..0x2C])
+                String::from_utf8_lossy(bak_mac)
             )));
         }
         let strip = |c: &[u8]| [&c[..BL_CONFIG], &c[BL_CONFIG + 4..]].concat();
         if strip(bak) != strip(&ccfg) {
             return Err(Error::Refused("the chip's CCFG differs from the backup's (but BL_CONFIG)".into()));
+        }
+        if p29 && self.read(PAGE29, 1024)? != fl[PAGE29 as usize..PAGE29 as usize + 0x1000] {
+            return Err(Error::Refused("the chip's page 29 differs from the backup's".into()));
         }
         Ok(mac)
     }
@@ -362,11 +374,27 @@ impl<R: Runner> Probe<R> {
         if app.is_empty() || app.len() > APP_END as usize {
             return Err(Error::Image(format!("{} bytes: an app image for pages 0-29 only", app.len())));
         }
+        let mut bak_p29 = None;
         if let Some(b) = backup {
             self.verify_backup(b)?;
+            let fl = std::fs::read(b.join("flash.bin"))?;
+            if Self::has_page29_mac(&fl) {
+                if app.len() > PAGE29 as usize {
+                    return Err(Error::Image(format!(
+                        "{} bytes: refusing to overwrite page 29 ({PAGE29:#x}, factory MAC and key)",
+                        app.len()
+                    )));
+                }
+                bak_p29 = Some(fl[PAGE29 as usize..PAGE29 as usize + 0x1000].to_vec());
+            }
         }
         self.write_at(0, app)?;
         let doc = self.nv_step(nv)?;
+        if let Some(want_p29) = bak_p29 {
+            if self.read(PAGE29, 1024)? != want_p29 {
+                return Err(Error::Verify("page 29 changed!".into()));
+            }
+        }
         self.reset()?;
         Ok(doc)
     }

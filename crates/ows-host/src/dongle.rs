@@ -264,6 +264,16 @@ enum Nv<'a> {
     Page(&'a [u8]),
 }
 
+const PAGE29: usize = 0x1D000;
+
+fn has_page29_mac(flash: &[u8]) -> bool {
+    if flash.len() < PAGE29 + PAGE as usize {
+        return false;
+    }
+    let m = &flash[PAGE29..PAGE29 + 8];
+    m.iter().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F')) && m != b"00000000"
+}
+
 fn write<T: HidTransport + ?Sized>(
     t: &mut T,
     image: &[u8],
@@ -273,6 +283,15 @@ fn write<T: HidTransport + ?Sized>(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<FlashReport, Error> {
     let t0 = Instant::now();
+    let p29_protected = has_page29_mac(&backup.flash);
+    if p29_protected && image.len() > PAGE29 {
+        return Err(Error::Image(format!(
+            "refusing to overwrite page 29 ({PAGE29:#x}): image is {} bytes, and this board stores its factory MAC \
+             and key on page 29",
+            image.len()
+        )));
+    }
+    let p29 = if p29_protected { Some(crc32fast::hash(&backup.flash[PAGE29..PAGE29 + PAGE as usize])) } else { None };
     let p31 = crc32fast::hash(&backup.flash[PAGE31..]);
     progress(Progress { phase: Phase::Enter, done: 0, total: 0 });
     let mut s = Sbl::enter(t)?;
@@ -286,6 +305,11 @@ fn write<T: HidTransport + ?Sized>(
     }
     if s.crc32(PAGE31 as u32, PAGE)? != Some(p31) {
         return Err(Error::Refused("page 31 on the chip is not the backup's".into()));
+    }
+    if let Some(want_p29) = p29 {
+        if s.crc32(PAGE29 as u32, PAGE)? != Some(want_p29) {
+            return Err(Error::Refused("page 29 on the chip is not the backup's".into()));
+        }
     }
     let keep = s.crc32(APP_END, FLASH_SIZE - APP_END)?;
     if keep.is_none() {
@@ -323,6 +347,11 @@ fn write<T: HidTransport + ?Sized>(
     if s.crc32(APP_END, FLASH_SIZE - APP_END)? != keep {
         return Err(Error::Verify("pages 30-31 changed!".into()));
     }
+    if let Some(want_p29) = p29 {
+        if s.crc32(PAGE29 as u32, PAGE)? != Some(want_p29) {
+            return Err(Error::Verify("page 29 changed!".into()));
+        }
+    }
 
     progress(Progress { phase: Phase::Nv, done: 0, total: 0 });
     let nv_before = s.read(NV_PAGE, PAGE as usize, &mut |_| {})?;
@@ -335,6 +364,11 @@ fn write<T: HidTransport + ?Sized>(
     }
     if s.crc32(PAGE31 as u32, PAGE)? != Some(p31) {
         return Err(Error::Verify("page 31 changed!".into()));
+    }
+    if let Some(want_p29) = p29 {
+        if s.crc32(PAGE29 as u32, PAGE)? != Some(want_p29) {
+            return Err(Error::Verify("page 29 changed!".into()));
+        }
     }
 
     progress(Progress { phase: Phase::Reset, done: 0, total: 0 });

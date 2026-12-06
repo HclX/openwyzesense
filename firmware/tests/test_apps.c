@@ -2524,6 +2524,7 @@ static void test_leak_v2_app(void)
     CHECK(ea && ea->p[15] == 1 && ea->p[16] == 1 && ea->p[17] == 1);
     run(500);
     CHECK(say("txpower 10", "ok", 100) && sn->tx_power == RADIO_TX_POWER_10DBM);
+    CHECK(say("txpower 14", "error", 100) && sn->tx_power == RADIO_TX_POWER_10DBM);
     CHECK(say("txpower 99", "error", 100));
     CHECK(say("pulse 100", "error", 100));
     CHECK(say("pulse 2000", "ok", 100) && sensor_app.event_pulse_ms == 2000);

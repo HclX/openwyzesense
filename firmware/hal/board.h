@@ -41,6 +41,9 @@ bool board_expects_mac(void);
 // The board's default CC1310 TX power register value (RADIO_TX_POWER_* in radio.h; 0: radio default +14 dBm).
 uint16_t board_tx_power(void);
 
+// Whether this board's CCFG forces VDDR_HH (1.95 V), which is required for +14 dBm (0xA73F).
+bool board_allows_tx_power_14dbm(void);
+
 // Debugging a new board: the DIOs in mask become inputs (pull: BOARD_PULL_*); their levels (bit n: DIO n). The host
 // board: 0. Not for pins in use (the console, LEDs).
 enum { BOARD_PULL_UP, BOARD_PULL_NONE, BOARD_PULL_DOWN };

@@ -628,7 +628,7 @@ static void test_motion_v1_pir(void)
 // gateway HOST_ALARM2 (0x5355) forwarding, and GW_FLAG_DEDUP on 0xEA retries.
 static void test_leak_v2(void)
 {
-    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    static const sensor_io_t io = {.tx = on_tx, .joined = on_joined};
     sensor_config_t cfg = {SENSOR_LEAK_V2, MAC8("77C685AE"), 0x06, {0}, 0, 0, 0};
     sensor_t s;
     uint8_t pt[48];
