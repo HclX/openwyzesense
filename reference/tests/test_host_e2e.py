@@ -10,11 +10,14 @@
 # flash page in a file; w2m re-reads its sensor list), and a second sensor. Needs the wyzesense2mqtt-rs binary
 # (OWS_W2M=<path>, or on PATH) and mosquitto; optionally OWS_RELAY=<path> (HclX/wyzesense_relay's ows-relay);
 # builds: cmake --preset host && cmake --build --preset host.
+import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +28,9 @@ import urllib.request
 import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools'))
+import slot_image  # noqa: E402
+
 HOST_BUILD = pathlib.Path(os.environ.get('OWS_HOST_BUILD', ROOT / 'build' / 'host'))
 BIN = HOST_BUILD / 'firmware'
 W2M = os.environ.get('OWS_W2M') or shutil.which('wyzesense2mqtt-rs')
@@ -126,12 +132,11 @@ class World:
             ],
         )
 
-    def sensor(self, name):
-        p = self.start(
-            name,
-            [str(BIN / 'ows-host-sensor'), '--air', str(self.air), '--nv', str(self.tmp / f'{name}.nv')],
-            stdin=True,
-        )
+    def sensor(self, name, slot_a=None):
+        args = [str(BIN / 'ows-host-sensor'), '--air', str(self.air), '--nv', str(self.tmp / f'{name}.nv')]
+        if slot_a:
+            args += ['--slot-a', str(slot_a)]
+        p = self.start(name, args, stdin=True)
         p.out = Lines(p.stdout)
         setattr(self, name, p)
         return p
@@ -164,6 +169,43 @@ def sensor_mac(p):
 RELAY = pathlib.Path(os.environ.get('OWS_RELAY', '/nonexistent/ows-relay'))
 
 
+def make_host_slot_image(slot, version, size=9000, seed=0x10, confirmed=False):
+    base = slot_image.SLOT_BASES[slot]
+    code = bytearray((i * 7 + version + seed) & 0xFF for i in range(size))
+    struct.pack_into('<II', code, 0, 0x20005000, (base + slot_image.OFFSET + 16) | 1)
+    img = bytearray(slot_image.make(b'\xff' * slot_image.OFFSET + bytes(code), 'host', version, slot=slot))
+    if confirmed:
+        struct.pack_into('<I', img, 0x40, 0)
+    return bytes(img)
+
+
+def write_local_release(tmp, version_str, version_u32, size=9000):
+    rel = tmp / 'release'
+    rel.mkdir(exist_ok=True)
+    img_a = make_host_slot_image(0, version_u32, size=size, seed=0xA0)
+    img_b = make_host_slot_image(1, version_u32, size=size, seed=0xB0)
+    slot_image.validate_builds([img_a, img_b])
+    files = []
+    for label, img in (('a', img_a), ('b', img_b)):
+        fname = f'ows-sensor-contact-v1-slot-{label}-{version_str}.img'
+        (rel / fname).write_bytes(img)
+        files.append(
+            {
+                'file': fname,
+                'device': 'Wyze v1 contact',
+                'what': 'sensor',
+                'board': 'wyze_contact_v1',
+                'product': 'sensor-contact-v1',
+                'size': len(img),
+                'sha256': hashlib.sha256(img).hexdigest(),
+            }
+        )
+    (rel / 'manifest.json').write_text(
+        json.dumps({'format': 'openwyzesense-release', 'version': version_str, 'files': files})
+    )
+    return rel
+
+
 # the relay: tools/ws_bridge.py, and ows-relay when OWS_RELAY points at it (#22)
 @pytest.fixture(params=['ws_bridge.py', 'ows-relay'])
 def world(request):
@@ -171,10 +213,12 @@ def world(request):
         pytest.skip('OWS_RELAY=<wyzesense_relay build/host/ows-relay> not set')
     tmp = pathlib.Path(tempfile.mkdtemp(prefix='ows-e2e-'))
     w = World(tmp)
+    rel = write_local_release(tmp, 'v0.2.17', (0 << 24) | (2 << 16) | (17 << 8))
     (tmp / 'mosquitto.conf').write_text(f'listener {w.mqtt} 127.0.0.1\nallow_anonymous true\npersistence false\n')
     (tmp / 'w2m.yaml').write_text(
         f'usb:\n  dongle: "none"\nbridge:\n  enabled: true\nweb:\n  enabled: true\n'
         f'  port: {w.web}\nmqtt:\n  enabled: true\n  host: "127.0.0.1"\n  port: {w.mqtt}\n'
+        f'openwyzesense:\n  firmware_source: "{rel}"\n  ota:\n    catalog_url: ""\n'
     )
     try:
         w.start('mosquitto', [MOSQUITTO, '-c', str(tmp / 'mosquitto.conf')])
@@ -291,3 +335,88 @@ def test_wyzesense2mqtt_pairs_and_hears_our_sensor_over_ip(world):
         n = len(w.mqtt_lines)
         w.start_w2m()
         wait(lambda: mqtt_state(w, mac, n) == 'closed', 30, f'{mac} closed on MQTT, sent on after the outage')
+
+
+def ota_queue_item(w, mac):
+    fw = w.api('/api/firmware')
+    if not fw:
+        return None
+    for item in fw.get('sensor_queue') or []:
+        if item.get('mac') == mac:
+            return item
+    return None
+
+
+def expire_cooldown_and_restart_w2m(w):
+    """Expire persisted retry_after in ota_queue.yaml and restart w2m (also verifies persistence across restarts)."""
+    w.stop('w2m')
+    qpaths = list(w.tmp.rglob('ota_queue.yaml'))
+    assert qpaths, f'ota_queue.yaml not found under {w.tmp}'
+    for qp in qpaths:
+        text = qp.read_text()
+        qp.write_text(re.sub(r'retry_after:\s*\d+', 'retry_after: 0', text))
+    w.start_w2m()
+    wait(lambda: dongle(w) is not None, 30, 'gateway re-registered after w2m restart')
+
+
+def test_resumable_ota_with_w2m_cooldown_retry(world):
+    """Full-stack E2E: real w2m + ows-host-gateway + ows-host-sensor resumable OTA (#134, w2m#87)."""
+    w = world
+    d = wait(lambda: dongle(w), 20, 'gateway registered')
+    gw_mac = d['mac']
+
+    v_old = (0 << 24) | (2 << 16) | (16 << 8)
+    v_new = (0 << 24) | (2 << 16) | (17 << 8)
+    slot_a_path = w.tmp / 'v16-slot-a.img'
+    slot_a_path.write_bytes(make_host_slot_image(0, v_old, size=8000, seed=0x10, confirmed=True))
+
+    s1 = w.sensor('sensor1', slot_a=slot_a_path)
+    mac = pair(w, s1, gw_mac)
+
+    # Start OTA via w2m API -> wait for offer staged -> trigger sensor OTA window
+    rsp = w.api('/api/firmware/sensors', {'gateway': gw_mac, 'sensors': [mac], 'board': 'contact-v1'})
+    assert rsp and rsp.get('sensor_job'), f'failed to start sensor OTA: {rsp}'
+    wait(lambda: (ota_queue_item(w, mac) or {}).get('state') == 'pending_check_in', 20, 'offer staged')
+    say(s1, 'ota')
+
+    # Wait until page 0 (> 4096 B) is written, then inject low battery -> OTA_DEFERRED_BATTERY (5) + detail_mv=1900
+    wait(lambda: (ota_queue_item(w, mac) or {}).get('done', 0) >= 4500, 60, 'page 0 written')
+    say(s1, 'bat fake 1900')
+    item = wait(
+        lambda: (q := ota_queue_item(w, mac)) and q.get('state') == 'cooling_down' and q,
+        30,
+        'cooling_down after battery defer',
+    )
+    assert item['retry_count'] == 1
+    assert item['last_outcome'] == 'deferred_battery'
+    assert item['last_detail_mv'] == 1900
+    assert '1.90 V' in (item.get('message') or '')
+
+    # Expire cooldown across w2m restart + test +150 mV hysteresis at 2100 mV -> still deferred (retry_count=2)
+    say(s1, 'bat fake 2100')
+    expire_cooldown_and_restart_w2m(w)
+    wait(lambda: (ota_queue_item(w, mac) or {}).get('state') == 'pending_check_in', 25, 're-staged after cooldown 1')
+    say(s1, 'ota')
+    item2 = wait(
+        lambda: (q := ota_queue_item(w, mac)) and q.get('state') == 'cooling_down' and q.get('retry_count') == 2 and q,
+        30,
+        'hysteresis defer at 2100 mV',
+    )
+    assert item2['last_detail_mv'] == 2100
+
+    # Recover battery -> expire cooldown -> sensor resumes at offset 4096 and completes into slot B v_new!
+    say(s1, 'bat fake off')
+    expire_cooldown_and_restart_w2m(w)
+    wait(lambda: (ota_queue_item(w, mac) or {}).get('state') == 'pending_check_in', 25, 're-staged after cooldown 2')
+    say(s1, 'ota')
+    done = wait(
+        lambda: (q := ota_queue_item(w, mac)) and q.get('state') in ('verifying', 'done', 'verified') and q,
+        120,
+        'resumed OTA completed',
+    )
+    assert done.get('resumed_offset') == 4096, f'expected resumed_offset=4096, got {done}'
+    wait(
+        lambda: any(f'slot B v{v_new}' in line for line in s1.out.since()),
+        15,
+        f'sensor booted into slot B v{v_new}',
+    )
