@@ -81,13 +81,13 @@ on and only to the sensor its host names.
    — or queued behind another sensor currently receiving blocks — is picked up automatically without pressing the
    button again. Our gateway answers a poll of the active sensor with **C0**: board ID, version, size and CRC of each
    build (and again after each A1 from it, so a sensor reset half-way gets it again on its next press).
-3. The sensor takes it if: in its window, a slot image, same board ID, newer version, battery >= 2.5 V (read just
-   after a transmission). Else it answers **C3** "refused" (for example, a different board type or already on that
+3. The sensor takes it if: in its window, a slot image, same board ID, newer version, battery >= 2.0 V (read under
+   load). Else it answers **C3** "refused" (for example, a different board type or already on that
    version during a wildcard wave). It writes the build for its free slot.
 4. It asks for each block with **C1** (slot, offset); the gateway asks its host (`0x53F1` sub-ID `0x11`
    `OWS_SUB_OTA_NEED`), collects the block in `<= 48`-byte pieces (`0x53F0` sub-ID `0x12` `OWS_SUB_OTA_DATA`, fitting
    comfortably inside the dongle's 63-byte USB-HID reports), and sends it as **C2** (96 bytes) on the sensor's next poll
-   (60 ms later, then every 150 ms). The sensor re-checks battery >= 2.5 V before erasing each 4 KB page of the slot as
+   (60 ms later, then every 150 ms). The sensor re-checks battery >= 2.0 V before writing each block (and erasing each 4 KB page of the slot as
    the data reaches it, aborting cleanly if voltage sags. A lost block comes again from the gateway's buffer; a lost
    request is sent again by the MAC; 12 requests in a row without a block: it gives up.
 5. At the end: the slot's CRC, header (board, version, `slot` index), and vector-table slot address range are checked;

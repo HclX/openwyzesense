@@ -1049,7 +1049,7 @@ static void test_ota_battery(void)
 {
     boot_ota_world(GW_FLAG_OTA);
     pair(false);
-    sn->battery_mv = 2300;
+    sn->battery_mv = 1900;
     stage_and_press();
     CHECK(ota_result(30000) == OTA_DONE_REFUSED);
     CHECK(strstr(sn_text, "bytes: battery low") && sn->flash_erases == 0);
@@ -1062,7 +1062,7 @@ static void test_ota_battery(void)
     }
     uint32_t erases_before = sn->flash_erases;
     CHECK(erases_before == 1);  // only page 0 of slot B erased so far (30 * 96 = 2880 B < 4096 B)
-    sn->battery_mv = 2300;
+    sn->battery_mv = 1900;
     CHECK(ota_result(30000) == OTA_DONE_FLASH);
     run(2000);
     CHECK(sn->flash_erases == erases_before);  // subsequent 4 KB pages were never erased
@@ -1573,7 +1573,7 @@ static void test_battery_led(void)
     run(350);
     pair(false);
     run(15000);
-    sn->battery_mv = 2400;
+    sn->battery_mv = 1900;
     CHECK(stage() == 0);
     line_t refused = {"battery low", sn_len};
     short_press();
