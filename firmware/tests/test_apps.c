@@ -2660,6 +2660,145 @@ static void test_climate_v2_app(void)
     sn->climate_fail = false;
 }
 
+static void test_ows_sensor_cfg(void)
+{
+    boot_ota_world(GW_FLAG_ANNOUNCE | GW_FLAG_OTA);
+    pair(false);
+    run(10000);
+
+    // 1. CFG_LIST returns 1-byte compact TLV headers; pagination by start_id works.
+    const pkt_t *ql = queue_sensor_cmd(10, OWS_CMD_CFG_LIST, 0, NULL, 0);
+    CHECK(ql && ql->p[1] == GW_CCFG_OK);
+    size_t pk0 = n_got;
+    CHECK(say("event 1", "ok", 200));
+    run(3000);
+    const pkt_t *rl = find_cmd_rsp(pk0, 10, OWS_CMD_CFG_LIST);
+    CHECK(rl && rl->p[19] == OWS_CMD_OK && rl->p[20] >= 9);
+    CHECK(rl->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE));
+
+    uint8_t start_id = OWS_CFG_HEARTBEAT_SEC;
+    const pkt_t *ql2 = queue_sensor_cmd(11, OWS_CMD_CFG_LIST, 0, &start_id, 1);
+    CHECK(ql2 && ql2->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("event 0", "ok", 200));
+    run(3000);
+    const pkt_t *rl2 = find_cmd_rsp(pk0, 11, OWS_CMD_CFG_LIST);
+    CHECK(rl2 && rl2->p[19] == OWS_CMD_OK && rl2->p[20] == 3);
+    CHECK(rl2->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC));
+
+    // 2. CFG_SET packs DIY Leak (external 1M pull-up -> pull=none) + power/heartbeat/bat_debug in ONE 0xC6 frame!
+    const uint8_t set_buf[] = {
+        OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE),
+        SENSOR_LEAK_V2,
+        OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_INVERT),
+        1,
+        OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_PULL),
+        BOARD_PULL_NONE,
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_DEBOUNCE_MS),
+        0x00,
+        0x64,  // 100 ms BE
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC),
+        0x01,
+        0x2C,  // 300 s BE
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_LOW_BAT_WARN_MV),
+        0x08,
+        0x34,  // 2100 mV BE
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV),
+        0x0A,
+        0x28,  // 2600 mV BE
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_BAT_DEBUG_SEC),
+        0x00,
+        0x3C,  // 60 s BE
+    };
+    const pkt_t *qs = queue_sensor_cmd(12, OWS_CMD_CFG_SET, 0, set_buf, (uint8_t)sizeof set_buf);
+    CHECK(qs && qs->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("event 1", "ok", 200));
+    run(4000);
+    const pkt_t *rs = find_cmd_rsp(pk0, 12, OWS_CMD_CFG_SET);
+    CHECK(rs && rs->p[19] == OWS_CMD_OK && rs->p[20] <= OWS_CMD_ACK_MAX_DATA);
+    CHECK(sensor_app.cfg_type == SENSOR_LEAK_V2 && sensor_app.event_invert &&
+          sensor_app.event_pull == BOARD_PULL_NONE && sensor_app.event_debounce_ms == 100);
+    CHECK(sensor_app.heartbeat_sec == 300 && sensor_app.low_bat_warn_mv == 2100 && sensor_app.ota_min_mv == 2600 &&
+          sensor_app.bat_debug_sec == 60);
+    CHECK(sensor_app.sensor.cfg.heartbeat_ms == 300000u);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) != NULL);  // live sensor_type change emits 0xC4
+
+    // 3. Reboot preserves both (NV_CFG, 0) and (NV_CFG, 1).
+    host_boot(sn);
+    run(1000);
+    CHECK(sensor_app.cfg_type == SENSOR_LEAK_V2 && sensor_app.event_invert &&
+          sensor_app.event_pull == BOARD_PULL_NONE && sensor_app.event_debounce_ms == 100);
+    CHECK(sensor_app.heartbeat_sec == 300 && sensor_app.low_bat_warn_mv == 2100 && sensor_app.ota_min_mv == 2600 &&
+          sensor_app.bat_debug_sec == 60);
+
+    // 4. Clamping: heartbeat_sec=60000 -> 18000 (5 h < 6 h TTL), ota_min_mv=1500 -> OTA_MIN_MV (never below floor).
+    const uint8_t clamp_buf[] = {
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC), 0xEA, 0x60,  // 60000 s
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV),    0x05, 0xDC,  // 1500 mV
+    };
+    const pkt_t *qc = queue_sensor_cmd(13, OWS_CMD_CFG_SET, 0, clamp_buf, (uint8_t)sizeof clamp_buf);
+    CHECK(qc && qc->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(4000);
+    const pkt_t *rc = find_cmd_rsp(pk0, 13, OWS_CMD_CFG_SET);
+    CHECK(rc && rc->p[19] == OWS_CMD_OK && rc->p[20] == 6);
+    CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 2000);
+    // Verify BE echo in 0xC7: 18000 = 0x4650, 2000 = 0x07D0
+    CHECK(rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 && rc->p[23] == 0x50);
+    CHECK(rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
+
+    // 5. CFG_GET reads back effective BE values + returns size_code=0 for unknown ID 61.
+    const uint8_t get_ids[] = {OWS_CFG_TYPE, OWS_CFG_PULL, OWS_CFG_HEARTBEAT_SEC, 61};
+    const pkt_t *qg = queue_sensor_cmd(14, OWS_CMD_CFG_GET, 0, get_ids, (uint8_t)sizeof get_ids);
+    CHECK(qg && qg->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(4000);
+    const pkt_t *rg = find_cmd_rsp(pk0, 14, OWS_CMD_CFG_GET);
+    CHECK(rg && rg->p[19] == OWS_CMD_OK && rg->p[20] == 8);
+    CHECK(rg->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE) && rg->p[22] == SENSOR_LEAK_V2);
+    CHECK(rg->p[23] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_PULL) && rg->p[24] == BOARD_PULL_NONE);
+    CHECK(rg->p[25] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rg->p[26] == 0x46 && rg->p[27] == 0x50);
+    CHECK(rg->p[28] == OWS_TLV_HDR(OWS_TLV_SZ_0, 61));
+
+    // 6. Low battery refuses CFG_SET that modifies flash.
+    sn->battery_mv = 1900;
+    const uint8_t lb_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_INVERT), 0};
+    const pkt_t *qlb = queue_sensor_cmd(15, OWS_CMD_CFG_SET, 0, lb_buf, (uint8_t)sizeof lb_buf);
+    CHECK(qlb && qlb->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(4000);
+    const pkt_t *rlb = find_cmd_rsp(pk0, 15, OWS_CMD_CFG_SET);
+    CHECK(rlb && rlb->p[19] == OWS_CMD_REFUSED && sensor_app.event_invert);
+    sn->battery_mv = 3000;
+
+    // 7. Shortening heartbeat_sec live (from 18000 s -> 30 s on an event, without reboot) reschedules next_heartbeat.
+    const uint8_t hb_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC), 0x00, 0x1E};
+    const pkt_t *qhb = queue_sensor_cmd(16, OWS_CMD_CFG_SET, 0, hb_buf, (uint8_t)sizeof hb_buf);
+    CHECK(qhb && qhb->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("event 0", "ok", 200));
+    run(4000);
+    const pkt_t *rhb = find_cmd_rsp(pk0, 16, OWS_CMD_CFG_SET);
+    CHECK(rhb && rhb->p[19] == OWS_CMD_OK && sensor_app.heartbeat_sec == 30);
+    CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_STATUS, 32000) != NULL);
+
+    // 8. OWS_CFG_RESET_ALL restores all fields to board defaults.
+    const uint8_t rst_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_0, OWS_CFG_RESET_ALL)};
+    const pkt_t *qr = queue_sensor_cmd(17, OWS_CMD_CFG_SET, 0, rst_buf, (uint8_t)sizeof rst_buf);
+    CHECK(qr && qr->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(4000);
+    const pkt_t *rr = find_cmd_rsp(pk0, 17, OWS_CMD_CFG_SET);
+    CHECK(rr && rr->p[19] == OWS_CMD_OK);
+    CHECK(sensor_app.cfg_type == 0 && !sensor_app.event_invert && sensor_app.event_pull == INPUT_PULL_DEFAULT &&
+          sensor_app.heartbeat_sec == 0 && sensor_app.ota_min_mv == 0 && sensor_app.bat_debug_sec == 0);
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -2701,6 +2840,7 @@ int main(void)
     test_ows_sensor_info();
     test_ack_frame_pending();
     test_ows_sensor_cmd();
+    test_ows_sensor_cfg();
     test_secure_downlink_cmd();
     test_leak_v2_app();
     test_climate_v2_app();

@@ -29,8 +29,65 @@ OWS_SUB_SENSOR_INFO, OWS_SUB_REQ_SENSOR_INFO = 0x24, 0x25
 OWS_SUB_SENSOR_DEBUG, OWS_SUB_GW_BOOT = 0x26, 0x27
 OWS_SUB_SENSOR_CMD, OWS_SUB_SENSOR_CMD_RSP = 0x28, 0x29
 OWS_CMD_CANCEL, OWS_CMD_PING, OWS_CMD_REQ_INFO, OWS_CMD_IDENTIFY, OWS_CMD_REBOOT = 0x00, 0x01, 0x02, 0x03, 0x04
+OWS_CMD_CFG_GET, OWS_CMD_CFG_SET, OWS_CMD_CFG_LIST = 0x05, 0x06, 0x07
 OWS_CMD_FLAG_NO_ACK = 1 << 0
 OWS_CMD_OK, OWS_CMD_UNSUPPORTED, OWS_CMD_BAD_ARG, OWS_CMD_REFUSED = 0, 1, 2, 3
+
+OWS_TLV_SZ_0, OWS_TLV_SZ_1, OWS_TLV_SZ_2, OWS_TLV_SZ_4 = 0, 1, 2, 3
+OWS_TLV_ESCAPE = 0xFF
+OWS_CFG_TYPE, OWS_CFG_INVERT, OWS_CFG_PULL, OWS_CFG_DEBOUNCE_MS, OWS_CFG_PULSE_MS = 1, 2, 3, 4, 5
+OWS_CFG_TX_POWER_DBM, OWS_CFG_LOW_BAT_WARN_MV, OWS_CFG_OTA_MIN_MV = 16, 17, 18
+OWS_CFG_HEARTBEAT_SEC, OWS_CFG_BAT_DEBUG_SEC = 24, 25
+OWS_CFG_RESET_ALL = 62
+
+
+def ows_tlv_hdr(sz: int, param_id: int) -> int:
+    return ((sz & 0x03) << 6) | (param_id & 0x3F)
+
+
+def ows_tlv_encode(entries: list[tuple[int, int | None, int]]) -> bytes:
+    """Encodes compact 1-byte header big-endian TLV entries: [(param_id, value_or_None, sz_code), ...]."""
+    out = bytearray()
+    for pid, val, sz in entries:
+        out.append(ows_tlv_hdr(sz, pid))
+        if sz == OWS_TLV_SZ_1:
+            out.append(int(val) & 0xFF)
+        elif sz == OWS_TLV_SZ_2:
+            out.extend(int(val).to_bytes(2, 'big'))
+        elif sz == OWS_TLV_SZ_4:
+            out.extend(int(val).to_bytes(4, 'big'))
+    return bytes(out)
+
+
+def ows_tlv_decode(buf: bytes) -> list[tuple[int, int | None, int]]:
+    """Decodes compact 1-byte header big-endian TLV entries into [(param_id, value_or_None, sz_code), ...]."""
+    out = []
+    i = 0
+    while i < len(buf):
+        hdr = buf[i]
+        i += 1
+        if hdr == OWS_TLV_ESCAPE:
+            if i + 2 > len(buf):
+                raise ValueError('truncated escaped TLV header')
+            elen = buf[i + 1]
+            i += 2 + elen
+            continue
+        sz = hdr >> 6
+        pid = hdr & 0x3F
+        if sz == OWS_TLV_SZ_0:
+            out.append((pid, None, sz))
+        elif sz == OWS_TLV_SZ_1:
+            out.append((pid, buf[i], sz))
+            i += 1
+        elif sz == OWS_TLV_SZ_2:
+            out.append((pid, int.from_bytes(buf[i : i + 2], 'big'), sz))
+            i += 2
+        elif sz == OWS_TLV_SZ_4:
+            out.append((pid, int.from_bytes(buf[i : i + 4], 'big'), sz))
+            i += 4
+    return out
+
+
 OWS_BUILD_INFO_P0_LEN, OWS_BUILD_INFO_P1_LEN, OWS_BUILD_INFO_P2_LEN = 53, 55, 27
 FLAG_DEDUP, FLAG_OTA, FLAG_ANNOUNCE, FLAG_ROAM = 1 << 0, 1 << 2, 1 << 3, 1 << 4  # 1 << 1: reserved (#31)
 OTA_DONE_STATUS = {0: 'ok', 1: 'bad CRC', 2: 'refused', 3: 'gave up (no blocks)', 4: 'flash failed / battery low'}

@@ -51,8 +51,8 @@ typedef struct {
     // ows_cmd (optional): execute an APP_OWS_CMD (0xC6) opcode not handled by sensor.c itself (e.g. IDENTIFY, REBOOT).
     // Fill out[0..*out_len] (max OWS_CMD_ACK_MAX_DATA) and return OWS_CMD_*. Set *after_ack = true to defer a
     // disruptive action (like chip_reset) to ows_cmd_after_ack() once 0xC7 is ACKed by the gateway.
-    uint8_t (*ows_cmd)(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, uint8_t *out, uint8_t *out_len,
-                       bool *after_ack);
+    uint8_t (*ows_cmd)(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, bool sealed, uint8_t *out,
+                       uint8_t *out_len, bool *after_ack);
     void (*ows_cmd_after_ack)(void *ctx, uint8_t op);
 } sensor_io_t;
 
@@ -184,6 +184,9 @@ void sensor_climate(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now
 // or 3 % humidity from the last one sent (FACTS.md §4.1).
 void sensor_climate_sample(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now_ms);
 void sensor_status(sensor_t *s, uint32_t now_ms);
+
+// Updates cfg.heartbeat_ms (0: stock default for the type) and reschedules next_heartbeat if joined.
+void sensor_set_heartbeat_ms(sensor_t *s, uint32_t ms, uint32_t now_ms);
 
 // A check-in (ours, on a short press of the button: docs/design/ota.md): an A1, then polls (as many as a v2 contact
 // sensor makes after its A1, whatever the type), so the gateway can deliver what it has for the sensor.

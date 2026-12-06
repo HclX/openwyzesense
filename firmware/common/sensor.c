@@ -527,6 +527,14 @@ static uint32_t heartbeat_ms(const sensor_t *s)
     return s->cfg.type == SENSOR_MOTION_V1 || s->cfg.type == SENSOR_CONTACT_V1 ? HEARTBEAT_V1_MS : HEARTBEAT_MS;
 }
 
+void sensor_set_heartbeat_ms(sensor_t *s, uint32_t ms, uint32_t now)
+{
+    s->cfg.heartbeat_ms = ms;
+    if (s->state == SENSOR_JOINED) {
+        s->next_heartbeat = now + heartbeat_ms(s);
+    }
+}
+
 void sensor_climate_sample(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now)
 {
     int d_t = centi_c - s->sent_centi_c, d_h = humidity - s->sent_humidity;
@@ -648,7 +656,7 @@ static void cmd_run_after_ack(sensor_t *s)
     }
 }
 
-static bool handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
+static bool handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, bool sealed, uint32_t now)
 {
     if (n < 5 || s->state != SENSOR_JOINED || s->ota.active) {
         return false;
@@ -677,7 +685,7 @@ static bool handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, uint32_t no
                 st = OWS_CMD_OK;
             }
         } else if (s->io.ows_cmd) {
-            st = s->io.ows_cmd(s->io.ctx, op, pt + 5, len, out, &out_len, &after_ack);
+            st = s->io.ows_cmd(s->io.ctx, op, pt + 5, len, sealed, out, &out_len, &after_ack);
             if (out_len > OWS_CMD_ACK_MAX_DATA) {
                 out_len = OWS_CMD_ACK_MAX_DATA;
             }
@@ -895,7 +903,7 @@ static bool sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
                 return on_message(s, inner, len, now);
             }
             if (inner[0] == APP_OWS_CMD) {
-                return handle_ows_cmd(s, inner, len, now);
+                return handle_ows_cmd(s, inner, len, true, now);
             }
             if (len >= 2 && inner[0] == APP_OURS && inner[1] == APP_OTA_OFFER) {
                 return ota_offered(s, inner + 1, len - 1, true, now);
@@ -990,7 +998,7 @@ static bool on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             if (sl_on(s)) {
                 return false;  // secured sensor rejects unsealed commands
             }
-            return handle_ows_cmd(s, pt, n, now);
+            return handle_ows_cmd(s, pt, n, false, now);
         default:
             return false;
     }
