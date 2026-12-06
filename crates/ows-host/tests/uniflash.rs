@@ -208,3 +208,35 @@ fn pinned_uniflash_matches_the_toolchain_lock() {
         assert!(lock.lines().any(|l| l == format!("{k}={v}")), "{k} differs from tools/toolchain.lock");
     }
 }
+
+#[test]
+fn page29_mac_is_protected_and_checked_against_backup() {
+    let mut c = contact();
+    // Simulate a v2 leak/climate board: blank CCFG MAC, factory ASCII MAC + key on page 29 (0x1D000).
+    let ccfg_mac_off = CCFG_ADDR as usize + 0x24;
+    c.flash[ccfg_mac_off..ccfg_mac_off + 8].fill(0xFF);
+    c.flash[0x1D000..0x1D008].copy_from_slice(b"77C685AE");
+    c.flash[0x1D008..0x1D018].copy_from_slice(&[0x42; 16]);
+    let dir = tmp("p29");
+    Probe::new(&mut c).unwrap().backup(&dir).unwrap();
+
+    // An image extending into page 29 (> 0x1D000) must be refused.
+    let too_big = vec![0xAA; 0x1D004];
+    let err = Probe::new(&mut c).unwrap().flash(&too_big, &NvChoice::Keep, Some(&dir)).unwrap_err();
+    assert!(err.to_string().contains("page 29"), "{err}");
+
+    // A dual-slot image fitting below 0x1D000 succeeds and leaves page 29 untouched.
+    Probe::new(&mut c).unwrap().slots(&boot(), &slot_a(), &NvChoice::Keep, Some(&dir)).unwrap();
+    assert_eq!(&c.flash[0x1D000..0x1D008], b"77C685AE");
+
+    // Restoring the full stock pages 0-29 succeeds when page 29 matches the backup byte-for-byte.
+    let stock_0_29 = std::fs::read(dir.join("flash.bin")).unwrap()[..0x1E000].to_vec();
+    Probe::new(&mut c).unwrap().flash(&stock_0_29, &NvChoice::Keep, Some(&dir)).unwrap();
+    assert_eq!(&c.flash[0x1D000..0x1D008], b"77C685AE");
+
+    // If page 29 on the chip differs from the backup, verify_backup refuses.
+    c.flash[0x1D010] ^= 0xFF;
+    let err = Probe::new(&mut c).unwrap().verify_backup(&dir).unwrap_err();
+    assert!(err.to_string().contains("page 29"), "{err}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

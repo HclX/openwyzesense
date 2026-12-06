@@ -9,7 +9,7 @@ get_filename_component(OWS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-add_library(ows_common STATIC common/mac154.c common/host_proto.c common/wyze_app.c common/gateway.c common/sensor.c common/nvstore.c common/ccfg_check.c common/boot_slot.c common/seclink.c)
+add_library(ows_common STATIC common/mac154.c common/host_proto.c common/wyze_app.c common/gateway.c common/sensor.c common/nvstore.c common/ccfg_check.c common/boot_slot.c common/seclink.c common/shtc3.c)
 target_include_directories(ows_common PUBLIC common)
 target_compile_options(ows_common PRIVATE -Wall -Wextra -Werror)
 
@@ -91,7 +91,8 @@ include(cmake/ti_sdk.cmake)
 
 # The hardware interface (hal/) on the CC13x0: everything but the board-specific part (soc/cc13x0/board.c)
 add_library(soc_cc13x0 STATIC soc/cc13x0/radio.c soc/cc13x0/phy_settings.c soc/cc13x0/uart.c soc/cc13x0/nv_flash.c
-            soc/cc13x0/clock.c soc/cc13x0/chip.c soc/cc13x0/input.c soc/cc13x0/ccfg_flash.c soc/cc13x0/boot_hal.c)
+            soc/cc13x0/clock.c soc/cc13x0/chip.c soc/cc13x0/input.c soc/cc13x0/climate.c soc/cc13x0/ccfg_flash.c
+            soc/cc13x0/boot_hal.c)
 target_include_directories(soc_cc13x0 PUBLIC hal soc/cc13x0)
 target_link_libraries(soc_cc13x0 PUBLIC ows_common ti_sdk)
 target_compile_options(soc_cc13x0 PRIVATE -Wall -Wextra -Werror)
@@ -182,7 +183,9 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 # BOARD_NAME from a board's board_config.h (the boot selector and slot images use it for the board ID)
 function(ows_board_name board out)
-    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/boards/${board}/board_config.h" line REGEX "^#define BOARD_NAME")
+    set(cfg "${CMAKE_CURRENT_SOURCE_DIR}/boards/${board}/board_config.h")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${cfg}")
+    file(STRINGS "${cfg}" line REGEX "^#define BOARD_NAME")
     string(REGEX REPLACE ".*\"(.*)\".*" "\\1" name "${line}")
     set(${out} "${name}" PARENT_SCOPE)
 endfunction()

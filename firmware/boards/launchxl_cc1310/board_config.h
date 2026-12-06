@@ -8,3 +8,4 @@
 #define BOARD_LED_ERROR_DIO    6   // red
 #define BOARD_INPUT_EVENT_DIO  13  // BTN-1 (pressed: low): stands in for a reed switch / PIR (pressed = open)
 #define BOARD_INPUT_BUTTON_DIO 14  // BTN-2 (pressed: low): the pairing button
+#define BOARD_FORCE_VDDR_HH    1   // CCFG forces VDDR_HH (+14 dBm allowed)

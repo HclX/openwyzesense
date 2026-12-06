@@ -330,6 +330,22 @@ static const pkt_t *alarm_from(const uint8_t mac[8], uint8_t type, uint32_t ms)
     return NULL;
 }
 
+// The next alarm2 (0x5355, e.g. leak 0xEA) from the sensor, within ms
+static const pkt_t *alarm2_from(const uint8_t mac[8], uint32_t ms)
+{
+    uint64_t until = host_now_us() + ms * 1000ull;
+    while (host_now_us() < until) {
+        const pkt_t *a = wait_host(HOST_ALARM2, (uint32_t)((until - host_now_us()) / 1000) + 1);
+        if (!a) {
+            return NULL;
+        }
+        if (a->n >= 21 && a->p[0] == APP_ALARM2 && !memcmp(a->p + 1, mac, 8)) {
+            return a;
+        }
+    }
+    return NULL;
+}
+
 // Pairing, as wyzesense2mqtt does it; the sensor starts joining by its console ("join") or its button held 3.04 s
 static void pair_as(bool by_button, uint8_t type)
 {
@@ -2059,13 +2075,15 @@ static void test_repurposed_diy_profile_and_ota(void)
     run(2000);
     CHECK(event_alarms(from, 1) == 0 && event_alarms(from, 0) == 0);
 
-    // Sustained water across DIO7 and GND (>= 100 ms) sends 0xA2 leak alarm (state = 1); drying sends state = 0.
+    // Sustained water across DIO7 and GND (>= 100 ms) sends 0xEA leak alarm (wet = 1); drying sends wet = 0.
     host_input(sn, INPUT_EVENT, false);
-    const pkt_t *wet = alarm_from(mac, APP_EVENT, 3000);
-    CHECK(wet && wet->p[8 + 9] == SENSOR_LEAK_V2 && wet->p[8 + 14] == 1);
+    const pkt_t *wet = alarm2_from(mac, 3000);
+    CHECK(wet && wet->p[9] == SENSOR_LEAK_V2 && wet->p[14] == ALARM2_SUBTYPE_LEAK && wet->p[15] == 1 &&
+          wet->p[16] == 0 && wet->p[17] == 0);
     host_input(sn, INPUT_EVENT, true);
-    const pkt_t *dry = alarm_from(mac, APP_EVENT, 3000);
-    CHECK(dry && dry->p[8 + 9] == SENSOR_LEAK_V2 && dry->p[8 + 14] == 0);
+    const pkt_t *dry = alarm2_from(mac, 3000);
+    CHECK(dry && dry->p[9] == SENSOR_LEAK_V2 && dry->p[14] == ALARM2_SUBTYPE_LEAK && dry->p[15] == 0 &&
+          dry->p[16] == 0 && dry->p[17] == 0);
     run(2000);
 
     // Reboot sensor: host_boot resets HAL pin state, proving sensor_app_init restores NV_CFG (0x21) before sampling.
@@ -2086,8 +2104,9 @@ static void test_repurposed_diy_profile_and_ota(void)
     CHECK(sn->event_invert && sn->event_pull == BOARD_PULL_UP && sensor_app.event_debounce_ms == 100);
     CHECK(sensor_app.sensor.cfg.type == SENSOR_LEAK_V2);
     host_input(sn, INPUT_EVENT, false);
-    const pkt_t *wet_after_ota = alarm_from(mac, APP_EVENT, 5000);
-    CHECK(wet_after_ota && wet_after_ota->p[8 + 9] == SENSOR_LEAK_V2 && wet_after_ota->p[8 + 14] == 1);
+    const pkt_t *wet_after_ota = alarm2_from(mac, 5000);
+    CHECK(wet_after_ota && wet_after_ota->p[9] == SENSOR_LEAK_V2 && wet_after_ota->p[14] == ALARM2_SUBTYPE_LEAK &&
+          wet_after_ota->p[15] == 1);
     host_input(sn, INPUT_EVENT, true);
     run(3000);
 
@@ -2423,6 +2442,224 @@ static void test_secure_downlink_cmd(void)
     CHECK(sensor_app.sensor.sl.fails >= 2);
 }
 
+// Wyze Sense Leak Sensor V2 (wyze_leak): 3-pin leak/probe/probe_present inputs, DIO11 floating-pin buffer gating,
+// +12 dBm default TX power & txpower command, pulsed DIO7 duty-cycling (pulse <ms>), and HOST_ALARM2 (0x5355) flow.
+static void test_leak_v2_app(void)
+{
+    host_reset();
+    n_got = sn_len = 0;
+    host_rx_init(&host_rx);
+    gw = host_add("gateway", &gw_app, HOST_APP(gateway));
+    sn = host_add("sensor", &sensor_app, HOST_APP(sensor));
+    sniff = host_add("sniffer", &sniffer_app, HOST_APP(sniffer));
+
+    sn->battery = true;
+    sn->no_input[INPUT_PROBE_EVENT] = false;
+    sn->no_input[INPUT_PROBE_PRESENT] = false;
+    sn->default_tx_power = RADIO_TX_POWER_12DBM;
+    host_boot(gw);
+    host_boot(sn);
+    host_boot(sniff);
+    run(350);
+    handshake();
+
+    // 1. At boot with no external probe plugged in, DIO11 buffer is disabled and TX power defaults to +12 dBm.
+    CHECK(!sn->probe_enabled);
+    CHECK(sn->tx_power == RADIO_TX_POWER_12DBM);
+    CHECK(say("txpower", "txpower 12 (default)", 100));
+    CHECK(say("type leak", "ok", 100));
+    CHECK(sensor_app.sensor.cfg.type == SENSOR_LEAK_V2 && sensor_app.sensor.cfg.fw_version == 0x06);
+
+    // 2. Pair as leak sensor: emits initial 0xEA (dry, no probe) followed by 0xA1 (state_byte = 0).
+    pair_as(false, SENSOR_LEAK_V2);
+    const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    const pkt_t *init_ea = alarm2_from(mac, 5000);
+    CHECK(init_ea && init_ea->p[9] == SENSOR_LEAK_V2 && init_ea->p[14] == ALARM2_SUBTYPE_LEAK);
+    CHECK(init_ea->p[15] == 0 && init_ea->p[16] == 0 && init_ea->p[17] == 0);
+    const pkt_t *init_a1 = alarm_from(mac, APP_STATUS, 5000);
+    CHECK(init_a1 && init_a1->p[8 + 9] == SENSOR_LEAK_V2 && init_a1->p[8 + 14] == 0);
+    run(2000);
+
+    // 3. Floating noise on INPUT_PROBE_EVENT while unplugged is ignored (DIO11 disabled, no 0xEA emitted).
+    size_t before = n_got;
+    host_input(sn, INPUT_PROBE_EVENT, true);
+    run(500);
+    host_input(sn, INPUT_PROBE_EVENT, false);
+    run(500);
+    size_t ea_count = 0;
+    for (size_t i = before; i < n_got; i++) {
+        if (got[i].cmd == HOST_ALARM2) {
+            ea_count++;
+        }
+    }
+    CHECK(ea_count == 0 && !sn->probe_enabled);
+
+    // 4. Main leak wet -> 0xEA (wet=1, probe_wet=0, probe_avail=0).
+    host_input(sn, INPUT_EVENT, true);
+    const pkt_t *ea = alarm2_from(mac, 3000);
+    CHECK(ea && ea->p[15] == 1 && ea->p[16] == 0 && ea->p[17] == 0);
+    run(500);
+
+    // 5. Plug in external probe -> enables DIO11 buffer & emits 0xEA (probe_avail=1).
+    host_input(sn, INPUT_PROBE_PRESENT, true);
+    ea = alarm2_from(mac, 3000);
+    CHECK(sn->probe_enabled && ea && ea->p[15] == 1 && ea->p[16] == 0 && ea->p[17] == 1);
+    run(500);
+
+    // 6. External probe gets wet -> emits 0xEA (wet=1, probe_wet=1, probe_avail=1).
+    host_input(sn, INPUT_PROBE_EVENT, true);
+    ea = alarm2_from(mac, 3000);
+    CHECK(ea && ea->p[15] == 1 && ea->p[16] == 1 && ea->p[17] == 1);
+    run(500);
+
+    // 7. Unplug external probe -> disables DIO11 buffer & clears probe_wet/probe_avail in 0xEA.
+    host_input(sn, INPUT_PROBE_PRESENT, false);
+    ea = alarm2_from(mac, 3000);
+    CHECK(!sn->probe_enabled && ea && ea->p[15] == 1 && ea->p[16] == 0 && ea->p[17] == 0);
+    run(500);
+
+    // 8. Console leak command + txpower / pulse commands and NV persistence across reboot.
+    CHECK(say("leak 1 1 1", "ok", 100));
+    ea = alarm2_from(mac, 3000);
+    CHECK(ea && ea->p[15] == 1 && ea->p[16] == 1 && ea->p[17] == 1);
+    run(500);
+    CHECK(say("txpower 10", "ok", 100) && sn->tx_power == RADIO_TX_POWER_10DBM);
+    CHECK(say("txpower 14", "error", 100) && sn->tx_power == RADIO_TX_POWER_10DBM);
+    CHECK(say("txpower 99", "error", 100));
+    CHECK(say("pulse 100", "error", 100));
+    CHECK(say("pulse 2000", "ok", 100) && sensor_app.event_pulse_ms == 2000);
+    CHECK(say("cfg", "txpower 10 pulse 2000", 100));
+    CHECK(say("info", "txpower 10 pulse 2000", 100));
+
+    host_boot(sn);
+    run(500);
+    CHECK(sn->tx_power == RADIO_TX_POWER_10DBM && sensor_app.event_pulse_ms == 2000);
+    CHECK(say("txpower default", "ok", 100) && sn->tx_power == RADIO_TX_POWER_12DBM);
+
+    // 9. Pulsed DIO7 sleep: after console sleeps, DIO7 powers down & IRQs mask; a dry transition while DIO7 is off
+    // is caught on the next 2 s wake pulse, debounced, reported via 0xEA, and then DIO7 returns to sleep.
+    CHECK(say("sleep", "ok", 100));
+    run(200);
+    CHECK(!host_console_awake(sn) && !sn->event_power && !sn->event_irq_enabled);
+    host_input(sn, INPUT_EVENT, false);  // water clears while DIO7 is off (no IRQ wakeup)
+    ea = alarm2_from(mac, 4000);
+    CHECK(ea && ea->p[15] == 0 && ea->p[16] == 0 && ea->p[17] == 0);
+    run(500);
+    CHECK(!sn->event_power && !sn->event_irq_enabled);
+
+    // 10. Secured link: re-pair with K_net; sealed 0xEA is forwarded, forged unsealed 0xEA is dropped.
+    host_boot(sn);
+    run(500);
+    CHECK(say("pulse 0", "ok", 100));
+    push_net_key();
+    pair_as(false, SENSOR_LEAK_V2);
+    run(10000);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+    CHECK(say("leak 1 0 0", "ok", 100));
+    ea = alarm2_from(mac, 3000);
+    CHECK(ea && ea->p[15] == 1 && ea->p[16] == 0 && ea->p[17] == 0);
+
+    size_t pk0 = n_got;
+    uint8_t forged[20] = {APP_ALARM2};
+    memcpy(forged + 1, mac, 8);
+    forged[9] = SENSOR_LEAK_V2;
+    forged[10] = 0x09;
+    forged[11] = 0x16;
+    forged[12] = 0x5E;
+    forged[13] = 0x00;
+    forged[14] = ALARM2_SUBTYPE_LEAK;
+    forged[15] = 0;  // forged "dry"
+    forged[18] = 0x00;
+    forged[19] = 0x99;
+    uint8_t ct[32], f[127];
+    size_t clen = app_encrypt(forged, sizeof forged, ct);
+    size_t flen =
+        mac_build_data(f, 0x77, gw_app.gw.pan, gw_app.gw.short_addr, sensor_app.sensor.short_addr, ct, clen, false);
+    gw_rx(&gw_app.gw, f, flen, -40);
+    run(500);
+    bool forged_forwarded = false;
+    for (size_t i = pk0; i < n_got; i++) {
+        if (got[i].cmd == HOST_ALARM2 && got[i].n >= 16 && !memcmp(got[i].p + 1, mac, 8) && got[i].p[15] == 0) {
+            forged_forwarded = true;
+        }
+    }
+    CHECK(!forged_forwarded);
+}
+
+// Wyze Sense Climate Sensor V2 (wyze_climate): power-gated SHTC3 (DIO11), 27 s non-blocking sampling,
+// 0.5 degC / 3 % threshold reporting (0xE8), +12 dBm default TX power, and live console "climate" read.
+static void test_climate_v2_app(void)
+{
+    host_reset();
+    n_got = sn_len = 0;
+    host_rx_init(&host_rx);
+    gw = host_add("gateway", &gw_app, HOST_APP(gateway));
+    sn = host_add("sensor", &sensor_app, HOST_APP(sensor));
+    sniff = host_add("sniffer", &sniffer_app, HOST_APP(sniffer));
+
+    sn->battery = true;
+    sn->no_input[INPUT_EVENT] = true;
+    sn->has_climate = true;
+    sn->climate_centi_c = 2235;
+    sn->climate_humidity = 48;
+    sn->default_tx_power = RADIO_TX_POWER_12DBM;
+    host_boot(gw);
+    host_boot(sn);
+    host_boot(sniff);
+    run(350);
+    handshake();
+
+    // 1. Default TX power is +12 dBm; switch to climate type, take boot SHTC3 reading, and verify DIO11 powered off.
+    CHECK(sn->tx_power == RADIO_TX_POWER_12DBM);
+    CHECK(say("type climate", "ok", 100));
+    CHECK(sensor_app.sensor.cfg.type == SENSOR_CLIMATE_V2 && sensor_app.sensor.cfg.fw_version == 0x0F);
+    run(100);
+    CHECK(sn->climate_reads >= 1 && !sn->climate_powered);
+    CHECK(say("climate", "climate 22.35 C 48%", 100));
+    CHECK(!sn->climate_powered);
+
+    // 2. Pair as climate sensor: sends A1 then initial E8 carrying the live 22.35 C / 48% SHTC3 reading.
+    pair_as(false, SENSOR_CLIMATE_V2);
+    const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    const pkt_t *st = alarm_from(mac, APP_STATUS, 5000);
+    CHECK(st && st->p[8 + 9] == SENSOR_CLIMATE_V2);
+    const pkt_t *init_e8 = alarm_from(mac, APP_CLIMATE, 5000);
+    CHECK(init_e8 && init_e8->p[8 + 9] == SENSOR_CLIMATE_V2 && init_e8->p[8 + 14] == 22 && init_e8->p[8 + 15] == 35 &&
+          init_e8->p[8 + 16] == 48);
+    run(1000);
+
+    // 3. Small drift (< 0.5 C and < 3% RH) after 27 s triggers an SHTC3 sample (and powers DIO11 back off) but no E8.
+    unsigned reads_before = sn->climate_reads;
+    size_t got_before = n_got;
+    sn->climate_centi_c = 2270;
+    sn->climate_humidity = 50;
+    run(28000);
+    CHECK(sn->climate_reads > reads_before && !sn->climate_powered);
+    bool got_e8 = false;
+    for (size_t i = got_before; i < n_got; i++) {
+        if (got[i].cmd == HOST_ALARM && got[i].n > 22 && got[i].p[8] == APP_CLIMATE) {
+            got_e8 = true;
+        }
+    }
+    CHECK(!got_e8);
+
+    // 4. Temperature move >= 0.5 C triggers E8 on the next 27 s sample.
+    sn->climate_centi_c = 2300;
+    const pkt_t *e8_t = alarm_from(mac, APP_CLIMATE, 29000);
+    CHECK(e8_t && e8_t->p[8 + 14] == 23 && e8_t->p[8 + 15] == 0 && e8_t->p[8 + 16] == 50 && !sn->climate_powered);
+
+    // 5. Humidity move >= 3% triggers E8 on the next 27 s sample.
+    sn->climate_humidity = 54;
+    const pkt_t *e8_h = alarm_from(mac, APP_CLIMATE, 29000);
+    CHECK(e8_h && e8_h->p[8 + 14] == 23 && e8_h->p[8 + 15] == 0 && e8_h->p[8 + 16] == 54 && !sn->climate_powered);
+
+    // 6. Simulated I2C/CRC failure powers DIO11 off cleanly and reports "climate error" on demand.
+    sn->climate_fail = true;
+    CHECK(say("climate", "climate error", 100));
+    CHECK(!sn->climate_powered);
+    sn->climate_fail = false;
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -2465,6 +2702,8 @@ int main(void)
     test_ack_frame_pending();
     test_ows_sensor_cmd();
     test_secure_downlink_cmd();
+    test_leak_v2_app();
+    test_climate_v2_app();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

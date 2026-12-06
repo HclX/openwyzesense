@@ -2,7 +2,9 @@
 # its radio settings are the stock dongle's, its CCFG keeps debug + bootloader access, its RF patches are the
 # stock ones, and the sniffer image has no transmit path. Skipped when the image has not been built.
 import pathlib
+import re
 import struct
+import zlib
 
 import pytest
 
@@ -126,6 +128,8 @@ def test_sniffer_cannot_transmit():
         ('sniffer-launchpad', False),
         ('gateway-dongle', True),
         ('sensor-contact-v1', True),
+        ('sensor-leak-v2', True),
+        ('sensor-climate-v2', True),
     ],
 )
 def test_build_info_tx_flag_matches_app(product, want_tx):
@@ -184,6 +188,64 @@ def test_contact_v1_ccfg_enables_sbl_on_w_pad(product):
         assert ours[:0x20] + ours[0x34:] == stock[:0x20] + stock[0x34:]
     if not found:
         pytest.skip(f'{product} not built')
+
+
+def test_wyze_leak_ccfg_is_safe_and_low_power():
+    # wyze_leak (WS3U): DC/DC active+recharge on, LF RCOSC, standard VDDR (VDDR_HH not forced, defaults to +12 dBm),
+    # ROM SBL backdoor on DIO1 active-low (0xC5FE01C5), CPU DAP enabled, and dual-slot artifacts built.
+    fw_dir = ROOT / 'build' / 'fw' / 'firmware'
+    p = fw_dir / 'sensor-leak-v2.elf'
+    if not p.exists():
+        pytest.skip('sensor-leak-v2.elf not built')
+    ours = Elf(p).initial('__ccfg')
+    assert ccfg_problems(ours) == []
+    mode_conf = struct.unpack_from('<I', ours, 0x0C)[0]
+    assert (mode_conf >> 27) & 1 == 0  # DCDC_RECHARGE enabled
+    assert (mode_conf >> 26) & 1 == 0  # DCDC_ACTIVE enabled
+    assert (mode_conf >> 22) & 3 == 3  # SCLK_LF = RCOSC
+    assert (mode_conf >> 20) & 1 == 1  # VDDR_CAP / VDDR_HH not forced (1 = normal VDDR)
+    assert struct.unpack_from('<I', ours, 0x30)[0] == 0xC5FE01C5  # BL_CONFIG: DIO1 active low
+    assert struct.unpack_from('<I', ours, 0x3C)[0] == 0xFFC500C5  # TAP_DAP_0: CPU DAP enabled
+    for artifact in ('boot-wyze_leak.bin', 'sensor-leak-v2-slot-a.img', 'sensor-leak-v2-slot-b.img'):
+        assert (fw_dir / artifact).exists()
+
+
+def test_wyze_climate_ccfg_is_safe_and_low_power():
+    # wyze_climate (TH3U): matches stock climate_77c68193 CCFG (DC/DC active+recharge on, LF RCOSC, standard VDDR,
+    # ROM SBL on DIO1 active-low 0xC5FE01C5, CPU DAP enabled), and dual-slot artifacts built.
+    fw_dir = ROOT / 'build' / 'fw' / 'firmware'
+    p = fw_dir / 'sensor-climate-v2.elf'
+    if not p.exists():
+        pytest.skip('sensor-climate-v2.elf not built')
+    ours = Elf(p).initial('__ccfg')
+    assert ccfg_problems(ours) == []
+    assert struct.unpack_from('<I', ours, 0x0C)[0] == 0xF3FFFF3A  # MODE_CONF: matches stock climate_77c68193
+    assert struct.unpack_from('<I', ours, 0x30)[0] == 0xC5FE01C5  # BL_CONFIG: DIO1 active low
+    assert struct.unpack_from('<I', ours, 0x3C)[0] == 0xFFC500C5  # TAP_DAP_0: CPU DAP enabled
+    for artifact in ('boot-wyze_climate.bin', 'sensor-climate-v2-slot-a.img', 'sensor-climate-v2-slot-b.img'):
+        assert (fw_dir / artifact).exists()
+
+
+def test_slot_images_match_boot_board_id():
+    """Every built slot image's header board_id must match crc32(BOARD_NAME) and the matching boot-<board>.bin."""
+    fw_dir = ROOT / 'build' / 'fw' / 'firmware'
+    imgs = sorted(fw_dir.glob('*-slot-*.img'))
+    if not imgs:
+        pytest.skip('no slot images built')
+    board_names = {}
+    for cfg in (ROOT / 'firmware' / 'boards').glob('*/board_config.h'):
+        m = re.search(r'^#define\s+BOARD_NAME\s+"([^"]+)"', cfg.read_text(), re.M)
+        if m:
+            board_names[cfg.parent.name] = m.group(1).encode()
+    for p in imgs:
+        raw = p.read_bytes()
+        magic, board_id, _ver, size, crc = struct.unpack_from('<IIIII', raw, 0)
+        assert magic == 0x4953574F, p
+        assert (zlib.crc32(raw[0x100 : 0x100 + size]) & 0xFFFFFFFF) == crc, p
+        matches = [b for b, name in board_names.items() if (zlib.crc32(name) & 0xFFFFFFFF) == board_id]
+        assert len(matches) == 1, f'{p.name}: board_id {board_id:#010x} matched {matches}'
+        boot_bin = fw_dir / f'boot-{matches[0]}.bin'
+        assert boot_bin.exists() and board_names[matches[0]] in boot_bin.read_bytes(), p
 
 
 def ccfg_problems(c):
@@ -262,3 +324,18 @@ def test_sensor_images_never_write_the_ccfg():
         pytest.skip('no sensor firmware built')
     for p in elfs:
         assert 'ccfg_restore' not in Elf(p).symbols, p
+
+
+def test_board_vddr_hh_matches_ccfg():
+    """BOARD_FORCE_VDDR_HH in board_config.h must match CCFG_FORCE_VDDR_HH in ccfg.c for every CC1310 board,
+    so +14 dBm (0xA73F) is only allowed on boards whose CCFG actually forces VDDR_HH."""
+    boards = ROOT / 'firmware' / 'boards'
+    checked = 0
+    for ccfg in sorted(boards.glob('*/ccfg.c')):
+        cfg = ccfg.with_name('board_config.h')
+        assert cfg.is_file(), f'missing {cfg}'
+        ccfg_on = bool(re.search(r'^\s*#define\s+CCFG_FORCE_VDDR_HH\s+1\b', ccfg.read_text(), re.M))
+        cfg_on = bool(re.search(r'^\s*#define\s+BOARD_FORCE_VDDR_HH\s+1\b', cfg.read_text(), re.M))
+        assert cfg_on == ccfg_on, f'{ccfg.parent.name}: BOARD_FORCE_VDDR_HH={cfg_on} != CCFG_FORCE_VDDR_HH={ccfg_on}'
+        checked += 1
+    assert checked >= 6

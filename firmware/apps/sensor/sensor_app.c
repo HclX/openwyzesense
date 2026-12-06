@@ -5,12 +5,15 @@
 //   invert <0|1>               flip INPUT_EVENT active polarity (e.g. 1 for a water-leak probe across DIO7 and GND)
 //   pull <up|none|down|default> internal resistor pull on INPUT_EVENT (persisted in NV_CFG 0x21)
 //   debounce <ms>              INPUT_EVENT debounce in ms (0: default 40 ms, up to 5000 ms; persisted in NV_CFG 0x21)
+//   txpower [10|12|14|default] RF TX power in dBm (persisted in NV_CFG 0x21; no arg prints current setting)
+//   pulse [0|500..60000]       periodic front-end enable (DIO7) sampling period in ms (0: always on; NV_CFG 0x21)
 //   profile [default|contact|contact-no|leak|motion]   print or apply a complete DIY pin/type profile in NV_CFG (0x21)
 //   cfg                        print the current NV_CFG (0x21) profile settings
 //   join                       pair with whichever gateway is pairing
 //   leave                      forget the network
 //   event <0|1>                contact open / motion active (A2)
-//   climate <centi-degC> <%>   E8
+//   leak <0|1> [pw [pa]]       leak event (EA subtype 0x12: wet, probe_wet, probe_available)
+//   climate [centi-degC %]     send E8 (with args), or read on-board SHTC3 and print (no args)
 //   sample <centi-degC> <%>    a climate measurement: E8 if it moved 0.5 degC / 3 % from the last E8
 //   status                     A1
 //   info                       state, network, counter (and slot, version: a slot image)
@@ -44,6 +47,7 @@
 #include "board.h"
 #include "boot.h"
 #include "chip.h"
+#include "climate.h"
 #include "clock.h"
 #include "input.h"
 #include "nv_page.h"
@@ -74,23 +78,54 @@
 #ifndef BOARD_INPUT_EVENT_ENABLE_DIO
 #define BOARD_INPUT_EVENT_ENABLE_DIO (-1)
 #endif
-#define PIR_TX_BLANK_MS    2000u  // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX (0x2a78 -> 0x12e70)
-#define MAX_DEBOUNCE_MS    5000u  // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
-#define SHORT_PRESS_MAX_MS 1000   // short press (40..1000 ms): check-in + 5-min OTA window
-#define LONG_PRESS_MS      3040   // stock Ssf_buttonClockCb: 40 ms debounce + 300 x 10 ms ticks while held
-#define CONFIRM_MS         60000  // an OTA image that runs this long confirms itself (docs/design/ota.md)
-#define OTA_WINDOW_MS      (5u * 60 * 1000)
-#define OTA_POLL_EVERY_MS  10000  // in the window: an update staged after the press is still found within this
-#define BOOT_LOW_BAT_MV    2590   // stock 0x53 (83/32 V = 2.59 V): 5 x 200 ms low-battery blink at boot
-#define DIO_BIT(d)         ((d) >= 0 && (d) < 32 ? (1u << ((d) & 31)) : 0u)
-#define WATCH_DIOS                                                                             \
-    (0x7FFFu & ~(DIO_BIT(BOARD_UART_RX) | DIO_BIT(BOARD_UART_TX) | DIO_BIT(BOARD_LED_OK_DIO) | \
-                 DIO_BIT(BOARD_LED_ERROR_DIO) | DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO)))
+#ifndef BOARD_CLIMATE_PWR_DIO
+#define BOARD_CLIMATE_PWR_DIO (-1)
+#endif
+#ifndef BOARD_HAS_CLIMATE
+#if defined(BOARD_CLIMATE_SDA_DIO) && BOARD_CLIMATE_SDA_DIO >= 0
+#define BOARD_HAS_CLIMATE 1
+#else
+#define BOARD_HAS_CLIMATE 0
+#endif
+#endif
+#ifndef BOARD_HAS_PROBE
+#if defined(BOARD_INPUT_PROBE_EVENT_DIO) && BOARD_INPUT_PROBE_EVENT_DIO >= 0
+#define BOARD_HAS_PROBE 1
+#else
+#define BOARD_HAS_PROBE 0
+#endif
+#endif
+#ifndef BOARD_HAS_PULSE
+#define BOARD_HAS_PULSE BOARD_HAS_PROBE
+#endif
+#define CLIMATE_SAMPLE_MS    27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
+#define PIR_TX_BLANK_MS      2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX (0x2a78 -> 0x12e70)
+#define MAX_DEBOUNCE_MS      5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
+#define MIN_PULSE_MS         500u    // minimum periodic front-end enable (DIO7) sampling period
+#define MAX_PULSE_MS         60000u
+#define LEAK_PULSE_SETTLE_MS 10u    // settle delay after raising DIO7 before sampling leak/probe pins
+#define SHORT_PRESS_MAX_MS   1000   // short press (40..1000 ms): check-in + 5-min OTA window
+#define LONG_PRESS_MS        3040   // stock Ssf_buttonClockCb: 40 ms debounce + 300 x 10 ms ticks while held
+#define CONFIRM_MS           60000  // an OTA image that runs this long confirms itself (docs/design/ota.md)
+#define OTA_WINDOW_MS        (5u * 60 * 1000)
+#define OTA_POLL_EVERY_MS    10000  // in the window: an update staged after the press is still found within this
+#ifndef BOARD_BOOT_LOW_BAT_MV
+#define BOARD_BOOT_LOW_BAT_MV 2590  // stock 0x53 (83/32 V = 2.59 V): 5 x 200 ms low-battery blink at boot
+#endif
+#define BOOT_LOW_BAT_MV BOARD_BOOT_LOW_BAT_MV
+#define DIO_BIT(d)      ((d) >= 0 && (d) < 32 ? (1u << ((d) & 31)) : 0u)
+#define WATCH_DIOS                                                                                                  \
+    (0x7FFFu &                                                                                                      \
+     ~(DIO_BIT(BOARD_UART_RX) | DIO_BIT(BOARD_UART_TX) | DIO_BIT(BOARD_LED_OK_DIO) | DIO_BIT(BOARD_LED_ERROR_DIO) | \
+       DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO) | DIO_BIT(BOARD_CLIMATE_PWR_DIO)))
 #define OTA_MIN_MV 2500  // no flash erase / write below this (the zero-MAC failure: a write at low battery)
 // The battery under load (#75, docs/design/low-battery.md): an old coin cell reads ~2.9 V at rest and sags hundreds of mV
 // while a frame goes out, where it browns out. Reports carry the loaded reading (stock samples after each frame,
 // FACTS.md R5); the low-battery flag (byte 12) as stock sets it, but cleared again by a fresh cell
-#define LOW_BAT_WARN_MV  2625  // stock 0x54: loaded readings below this, LOW_BAT_STREAK in a row, set the flag
+#ifndef BOARD_LOW_BAT_WARN_MV
+#define BOARD_LOW_BAT_WARN_MV 2625  // stock 0x54: loaded readings below this, LOW_BAT_STREAK in a row, set the flag
+#endif
+#define LOW_BAT_WARN_MV  BOARD_LOW_BAT_WARN_MV
 #define LOW_BAT_STREAK   3
 #define LOW_BAT_CLEAR_MV 2800   // a loaded reading at or above this clears it (a new cell; stock latches it forever)
 #define LOADED_WINDOW_MS 10000  // frames this close are one exchange: its lowest reading is the one reported
@@ -98,7 +133,8 @@
 // Persistent items in Page 30 OWNV:
 // - NV_SENSOR_JOIN (0x20, 12 B): type, flags (bit 0: gateway ours), PAN, coordinator, short address, 00 00, gw_features
 // - NV_CFG (0x21, 8 B): type (0: board default), flags (bit 0: invert INPUT_EVENT), pull (0=up, 1=none, 2=down,
-//   0xFF=board default), 0, debounce_ms (LE16, 0: default 40 ms), 00 00
+//   0xFF=board default), tx_power_dbm (0: board default, 10/12/14), debounce_ms (LE16, 0: board default),
+//   event_pulse_ms (LE16, 0: always on, 500..60000)
 // - NV_SENSOR_KEY (0x22, 16 B): the secured link's key from the gateway at the pairing (seclink.h; prototype, #28)
 #define NV_SENSOR_JOIN 0x20
 #define NV_CFG         0x21
@@ -134,12 +170,31 @@ static void save(void *ctx)
     }
 }
 
+static uint16_t dbm_to_tx_power(uint8_t dbm)
+{
+    return dbm == 10                                      ? RADIO_TX_POWER_10DBM
+           : dbm == 12                                    ? RADIO_TX_POWER_12DBM
+           : (dbm == 14 && board_allows_tx_power_14dbm()) ? RADIO_TX_POWER_14DBM
+                                                          : board_tx_power();
+}
+
+static uint8_t tx_power_to_dbm(uint16_t p)
+{
+    return p == RADIO_TX_POWER_10DBM ? 10 : p == RADIO_TX_POWER_12DBM ? 12 : 14;
+}
+
+static void apply_tx_power(const sensor_app_t *a)
+{
+    radio_set_tx_power(dbm_to_tx_power(a->tx_power_dbm));
+}
+
 static void save_cfg(sensor_app_t *a)
 {
     if (!a->nv_ok) {
         return;
     }
-    if (!a->cfg_type && !a->event_invert && a->event_pull == INPUT_PULL_DEFAULT && !a->event_debounce_ms) {
+    if (!a->cfg_type && !a->event_invert && a->event_pull == INPUT_PULL_DEFAULT && !a->event_debounce_ms &&
+        !a->tx_power_dbm && !a->event_pulse_ms) {
         uint16_t len;
         if (nv_find(&a->nv, NV_CFG, 0, &len)) {
             nv_delete(&a->nv, NV_CFG, 0);
@@ -151,16 +206,16 @@ static void save_cfg(sensor_app_t *a)
     uint8_t r[8] = {a->cfg_type,
                     a->event_invert ? 1u : 0u,
                     pull,
-                    0,
+                    a->tx_power_dbm,
                     (uint8_t)a->event_debounce_ms,
                     (uint8_t)(a->event_debounce_ms >> 8),
-                    0,
-                    0};
+                    (uint8_t)a->event_pulse_ms,
+                    (uint8_t)(a->event_pulse_ms >> 8)};
     nv_write(&a->nv, NV_CFG, 0, r, sizeof r);
 }
 
 // What a stock sensor of the type puts in A3/A5 (FACTS.md §4.3): firmware version, A3 bytes 11-13. Seen:
-// v2 contact 0x21 / 2c 01 00, climate 0x0F / 66 00 00, v1 motion 0x19 (its binary). Others: not seen.
+// v2 contact 0x21 / 2c 01 00, climate 0x0F / 66 00 00, v1 motion 0x19 (its binary), v2 leak 0x06 (its binary).
 static void set_type(sensor_t *s, uint8_t type)
 {
     static const uint8_t a3[3][3] = {{0x2c, 0x01, 0x00}, {0x66, 0x00, 0x00}, {0x00, 0x00, 0x00}};
@@ -169,8 +224,48 @@ static void set_type(sensor_t *s, uint8_t type)
     s->cfg.fw_version = type == SENSOR_CONTACT_V2   ? 0x21
                         : type == SENSOR_CLIMATE_V2 ? 0x0F
                         : type == SENSOR_MOTION_V1  ? 0x19
+                        : type == SENSOR_LEAK_V2    ? 0x06
                                                     : 0x10;
     memcpy(s->cfg.a3_extra, a3[k], 3);
+}
+
+static void sync_leak_fields(sensor_app_t *a)
+{
+    bool wet = input_present(INPUT_EVENT) && a->in[INPUT_EVENT].level;
+#if BOARD_HAS_PROBE
+    bool avail = input_present(INPUT_PROBE_PRESENT) && a->in[INPUT_PROBE_PRESENT].level;
+    bool probe_wet = avail && input_present(INPUT_PROBE_EVENT) && a->in[INPUT_PROBE_EVENT].level;
+#else
+    bool avail = false;
+    bool probe_wet = false;
+#endif
+    a->sensor.leak[0] = wet ? 1u : 0u;
+    a->sensor.leak[1] = probe_wet ? 1u : 0u;
+    a->sensor.leak[2] = avail ? 1u : 0u;
+    a->sensor.state_byte = a->sensor.leak[2];
+}
+
+static void sync_probe_input(sensor_app_t *a)
+{
+#if BOARD_HAS_PROBE
+    if (!input_present(INPUT_PROBE_EVENT) || !input_present(INPUT_PROBE_PRESENT)) {
+        return;
+    }
+    bool avail = a->in[INPUT_PROBE_PRESENT].level;
+    input_set_probe_enabled(avail);
+    if (avail) {
+        bool pv = input_level(INPUT_PROBE_EVENT);
+        a->in[INPUT_PROBE_EVENT].level = pv;
+        a->in[INPUT_PROBE_EVENT].seen = pv;
+        a->in[INPUT_PROBE_EVENT].since = a->now_ms;
+    } else {
+        a->in[INPUT_PROBE_EVENT].level = false;
+        a->in[INPUT_PROBE_EVENT].seen = false;
+        a->in[INPUT_PROBE_EVENT].since = a->now_ms;
+    }
+#else
+    (void)a;
+#endif
 }
 
 static void apply_event_cfg(sensor_app_t *a)
@@ -181,7 +276,11 @@ static void apply_event_cfg(sensor_app_t *a)
         a->in[INPUT_EVENT].level = v;
         a->in[INPUT_EVENT].seen = v;
         a->in[INPUT_EVENT].since = a->now_ms;
-        a->sensor.state_byte = v;
+        if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+            sync_leak_fields(a);
+        } else {
+            a->sensor.state_byte = v;
+        }
     }
 }
 
@@ -195,8 +294,11 @@ static void restore_cfg(sensor_app_t *a)
     a->cfg_type = r[0];
     a->event_invert = (r[1] & 1u) != 0;
     a->event_pull = r[2] <= BOARD_PULL_DOWN ? (int)r[2] : INPUT_PULL_DEFAULT;
+    a->tx_power_dbm = (r[3] == 10 || r[3] == 12 || (r[3] == 14 && board_allows_tx_power_14dbm())) ? r[3] : 0;
     uint16_t db = (uint16_t)(r[4] | ((uint16_t)r[5] << 8));
     a->event_debounce_ms = db <= MAX_DEBOUNCE_MS ? db : 0;
+    uint16_t pulse = (uint16_t)(r[6] | ((uint16_t)r[7] << 8));
+    a->event_pulse_ms = (pulse >= MIN_PULSE_MS && pulse <= MAX_PULSE_MS) ? pulse : 0;
     input_configure_event(a->event_invert, a->event_pull);
     if (a->cfg_type) {
         set_type(&a->sensor, a->cfg_type);
@@ -281,6 +383,42 @@ static uint32_t battery_mv(const sensor_app_t *a)
     return a->have_loaded && a->last_loaded_mv < idle ? a->last_loaded_mv : idle;
 }
 
+static bool is_event_input(int input)
+{
+#if BOARD_HAS_PROBE
+    return input == INPUT_EVENT || input == INPUT_PROBE_EVENT || input == INPUT_PROBE_PRESENT;
+#else
+    return input == INPUT_EVENT;
+#endif
+}
+
+#if BOARD_HAS_PULSE
+static bool event_inputs_debouncing(const sensor_app_t *a)
+{
+    for (int i = 0; i < INPUT_COUNT; i++) {
+        if (!is_event_input(i) || !input_present(i)) {
+            continue;
+        }
+#if BOARD_HAS_PROBE
+        if (i == INPUT_PROBE_EVENT && input_present(INPUT_PROBE_PRESENT) && !a->in[INPUT_PROBE_PRESENT].level) {
+            continue;
+        }
+#endif
+        if (a->in[i].seen != a->in[i].level) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool pulse_mode_can_sleep(const sensor_app_t *a)
+{
+    return a->event_pulse_ms != 0 && a->sensor.state == SENSOR_JOINED && !board_console_awake() &&
+           !(input_present(INPUT_BUTTON) && a->in[INPUT_BUTTON].level) && !a->watch_until && !a->ota_window &&
+           !sensor_listening(&a->sensor);
+}
+#endif
+
 static void update_event_power(sensor_app_t *a)
 {
     bool want = a->sensor.state != SENSOR_IDLE || board_console_awake() ||
@@ -289,6 +427,69 @@ static void update_event_power(sensor_app_t *a)
         a->event_powered = want;
         input_set_event_power(want);
     }
+}
+
+static void pulse_prepare(sensor_app_t *a)
+{
+#if BOARD_HAS_PULSE
+    if (!pulse_mode_can_sleep(a)) {
+        if (a->event_pulse_active || (a->event_pulse_ms && !a->event_powered)) {
+            a->event_pulse_active = false;
+            a->event_pulse_settled = false;
+            if (!a->event_blanked) {
+                input_set_event_irq(true);
+            }
+        }
+        update_event_power(a);
+#if BOARD_HAS_PROBE
+        if (a->event_powered && input_present(INPUT_PROBE_PRESENT) && input_present(INPUT_PROBE_EVENT)) {
+            input_set_probe_enabled(a->in[INPUT_PROBE_PRESENT].level);
+        }
+#endif
+        return;
+    }
+    if (!a->event_powered) {
+        if ((int32_t)(a->now_ms - a->event_pulse_at) >= 0) {
+            a->event_pulse_active = true;
+            a->event_pulse_settled = false;
+            a->event_pulse_at = a->now_ms + LEAK_PULSE_SETTLE_MS;
+            a->event_powered = true;
+            input_set_event_power(true);
+        }
+    } else if (a->event_pulse_active && !a->event_pulse_settled && (int32_t)(a->now_ms - a->event_pulse_at) >= 0) {
+        a->event_pulse_settled = true;
+#if BOARD_HAS_PROBE
+        if (input_present(INPUT_PROBE_PRESENT) && input_present(INPUT_PROBE_EVENT)) {
+            input_set_probe_enabled(a->in[INPUT_PROBE_PRESENT].level);
+        }
+#endif
+    }
+#else
+    update_event_power(a);
+#endif
+}
+
+static void pulse_finish(sensor_app_t *a)
+{
+#if BOARD_HAS_PULSE
+    if (pulse_mode_can_sleep(a)) {
+        if (a->event_powered && (!a->event_pulse_active || a->event_pulse_settled) && !event_inputs_debouncing(a)) {
+            input_set_event_irq(false);
+#if BOARD_HAS_PROBE
+            input_set_probe_enabled(false);
+#endif
+            a->event_powered = false;
+            input_set_event_power(false);
+            a->event_pulse_active = false;
+            a->event_pulse_settled = false;
+            a->event_pulse_at = a->now_ms + a->event_pulse_ms;
+        }
+    } else {
+        update_event_power(a);
+    }
+#else
+    update_event_power(a);
+#endif
 }
 
 static void blank_event_input(sensor_app_t *a, uint32_t ms)
@@ -373,6 +574,11 @@ static void on_joined(void *ctx, bool ok)
         snprintf(m, sizeof m, "joined %04X %04X %04X%s\r\n", s->pan, s->coord, s->short_addr,
                  s->gw_ours ? ", gateway ours" : "");
         led_blink(a, 400, 3);
+#if BOARD_HAS_CLIMATE
+        if (climate_present() && s->cfg.type == SENSOR_CLIMATE_V2 && !a->climate_sampling) {
+            a->climate_at = a->now_ms + CLIMATE_SAMPLE_MS;
+        }
+#endif
     } else {
         snprintf(m, sizeof m, "join failed\r\n");
         led_blink(a, 100, 3);
@@ -566,24 +772,54 @@ static void join(sensor_app_t *a)
     update_event_power(a);
 }
 
+static void report_leak_state(sensor_app_t *a)
+{
+    sync_leak_fields(a);
+    if (a->sensor.state == SENSOR_JOINED) {
+        led_blink(a, 100, 1);
+        sensor_leak(&a->sensor, a->sensor.leak[0] != 0, a->sensor.leak[1] != 0, a->sensor.leak[2] != 0, a->now_ms);
+    }
+}
+
 static void on_input(sensor_app_t *a, int input, bool level)
 {
-    static const char *const names[INPUT_COUNT] = {"event", "button"};
-    char m[32];
+    static const char *const names[INPUT_COUNT] = {"event", "button", "probe", "probe_present"};
+    char m[40];
     snprintf(m, sizeof m, "input %s %d\r\n", names[input], level);
     uart_puts(m);
-    if (input == INPUT_EVENT && a->sensor.state == SENSOR_JOINED) {
-        if (a->sensor.cfg.type == SENSOR_MOTION_V1) {
-            sensor_pir(&a->sensor, level, a->now_ms);
-        } else {
-            sensor_event(&a->sensor, level, a->now_ms);
+#if BOARD_HAS_PROBE
+    if (input == INPUT_PROBE_PRESENT) {
+        sync_probe_input(a);
+        if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+            report_leak_state(a);
         }
+        return;
+    }
+    if (input == INPUT_PROBE_EVENT) {
+        if (a->sensor.cfg.type == SENSOR_LEAK_V2 &&
+            (!input_present(INPUT_PROBE_PRESENT) || a->in[INPUT_PROBE_PRESENT].level)) {
+            report_leak_state(a);
+        }
+        return;
+    }
+#endif
+    if (input == INPUT_EVENT) {
+        if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+            report_leak_state(a);
+        } else if (a->sensor.state == SENSOR_JOINED) {
+            if (a->sensor.cfg.type == SENSOR_MOTION_V1) {
+                sensor_pir(&a->sensor, level, a->now_ms);
+            } else {
+                sensor_event(&a->sensor, level, a->now_ms);
+            }
+        }
+        return;
     }
     if (input != INPUT_BUTTON) {
         return;
     }
     if (level) {
-        if (!a->event_powered) {  // stock motion_v1 (0x18f0): power PIR front-end on button press
+        if (!a->event_powered) {  // stock motion_v1 (0x18f0): power front-end on button press
             a->event_powered = true;
             input_set_event_power(true);
         }
@@ -599,6 +835,74 @@ static void on_input(sensor_app_t *a, int input, bool level)
 }
 
 // The button held down LONG_PRESS_MS (3.04 s): blinks 3 x 400 ms and starts pairing immediately while held.
+#if BOARD_HAS_CLIMATE
+static bool climate_want_sample(const sensor_app_t *a)
+{
+    return climate_present() &&
+           (a->climate_print_next ||
+            (a->sensor.cfg.type == SENSOR_CLIMATE_V2 && (a->sensor.state == SENSOR_JOINED || !a->climate_have_sample)));
+}
+
+static void climate_step(sensor_app_t *a)
+{
+    sensor_t *s = &a->sensor;
+    if (!climate_present()) {
+        return;
+    }
+    if (a->climate_sampling) {
+        if ((int32_t)(a->now_ms - a->climate_at) < 0) {
+            return;
+        }
+        a->climate_sampling = false;
+        a->climate_at = a->now_ms + CLIMATE_SAMPLE_MS;
+        int16_t cc = 0;
+        uint8_t hum = 0;
+        bool ok = climate_finish(&cc, &hum);
+        if (a->climate_print_next) {
+            a->climate_print_next = false;
+            if (ok) {
+                char m[48];
+                int16_t frac = cc < 0 ? (int16_t)(-(cc % 100)) : (int16_t)(cc % 100);
+                snprintf(m, sizeof m, "climate %s%d.%02d C %u%%\r\n", cc < 0 && cc > -100 ? "-" : "", cc / 100, frac,
+                         hum);
+                uart_puts(m);
+            } else {
+                uart_puts("climate error\r\n");
+            }
+        }
+        if (!ok) {
+            return;
+        }
+        a->climate_have_sample = true;
+        if (s->cfg.type == SENSOR_CLIMATE_V2) {
+            if (s->state == SENSOR_JOINED) {
+                sensor_climate_sample(s, cc, hum, a->now_ms);
+            } else {
+                s->sent_centi_c = cc;
+                s->sent_humidity = hum;
+                s->climate[0] = (uint8_t)(int8_t)(cc / 100);
+                s->climate[1] = (uint8_t)(int8_t)(cc % 100);
+                s->climate[2] = hum;
+            }
+        }
+        return;
+    }
+    if (climate_want_sample(a) && (int32_t)(a->now_ms - a->climate_at) >= 0) {
+        uint32_t conv_ms = climate_start();
+        if (conv_ms) {
+            a->climate_sampling = true;
+            a->climate_at = a->now_ms + conv_ms;
+        } else {
+            if (a->climate_print_next) {
+                a->climate_print_next = false;
+                uart_puts("climate error\r\n");
+            }
+            a->climate_at = a->now_ms + CLIMATE_SAMPLE_MS;
+        }
+    }
+}
+#endif
+
 static uint32_t check_long_press(sensor_app_t *a)
 {
     const sensor_input_t *b = &a->in[INPUT_BUTTON];
@@ -620,6 +924,9 @@ static uint32_t check_long_press(sensor_app_t *a)
 static uint32_t poll_inputs(sensor_app_t *a)
 {
     uint32_t wait = UINT32_MAX;
+#if BOARD_HAS_PULSE
+    bool pulsed_off = a->event_pulse_ms && (!a->event_powered || (a->event_pulse_active && !a->event_pulse_settled));
+#endif
     for (int i = 0; i < INPUT_COUNT; i++) {
         sensor_input_t *in = &a->in[i];
         if (!input_present(i)) {
@@ -628,6 +935,16 @@ static uint32_t poll_inputs(sensor_app_t *a)
         if (i == INPUT_EVENT && a->event_blanked) {
             continue;
         }
+#if BOARD_HAS_PULSE
+        if (pulsed_off && is_event_input(i)) {
+            continue;
+        }
+#endif
+#if BOARD_HAS_PROBE
+        if (i == INPUT_PROBE_EVENT && input_present(INPUT_PROBE_PRESENT) && !a->in[INPUT_PROBE_PRESENT].level) {
+            continue;
+        }
+#endif
         bool v = input_level(i);
         if (v != in->seen) {
             in->seen = v;
@@ -636,8 +953,8 @@ static uint32_t poll_inputs(sensor_app_t *a)
         if (in->seen == in->level) {
             continue;
         }
-        uint32_t db = i == INPUT_EVENT ? (a->event_debounce_ms ? a->event_debounce_ms : BOARD_INPUT_EVENT_DEBOUNCE_MS)
-                                       : DEBOUNCE_MS;
+        uint32_t db = is_event_input(i) ? (a->event_debounce_ms ? a->event_debounce_ms : BOARD_INPUT_EVENT_DEBOUNCE_MS)
+                                        : DEBOUNCE_MS;
         uint32_t held = a->now_ms - in->since;
         if (held >= db) {
             in->level = in->seen;
@@ -698,16 +1015,24 @@ static const char *pull_name(int pull)
 
 static void print_cfg(const sensor_app_t *a)
 {
-    char m[96];
+    char m[128];
     uint16_t db = a->event_debounce_ms ? a->event_debounce_ms : BOARD_INPUT_EVENT_DEBOUNCE_MS;
+    int n;
     if (a->cfg_type) {
-        snprintf(m, sizeof m, "cfg type %02X invert %d pull %s debounce %u\r\n", a->cfg_type, a->event_invert ? 1 : 0,
-                 pull_name(a->event_pull), db);
+        n = snprintf(m, sizeof m, "cfg type %02X invert %d pull %s debounce %u", a->cfg_type, a->event_invert ? 1 : 0,
+                     pull_name(a->event_pull), db);
     } else {
-        snprintf(m, sizeof m, "cfg type default(%02X) invert %d pull %s debounce %u\r\n", a->sensor.cfg.type,
-                 a->event_invert ? 1 : 0, pull_name(a->event_pull), db);
+        n = snprintf(m, sizeof m, "cfg type default(%02X) invert %d pull %s debounce %u", a->sensor.cfg.type,
+                     a->event_invert ? 1 : 0, pull_name(a->event_pull), db);
+    }
+    if (a->tx_power_dbm && n > 0 && n < (int)sizeof m) {
+        n += snprintf(m + n, sizeof m - (size_t)n, " txpower %u", a->tx_power_dbm);
+    }
+    if (a->event_pulse_ms && n > 0 && n < (int)sizeof m) {
+        snprintf(m + n, sizeof m - (size_t)n, " pulse %u", a->event_pulse_ms);
     }
     uart_puts(m);
+    uart_puts("\r\n");
 }
 
 static bool set_profile(sensor_app_t *a, const char *name)
@@ -716,8 +1041,10 @@ static bool set_profile(sensor_app_t *a, const char *name)
     bool inv = false;
     int pull = INPUT_PULL_DEFAULT;
     uint16_t db = 0;
+    bool reset_power = false;
     if (!strcmp(name, "default") || !strcmp(name, "reset")) {
         // board defaults (deletes NV_CFG 0x21)
+        reset_power = true;
     } else if (!strcmp(name, "contact")) {
         t = SENSOR_CONTACT_V1;
         inv = false;
@@ -749,6 +1076,13 @@ static bool set_profile(sensor_app_t *a, const char *name)
     a->event_invert = inv;
     a->event_pull = pull;
     a->event_debounce_ms = db;
+    if (reset_power) {
+        a->tx_power_dbm = 0;
+        a->event_pulse_ms = 0;
+        a->event_pulse_active = false;
+        a->event_pulse_settled = false;
+        apply_tx_power(a);
+    }
     set_type(&a->sensor, eff);
     apply_event_cfg(a);
     save_cfg(a);
@@ -802,6 +1136,52 @@ static bool command(sensor_app_t *a, char *line)
         }
         a->event_debounce_ms = (uint16_t)db;
         save_cfg(a);
+    } else if (!strcmp(line, "txpower")) {
+        if (!arg) {
+            uint8_t eff = tx_power_to_dbm(dbm_to_tx_power(a->tx_power_dbm));
+            snprintf(m, sizeof m, "txpower %u%s\r\n", eff, a->tx_power_dbm ? "" : " (default)");
+            uart_puts(m);
+            return true;
+        }
+        if (!strcmp(arg, "default")) {
+            a->tx_power_dbm = 0;
+        } else if (!strcmp(arg, "10")) {
+            a->tx_power_dbm = 10;
+        } else if (!strcmp(arg, "12")) {
+            a->tx_power_dbm = 12;
+        } else if (!strcmp(arg, "14")) {
+            if (!board_allows_tx_power_14dbm()) {
+                uart_puts("error\r\n");
+                return true;
+            }
+            a->tx_power_dbm = 14;
+        } else {
+            uart_puts("error\r\n");
+            return true;
+        }
+        apply_tx_power(a);
+        save_cfg(a);
+#if BOARD_HAS_PULSE
+    } else if (!strcmp(line, "pulse")) {
+        if (!arg) {
+            snprintf(m, sizeof m, "pulse %u\r\n", a->event_pulse_ms);
+            uart_puts(m);
+            return true;
+        }
+        char *end = NULL;
+        long p = strtol(arg, &end, 10);
+        if (end == arg || *end != 0 || (p != 0 && (p < (long)MIN_PULSE_MS || p > (long)MAX_PULSE_MS))) {
+            uart_puts("error\r\n");
+            return true;
+        }
+        a->event_pulse_ms = (uint16_t)p;
+        a->event_pulse_active = false;
+        a->event_pulse_settled = false;
+        if (!a->event_pulse_ms && !a->event_blanked) {
+            input_set_event_irq(true);
+        }
+        save_cfg(a);
+#endif
     } else if (!strcmp(line, "cfg") && !arg) {
         print_cfg(a);
         return true;
@@ -827,6 +1207,25 @@ static bool command(sensor_app_t *a, char *line)
         sensor_event(s, (int)strtol(arg, NULL, 10) != 0, now);
     } else if (!strcmp(line, "pir") && arg) {
         sensor_pir(s, (int)strtol(arg, NULL, 10) != 0, now);
+    } else if (!strcmp(line, "leak") && arg) {
+        char *p1 = strchr(arg, ' ');
+        char *p2 = p1 ? strchr(p1 + 1, ' ') : NULL;
+        bool wet = (int)strtol(arg, NULL, 10) != 0;
+        bool probe_wet = p1 && (int)strtol(p1 + 1, NULL, 10) != 0;
+        bool probe_avail = p2 ? ((int)strtol(p2 + 1, NULL, 10) != 0) : (p1 != NULL);
+        sensor_leak(s, wet, probe_wet, probe_avail, now);
+#if BOARD_HAS_CLIMATE
+    } else if (!strcmp(line, "climate") && !arg) {
+        if (!climate_present()) {
+            uart_puts("error\r\n");
+            return true;
+        }
+        a->climate_print_next = true;
+        if (!a->climate_sampling) {
+            a->climate_at = now;
+        }
+        return true;
+#endif
     } else if ((!strcmp(line, "climate") || !strcmp(line, "sample")) && arg) {
         char *hum = strchr(arg, ' ');
         if (!hum) {
@@ -902,7 +1301,13 @@ static bool command(sensor_app_t *a, char *line)
             n += snprintf(m + n, sizeof m - (size_t)n, " pull %s", pull_name(a->event_pull));
         }
         if (a->event_debounce_ms && n > 0 && n < (int)sizeof m) {
-            snprintf(m + n, sizeof m - (size_t)n, " debounce %u", a->event_debounce_ms);
+            n += snprintf(m + n, sizeof m - (size_t)n, " debounce %u", a->event_debounce_ms);
+        }
+        if (a->tx_power_dbm && n > 0 && n < (int)sizeof m) {
+            n += snprintf(m + n, sizeof m - (size_t)n, " txpower %u", a->tx_power_dbm);
+        }
+        if (a->event_pulse_ms && n > 0 && n < (int)sizeof m) {
+            snprintf(m + n, sizeof m - (size_t)n, " pulse %u", a->event_pulse_ms);
         }
         uart_puts(m);
         uart_puts("\r\n");
@@ -928,6 +1333,7 @@ void sensor_app_init(sensor_app_t *a)
     boot_running_take_attempt();  // a new OTA image on probation: one of its boots used up
     a->now_ms = clock_now_ms();
     a->next_bat_debug_ms = a->now_ms + 5000u;
+    a->climate_at = a->now_ms;
     // the MAC: where the board keeps it (a stock sensor: in the CCFG), else from the chip's IEEE address
     bool got_mac = board_mac(cfg.mac);
     if (!got_mac) {
@@ -943,13 +1349,19 @@ void sensor_app_init(sensor_app_t *a)
         restore_cfg(a);
         restore(a);
     }
+    apply_tx_power(a);
     update_event_power(a);
     for (int i = 0; i < INPUT_COUNT; i++) {
         if (input_present(i)) {
             a->in[i].level = a->in[i].seen = input_level(i);  // as they are: no event at boot
         }
     }
-    a->sensor.state_byte = a->in[INPUT_EVENT].level;
+    sync_probe_input(a);
+    if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+        sync_leak_fields(a);
+    } else {
+        a->sensor.state_byte = a->in[INPUT_EVENT].level;
+    }
     a->joined_at_boot = a->sensor.state == SENSOR_JOINED;
     uart_puts("\r\nOpenWyzeSense sensor " OWS_VERSION " on " BOARD_NAME ", MAC ");
     uart_write(cfg.mac, 8);
@@ -1051,7 +1463,7 @@ uint32_t sensor_app_step(sensor_app_t *a)
             a->in[INPUT_EVENT].since = a->now_ms;
         }
     }
-    update_event_power(a);
+    pulse_prepare(a);
     uint32_t input_wait = poll_inputs(a);
     uint32_t long_wait = check_long_press(a);
     if (a->watch_until) {
@@ -1064,8 +1476,11 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (long_wait < input_wait) {
         input_wait = long_wait;
     }
+#if BOARD_HAS_CLIMATE
+    climate_step(a);
+#endif
     sensor_tick(s, a->now_ms);
-    update_event_power(a);
+    pulse_finish(a);
 #if OWS_BAT_DEBUG
     if (s->state == SENSOR_JOINED && (int32_t)(a->now_ms - a->next_bat_debug_ms) >= 0) {
         a->next_bat_debug_ms = a->now_ms + OWS_BAT_DEBUG_MS;
@@ -1106,6 +1521,22 @@ uint32_t sensor_app_step(sensor_app_t *a)
             wait = rem;
         }
     }
+#if BOARD_HAS_PULSE
+    if (pulse_mode_can_sleep(a) && (!a->event_powered || (a->event_pulse_active && !a->event_pulse_settled))) {
+        uint32_t rem = (int32_t)(a->event_pulse_at - a->now_ms) > 0 ? a->event_pulse_at - a->now_ms : 0;
+        if (rem < wait) {
+            wait = rem;
+        }
+    }
+#endif
+#if BOARD_HAS_CLIMATE
+    if (a->climate_sampling || climate_want_sample(a)) {
+        uint32_t rem = (int32_t)(a->climate_at - a->now_ms) > 0 ? a->climate_at - a->now_ms : 0;
+        if (rem < wait) {
+            wait = rem;
+        }
+    }
+#endif
 #if OWS_BAT_DEBUG
     if (s->state == SENSOR_JOINED && (int32_t)(a->next_bat_debug_ms - a->now_ms) > 0 &&
         a->next_bat_debug_ms - a->now_ms < wait) {

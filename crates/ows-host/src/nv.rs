@@ -24,6 +24,24 @@ pub const ITEM_JOIN: u16 = 0x20;
 pub const ITEM_CFG: u16 = 0x21;
 pub const JSON_FORMAT: &str = "openwyzesense-nv-json";
 pub const MAX_DEBOUNCE_MS: u32 = 5000;
+pub const MIN_PULSE_MS: u32 = 500;
+pub const MAX_PULSE_MS: u32 = 60000;
+
+fn valid_tx_power(dbm: u8) -> bool {
+    matches!(dbm, 0 | 10 | 12 | 14)
+}
+
+fn valid_pulse_ms(ms: u32) -> bool {
+    ms == 0 || (MIN_PULSE_MS..=MAX_PULSE_MS).contains(&ms)
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
 
 /// One record: (item, sub) -> data.
 pub type Items = BTreeMap<(u16, u16), Vec<u8>>;
@@ -195,6 +213,10 @@ pub struct Cfg {
     pub pull: Option<String>,
     #[serde(default)]
     pub debounce_ms: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub tx_power_dbm: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub event_pulse_ms: u32,
 }
 
 /// What validation left out, and why. `mac` is set for a sensor the user has to pair again.
@@ -323,11 +345,21 @@ fn cfg_data(c: &Cfg) -> Result<Vec<u8>, Error> {
     let pull_name = c.pull.as_deref().filter(|p| !p.is_empty()).unwrap_or("default");
     let pull = pull_to_u8(pull_name)
         .ok_or_else(|| Error::Nv(format!("cfg pull {pull_name:?} must be one of up, none, down, default")))?;
+    if !valid_tx_power(c.tx_power_dbm) {
+        return Err(Error::Nv(format!("cfg tx_power_dbm {} must be one of 0, 10, 12, 14", c.tx_power_dbm)));
+    }
     if c.debounce_ms > MAX_DEBOUNCE_MS {
         return Err(Error::Nv(format!("cfg debounce_ms {} out of range 0..{MAX_DEBOUNCE_MS}", c.debounce_ms)));
     }
+    if !valid_pulse_ms(c.event_pulse_ms) {
+        return Err(Error::Nv(format!(
+            "cfg event_pulse_ms {} must be 0 or {MIN_PULSE_MS}..{MAX_PULSE_MS}",
+            c.event_pulse_ms
+        )));
+    }
     let db = (c.debounce_ms as u16).to_le_bytes();
-    Ok(vec![kind as u8, c.invert as u8, pull, 0, db[0], db[1], 0, 0])
+    let pulse = (c.event_pulse_ms as u16).to_le_bytes();
+    Ok(vec![kind as u8, c.invert as u8, pull, c.tx_power_dbm, db[0], db[1], pulse[0], pulse[1]])
 }
 
 /// A page (stock, ours, or blank) -> the validated JSON model.
@@ -416,7 +448,13 @@ pub fn export(page: &[u8]) -> NvDoc {
         }
         if let Some(c) = items.get(&(ITEM_CFG, 0)) {
             let db = if c.len() == 8 { u16le(&c[4..]) as i64 } else { -1 };
-            if c.len() != 8 || u8_to_pull(c[2]).is_none() || db > MAX_DEBOUNCE_MS as i64 {
+            let pulse = if c.len() == 8 { u16le(&c[6..]) as u32 } else { u32::MAX };
+            if c.len() != 8
+                || u8_to_pull(c[2]).is_none()
+                || !valid_tx_power(c[3])
+                || db > MAX_DEBOUNCE_MS as i64
+                || !valid_pulse_ms(pulse)
+            {
                 drop(&mut out, "cfg".into(), format!("sensor cfg {} not usable", hex::encode(c)));
             } else {
                 out.cfg = Some(Cfg {
@@ -424,6 +462,8 @@ pub fn export(page: &[u8]) -> NvDoc {
                     invert: c[1] & 1 != 0,
                     pull: u8_to_pull(c[2]).map(String::from),
                     debounce_ms: db as u32,
+                    tx_power_dbm: c[3],
+                    event_pulse_ms: pulse,
                 });
             }
         }

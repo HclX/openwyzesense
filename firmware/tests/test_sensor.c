@@ -13,6 +13,7 @@
 #include "ota.h"
 #include "seclink.h"
 #include "sensor.h"
+#include "shtc3.h"
 #include "wyze_app.h"
 
 static int failures, checks;
@@ -284,8 +285,13 @@ static void count_alarms(void)
 {
     for (size_t i = 0; i < n_host && i < 16; i++) {
         host_pkt_t h;
-        if (host_parse(host_out[i], host_len[i], &h) && h.cmd == HOST_ALARM) {
+        if (!host_parse(host_out[i], host_len[i], &h)) {
+            continue;
+        }
+        if (h.cmd == HOST_ALARM) {
             alarms[h.payload[8]]++;
+        } else if (h.cmd == HOST_ALARM2 && h.len >= 1) {
+            alarms[h.payload[0]]++;
         }
     }
     n_host = host_seen = 0;
@@ -322,14 +328,17 @@ static void test_join_our_gateway(uint8_t type)
     CHECK(alarms[APP_STATUS] == 1);
     CHECK(alarms[APP_EVENT] == (type == SENSOR_CONTACT_V2 || type == SENSOR_MOTION_V2));
     CHECK(alarms[APP_CLIMATE] == (type == SENSOR_CLIMATE_V2));
+    CHECK(alarms[APP_ALARM2] == (type == SENSOR_LEAK_V2));
     // the gateway answers the poll after A1 with a B0, except for v2 contact / motion (FACTS.md §3)
     CHECK((uint8_t)(gw.dsn - dsn_joined) == (type == SENSOR_CONTACT_V2 || type == SENSOR_MOTION_V2 ? 0 : 1));
     CHECK(sn.clock_ms == gw.clock_ms && sn.polls_left == 0);
 
-    // events and climate later: one alarm each, the counter advancing
+    // events, leak, and climate later: one alarm each, the counter advancing
     uint16_t c0 = sn.counter;
     if (type == SENSOR_CLIMATE_V2) {
         sensor_climate(&sn, 2146, 48, now);
+    } else if (type == SENSOR_LEAK_V2) {
+        sensor_leak(&sn, true, false, true, now);
     } else {
         sensor_event(&sn, true, now);
     }
@@ -342,8 +351,9 @@ static void test_join_our_gateway(uint8_t type)
     // the sensor missed nothing the gateway sent, though its radio was off most of the time
     CHECK(air_lost == 0);
     CHECK(!sensor_listening(&sn) && sensor_next_event(&sn, now) == sn.next_heartbeat);
-    CHECK(alarms[type == SENSOR_CLIMATE_V2 ? APP_CLIMATE : APP_EVENT] ==
-          1 + (type == SENSOR_CONTACT_V2 || type == SENSOR_MOTION_V2 || type == SENSOR_CLIMATE_V2));
+    uint8_t expect_msg = type == SENSOR_CLIMATE_V2 ? APP_CLIMATE : type == SENSOR_LEAK_V2 ? APP_ALARM2 : APP_EVENT;
+    CHECK(alarms[expect_msg] == 1 + (type == SENSOR_CONTACT_V2 || type == SENSOR_MOTION_V2 ||
+                                     type == SENSOR_CLIMATE_V2 || type == SENSOR_LEAK_V2));
 }
 
 static void test_heartbeat_and_climate(void)
@@ -614,6 +624,103 @@ static void test_motion_v1_pir(void)
     ack_last_tx(&s, now);
 }
 
+// Stock leak_v2 (0x03) 0xEA payload layout (verified from leak_v2_77C685AE 0x0B5F0), 0xA1 probe_available,
+// gateway HOST_ALARM2 (0x5355) forwarding, and GW_FLAG_DEDUP on 0xEA retries.
+static void test_leak_v2(void)
+{
+    static const sensor_io_t io = {.tx = on_tx, .joined = on_joined};
+    sensor_config_t cfg = {SENSOR_LEAK_V2, MAC8("77C685AE"), 0x06, {0}, 0, 0, 0};
+    sensor_t s;
+    uint8_t pt[48];
+    size_t n;
+    uint32_t now = 1000;
+
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x845B, 0x0002, 0x0005, 0x0123, now);
+    s.temp_raw = 0x16;
+    s.battery_raw = 0x5E;
+    s.low_battery = true;
+    n_sent = 0;
+
+    // 1. Main wet + probe wet + probe plugged in -> exact 20-byte 0xEA plaintext (padded to 32 B AES).
+    sensor_leak(&s, true, true, true, now);
+    sensor_tick(&s, now);
+    CHECK(n_sent == 1);
+    decrypt_last(pt, &n);
+    CHECK(n == 32);
+    CHECK(pt[0] == APP_ALARM2 && !memcmp(pt + 1, "77C685AE", 8) && pt[9] == SENSOR_LEAK_V2 && pt[10] == 0x09);
+    CHECK(pt[11] == 0x16 && pt[12] == 0x5E && pt[13] == 0x01 && pt[14] == ALARM2_SUBTYPE_LEAK);
+    CHECK(pt[15] == 1 && pt[16] == 1 && pt[17] == 1 && pt[18] == 0x01 && pt[19] == 0x24);
+    CHECK(s.counter == 0x0124 && s.state_byte == 1);
+    uint8_t saved_frame[64];
+    size_t saved_len = sent[0].n;
+    memcpy(saved_frame, sent[0].b, saved_len);
+    ack_last_tx(&s, now + 5);
+
+    // 2. Unplugged probe forces probe_wet = 0 even if passed true, and updates A1 state_byte to 0.
+    now += 200;
+    s.low_battery = false;
+    sensor_leak(&s, false, true, false, now);
+    sensor_tick(&s, now);
+    decrypt_last(pt, &n);
+    CHECK(pt[0] == APP_ALARM2 && pt[13] == 0x00 && pt[15] == 0 && pt[16] == 0 && pt[17] == 0);
+    CHECK(pt[18] == 0x01 && pt[19] == 0x25 && s.state_byte == 0);
+    ack_last_tx(&s, now + 5);
+
+    // 3. Heartbeat A1 repeats counter and carries probe_available (0) in byte 14.
+    now += 200;
+    sensor_status(&s, now);
+    sensor_tick(&s, now);
+    decrypt_last(pt, &n);
+    CHECK(pt[0] == APP_STATUS && pt[9] == SENSOR_LEAK_V2 && pt[14] == 0);
+    CHECK(pt[15] == 0x01 && pt[16] == 0x25 && s.counter == 0x0125);
+    ack_last_tx(&s, now + 5);
+
+    // 4. Gateway forwards 0xEA as 21-byte HOST_ALARM2 (0x5355) and deduplicates retries under GW_FLAG_DEDUP.
+    static const gw_io_t gio = {air_tx, gw_host_out, NULL, (void *)1, NULL};
+    gw_init(&gw, 0x845B, 0x0002, 0x00124B0000000001ull, (const uint8_t *)"7700AA55", &gio);
+    gw.flags |= GW_FLAG_DEDUP;
+    gw.n_sensors = 1;
+    memcpy(gw.sensors[0].mac, "77C685AE", 8);
+    gw.sensors[0].short_addr = 0x0005;
+    n_host = host_seen = 0;
+    gw_rx(&gw, saved_frame, saved_len, -62);
+    gw_rx(&gw, saved_frame, saved_len, -62);  // duplicate retry: must be suppressed by GW_FLAG_DEDUP
+    CHECK(n_host == 1);
+    host_pkt_t hp;
+    CHECK(host_parse(host_out[0], host_len[0], &hp) && hp.cmd == HOST_ALARM2 && hp.len == 21);
+    CHECK(hp.payload[0] == APP_ALARM2 && hp.payload[9] == SENSOR_LEAK_V2 && hp.payload[14] == ALARM2_SUBTYPE_LEAK);
+    CHECK(hp.payload[15] == 1 && hp.payload[16] == 1 && hp.payload[17] == 1 && hp.payload[20] == 62);
+}
+
+static void test_shtc3_codec(void)
+{
+    // Sensirion SHTC3 datasheet Section 5.10 CRC-8 test vector: CRC({0xBE, 0xEF}) == 0x92
+    static const uint8_t vec[2] = {0xBE, 0xEF};
+    CHECK(shtc3_crc8(vec, 2) == 0x92);
+
+    // Room temp: raw_rh = 0x8000 (50%), raw_t = 0x628F ((25231*17500+32768)>>16 - 4500 = 2237 -> 22.37 C)
+    uint8_t raw[6] = {0x80, 0x00, 0, 0x62, 0x8F, 0};
+    raw[2] = shtc3_crc8(raw, 2);
+    raw[5] = shtc3_crc8(raw + 3, 2);
+    int16_t cc = 0;
+    uint8_t hum = 0;
+    CHECK(shtc3_decode_rh_first(raw, &cc, &hum) && cc == 2237 && hum == 50);
+
+    // Sub-zero temperature: raw_t = 0x3333 -> -10.00 C (-1000 centi-degC)
+    uint8_t neg[6] = {0xCC, 0xCD, 0, 0x33, 0x33, 0};
+    neg[2] = shtc3_crc8(neg, 2);
+    neg[5] = shtc3_crc8(neg + 3, 2);
+    CHECK(shtc3_decode_rh_first(neg, &cc, &hum) && cc == -1000 && hum == 80);
+
+    // Bad RH CRC or bad T CRC must be rejected.
+    raw[2] ^= 1u;
+    CHECK(!shtc3_decode_rh_first(raw, &cc, &hum));
+    raw[2] ^= 1u;
+    raw[5] ^= 0x80u;
+    CHECK(!shtc3_decode_rh_first(raw, &cc, &hum));
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -642,6 +749,8 @@ int main(int argc, char **argv)
     test_truncated_payloads();
     test_handshake_and_queue_edge_cases();
     test_motion_v1_pir();
+    test_leak_v2();
+    test_shtc3_codec();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {

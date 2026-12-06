@@ -59,7 +59,7 @@ The data of each item is what it was in the stock format, so the apps did not ch
 | 4 | 0 | 4 | gateway | number of sensors (1), `00 00 00` |
 | 5 | *n* | 24 | gateway | sensor *n*: PAN (2), short address (2), ASCII MAC (8), 12 bytes: byte 17 `01`, byte 18 bit 0 = secured (ours, #28), the rest `00` (as stock) |
 | 0x20 | 0 | 12 | sensor | its join: type, flags (bit 0: the gateway is ours), PAN (2), coordinator (2), short address (2), `00 00` (the message counter was here; RAM only since #38), the gateway's features (2) |
-| 0x21 | 0 | 8 | sensor | DIY pin/type profile (`NV_CFG`): `sensor_type` (`00` = board default, `01` v1 contact, `02` v1 motion, `03` v2 leak, `07` climate, `0E` v2 contact, `0F` v2 motion), `flags` (bit 0: `invert` `INPUT_EVENT` polarity), `pull` (`00` up, `01` none, `02` down, `FF` board default), `00`, `debounce_ms` (LE16, `0` = default 40 ms, `1..5000`), `00 00` |
+| 0x21 | 0 | 8 | sensor | DIY pin/type profile (`NV_CFG`): `sensor_type` (`00` = board default, `01` v1 contact, `02` v1 motion, `03` v2 leak, `07` climate, `0E` v2 contact, `0F` v2 motion), `flags` (bit 0: `invert` `INPUT_EVENT` polarity), `pull` (`00` up, `01` none, `02` down, `FF` board default), `tx_power_dbm` (`0` = board default, `10`, `12`, `14`), `debounce_ms` (LE16, `0` = board default, `1..5000`), `event_pulse_ms` (LE16, `0` = always on, `500..60000`) |
 
 ## JSON (`tools/nv_json.py`)
 
@@ -70,7 +70,7 @@ The data of each item is what it was in the stock format, so the apps did not ch
   "network": {"pan": "65FE", "short": "D425", "ext": "00124B0012345678"},
   "sensors": [{"sub": 1, "mac": "77A8C793", "short": "0005", "secure": true}],
   "join": {"type": "01", "gw_ours": true, "pan": "65FE", "coord": "D425", "short": "0006", "gw_features": "0001"},
-  "cfg": {"type": "03", "invert": true, "pull": "up", "debounce_ms": 100},
+  "cfg": {"type": "03", "invert": true, "pull": "up", "debounce_ms": 100, "tx_power_dbm": 12, "event_pulse_ms": 5000},
   "dropped": [{"what": "sensor 5", "why": "shares short address 0004 with 777C1FCA: re-pair 7788CCF6 after the migration", "mac": "7788CCF6"}],
   "unrecognised": [{"item": 6, "sub": 0, "data": "01000000"}]
 }

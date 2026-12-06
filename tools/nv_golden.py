@@ -82,6 +82,14 @@ def made_up():
     )
     yield 'ows_bad_cfg', nvows.encode({(0x21, 0): bytes([0, 0, 7, 0]) + bytes(4)})
     yield (
+        'ows_sensor_cfg_power_pulse',
+        nvows.encode(
+            {
+                (0x21, 0): bytes([0x03, 0, 0xFF, 12]) + (250).to_bytes(2, 'little') + (5000).to_bytes(2, 'little'),
+            }
+        ),
+    )
+    yield (
         'ows_secured_sensor',
         nvows.encode(
             {

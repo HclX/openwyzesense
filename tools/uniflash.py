@@ -34,6 +34,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DSLITE = ROOT / '.toolchain/uniflash/deskdb/content/TICloudAgent/linux/ccs_base/DebugServer/bin/DSLite'
 CONFIG = ROOT / 'firmware/boards/wyze_contact_v1/xds110_2pin.ccxml'
 APP_END = 0x1E000  # page 30: the NV page; page 31: code + the CCFG (the MAC)
+PAGE29 = 0x1D000  # page 29: factory MAC + key on v2 leak/climate boards (BOARD_MAC_ADDR = 0x1D000)
 CLEAN_RESET = ['-s', 'KeepDebugPoweredAtDisconnect=false', '-r', '2']
 
 
@@ -96,17 +97,24 @@ def _valid_hex_mac(mac):
     return len(mac) == 8 and all(c in b'0123456789ABCDEF' for c in mac) and mac != b'00000000'
 
 
+def has_page29_mac(flash):
+    return len(flash) >= PAGE29 + 0x1000 and _valid_hex_mac(flash[PAGE29 : PAGE29 + 8])
+
+
 def read_chip_ccfg(config=CONFIG):
     with tempfile.TemporaryDirectory() as t:
         ccfg = read(CCFG_ADDR, 22, pathlib.Path(t) / 'ccfg.bin', config)
-    mac = ccfg[0x24:0x2C]
-    if not _valid_hex_mac(mac):
-        raise RuntimeError(f'chip CCFG has no valid 8-hex-digit MAC ({mac.hex()}): refusing to touch flash')
+        mac = ccfg[0x24:0x2C]
+        if not _valid_hex_mac(mac):
+            p29 = read(PAGE29, 2, pathlib.Path(t) / 'p29.bin', config)
+            if _valid_hex_mac(p29):
+                return ccfg, p29.decode('ascii')
+            raise RuntimeError(f'chip CCFG has no valid 8-hex-digit MAC ({mac.hex()}): refusing to touch flash')
     return ccfg, mac.decode('ascii')
 
 
 def verify_backup(backup_dir, config=CONFIG):
-    """Verify backup_dir/flash.bin is a complete 128 KB dump matching the connected chip's CCFG MAC."""
+    """Verify backup_dir/flash.bin is a complete 128 KB dump matching the connected chip's MAC and protected pages."""
     bdir = pathlib.Path(backup_dir)
     fl_path = bdir / 'flash.bin'
     if not fl_path.is_file():
@@ -121,10 +129,17 @@ def verify_backup(backup_dir, config=CONFIG):
             raise ValueError(f'{fl_path} SHA-256 does not match {meta_path}')
     ccfg, mac = read_chip_ccfg(config)
     bak_ccfg = fl[CCFG_ADDR:]
-    if bak_ccfg[0x24:0x2C].decode(errors='replace') != mac:
-        raise ValueError(f'backup MAC {bak_ccfg[0x24:0x2C]!r} does not match connected chip MAC {mac}')
+    p29 = has_page29_mac(fl)
+    bak_mac = fl[PAGE29 : PAGE29 + 8] if p29 else bak_ccfg[0x24:0x2C]
+    if bak_mac.decode(errors='replace') != mac:
+        raise ValueError(f'backup MAC {bak_mac!r} does not match connected chip MAC {mac}')
     if bak_ccfg[:BL_CONFIG] + bak_ccfg[BL_CONFIG + 4 :] != ccfg[:BL_CONFIG] + ccfg[BL_CONFIG + 4 :]:
         raise ValueError('connected chip CCFG differs from backup outside BL_CONFIG')
+    if p29:
+        with tempfile.TemporaryDirectory() as t:
+            chip_p29 = read(PAGE29, 1024, pathlib.Path(t) / 'p29.bin', config)
+        if chip_p29 != fl[PAGE29 : PAGE29 + 0x1000]:
+            raise ValueError('connected chip page 29 differs from backup')
     return mac
 
 
@@ -132,8 +147,16 @@ def flash(app, config=CONFIG, nv='keep', backup_dir=None):
     data = pathlib.Path(app).read_bytes()
     if not data or len(data) > APP_END:
         raise ValueError(f'{app}: {len(data)} bytes: an app image for pages 0-29 only (never the NV page or the CCFG)')
+    bak_p29 = None
     if backup_dir is not None:
         verify_backup(backup_dir, config)
+        fl = (pathlib.Path(backup_dir) / 'flash.bin').read_bytes()
+        if has_page29_mac(fl):
+            bak_p29 = fl[PAGE29 : PAGE29 + 0x1000]
+            if len(data) > PAGE29 and data[PAGE29 : PAGE29 + 0x1000].ljust(0x1000, b'\xff') != bak_p29:
+                raise ValueError(
+                    f'{app}: {len(data)} bytes: refusing to overwrite page 29 ({PAGE29:#x}, factory MAC and key)'
+                )
     dslite(
         'flash',
         '--config',
@@ -149,6 +172,11 @@ def flash(app, config=CONFIG, nv='keep', backup_dir=None):
     if back != data:
         raise RuntimeError('read-back differs from the image')
     nv_step(nv, config)
+    if bak_p29 is not None:
+        with tempfile.TemporaryDirectory() as t:
+            chip_p29 = read(PAGE29, 1024, pathlib.Path(t) / 'p29.bin', config)
+        if chip_p29 != bak_p29:
+            raise RuntimeError('page 29 changed!')
     reset(config)
 
 

@@ -61,6 +61,9 @@ fn import_refuses_what_the_reference_refuses() {
         ),
         format!(r#"{base},"cfg":{{"type":"0E","pull":"sideways"}}}}"#),
         format!(r#"{base},"cfg":{{"debounce_ms":5001}}}}"#),
+        format!(r#"{base},"cfg":{{"tx_power_dbm":13}}}}"#),
+        format!(r#"{base},"cfg":{{"event_pulse_ms":100}}}}"#),
+        format!(r#"{base},"cfg":{{"event_pulse_ms":60001}}}}"#),
     ];
     for r in refused {
         assert!(nv::import(&doc(&r)).is_err(), "{r}");
