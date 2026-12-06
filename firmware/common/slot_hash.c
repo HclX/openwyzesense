@@ -23,7 +23,7 @@ void slot_hash_page(uint8_t page_idx, const uint8_t *slot_base, uint8_t out[SLOT
 {
     uint8_t h[16] = {0};
     uint8_t dom[16] = {'O', 'W', 'S', 'P', 0, 0, 0, page_idx, 0, 0, 0, 0, 0, 0, 0, 0};
-    const uint8_t *data = page_idx == 0 ? slot_base + SLOT_IMAGE_OFFSET : slot_base + (uint32_t)page_idx * BOOT_PAGE;
+    const uint8_t *data = page_idx == 0 ? slot_base + SLOT_IMAGE_OFFSET : slot_base + (size_t)page_idx * BOOT_PAGE;
     size_t len = page_idx == 0 ? (BOOT_PAGE - SLOT_IMAGE_OFFSET) : BOOT_PAGE;
     aes128_mmo_update(h, dom, sizeof dom);
     aes128_mmo_update(h, data, len);
