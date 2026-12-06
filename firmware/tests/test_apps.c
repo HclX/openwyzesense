@@ -16,6 +16,7 @@
 #include "mac154.h"
 #include "ota.h"
 #include "sensor_app.h"
+#include "slot_hash.h"
 #include "sniffer_app.h"
 #include "seclink.h"
 #include "wyze_app.h"
@@ -757,9 +758,29 @@ static void test_sensor_without_radio(void)
 static uint8_t img_old[IMG_MAX] __attribute__((aligned(8)));
 static uint8_t img_new[2][IMG_MAX] __attribute__((aligned(8)));
 
+static void stamp_page_hashes(uint8_t *img, uint32_t size)
+{
+    static uint8_t padded[SLOT_SIZE];
+    uint32_t total = SLOT_IMAGE_OFFSET + size;
+    memset(padded, 0xFF, sizeof padded);
+    memcpy(padded, img, total);
+    uint8_t count = slot_hash_page_count(size);
+    padded[SLOT_HASH_MARKER_OFF] = SLOT_HASH_MAGIC_0;
+    padded[SLOT_HASH_MARKER_OFF + 1] = SLOT_HASH_MAGIC_1;
+    padded[SLOT_HASH_MARKER_OFF + 2] = SLOT_HASH_FORMAT;
+    padded[SLOT_HASH_MARKER_OFF + 3] = count;
+    for (uint8_t k = 0; k < count; k++) {
+        slot_hash_page(k, padded, padded + SLOT_HASH_TABLE_OFF + (size_t)k * SLOT_HASH_ENTRY_LEN);
+    }
+    slot_hash_root(padded, padded + SLOT_HASH_ROOT_OFF);
+    memcpy(img + SLOT_HASH_MARKER_OFF, padded + SLOT_HASH_MARKER_OFF,
+           SLOT_HASH_ROOT_OFF + SLOT_HASH_ROOT_LEN - SLOT_HASH_MARKER_OFF);
+}
+
 // A slot image as tools/slot_image.py makes it: its header (for the host board and target slot), then valid ARM
 // vector table + size bytes of "code"
-static size_t make_image(int slot, uint8_t *img, uint32_t version, uint32_t size, uint8_t seed, bool confirmed)
+static size_t make_image_ex(int slot, uint8_t *img, uint32_t version, uint32_t size, uint8_t seed, bool confirmed,
+                            bool with_hashes)
 {
     slot_header_t h;
     memset(img, 0xFF, SLOT_IMAGE_OFFSET);
@@ -783,7 +804,15 @@ static size_t make_image(int slot, uint8_t *img, uint32_t version, uint32_t size
         h.confirmed = 0;
     }
     memcpy(img, &h, sizeof h);
+    if (with_hashes) {
+        stamp_page_hashes(img, size);
+    }
     return SLOT_IMAGE_OFFSET + size;
+}
+
+static size_t make_image(int slot, uint8_t *img, uint32_t version, uint32_t size, uint8_t seed, bool confirmed)
+{
+    return make_image_ex(slot, img, version, size, seed, confirmed, true);
 }
 
 // The update the host has: version v, its slot-A build 8800 bytes, its slot-B build 9000 (they differ, as builds
@@ -831,6 +860,8 @@ static void boot_ota_world(uint32_t flags)
     CHECK(r && r->n == 9 && r->p[4] == (flags & GW_FLAGS_SUPPORTED));
 }
 
+static uint16_t last_ota_detail;
+
 // The next OWS_SUB_OTA_DONE (0x53F1 0x13: the sensor's result, for the version offered) within ms: its status, -1 if none came
 static int ota_result(uint32_t ms)
 {
@@ -839,8 +870,9 @@ static int ota_result(uint32_t ms)
     if (!r) {
         return -1;
     }
-    CHECK(r->n == 14 && !memcmp(r->p + 1, sensor_app.sensor.cfg.mac, 8) &&
+    CHECK((r->n == 14 || r->n == 16) && !memcmp(r->p + 1, sensor_app.sensor.cfg.mac, 8) &&
           ota_be32(r->p + 10) == header_of(host_ota.img[0])->version);
+    last_ota_detail = r->n == 16 ? (uint16_t)(((uint16_t)r->p[14] << 8) | r->p[15]) : 0u;
     return r->p[9];
 }
 
@@ -1044,14 +1076,15 @@ static void test_ota_bad_crc(void)
     CHECK(sn->resets == 0 && sn->slot == 0 && running_version() == 10);
 }
 
-// Battery too low when offered: refused, nothing erased; low half-way: stopped before next page erase, version 10 stays
+// Battery too low when offered: deferred, nothing erased; low half-way: deferred before next page erase, version 10 stays
 static void test_ota_battery(void)
 {
     boot_ota_world(GW_FLAG_OTA);
     pair(false);
     sn->battery_mv = 1900;
     stage_and_press();
-    CHECK(ota_result(30000) == OTA_DONE_REFUSED);
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
+    CHECK(last_ota_detail == 1900);
     CHECK(strstr(sn_text, "bytes: battery low") && sn->flash_erases == 0);
 
     boot_ota_world(GW_FLAG_OTA);
@@ -1061,13 +1094,99 @@ static void test_ota_battery(void)
         run(200);
     }
     uint32_t erases_before = sn->flash_erases;
-    CHECK(erases_before == 1);  // only page 0 of slot B erased so far (30 * 96 = 2880 B < 4096 B)
+    CHECK(erases_before == 1);  // only page 0 of slot B erased so far (30 * 80 = 2400 B < 4096 B)
     sn->battery_mv = 1900;
-    CHECK(ota_result(30000) == OTA_DONE_FLASH);
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
+    CHECK(last_ota_detail == 1900);
     run(2000);
     CHECK(sn->flash_erases == erases_before);  // subsequent 4 KB pages were never erased
     CHECK(slot_holds(0, img_old, SLOT_IMAGE_OFFSET + 8000));
-    CHECK(sn->resets == 0 && sn->slot == 0 && strstr(sn_text, "ota stopped: battery low"));
+    CHECK(sn->resets == 0 && sn->slot == 0 && strstr(sn_text, "ota deferred: battery low"));
+}
+
+// Resumable OTA (#134): per-page AES-MMO hashes, hysteresis, reboot resume, corrupt page rewrite, legacy image, delta skip
+static void test_ota_resumable(void)
+{
+    // 1. Battery defer after page 0 finishes -> hysteresis rejects at 2100 mV -> resumes at page 1 at 2200 mV
+    boot_ota_world(GW_FLAG_OTA);
+    pair(false);
+    stage_and_press();
+    while (host_ota.needs < 60) {  // 60 * 80 = 4800 B -> page 0 complete, page 1 started
+        run(200);
+    }
+    sn->battery_mv = 1900;
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1900);
+    // Hysteresis: 2100 mV >= OTA_MIN_MV (2000) but < OTA_MIN_MV + 150 (2150) -> still deferred!
+    sn->battery_mv = 2100;
+    stage_and_press();
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 2100);
+    // Recover above 2150 mV: resumes from page 1 (offset 4096), skipping page 0 (0 erases for page 0)
+    sn->battery_mv = 2200;
+    uint32_t erases_before = sn->flash_erases;
+    int needs_before = host_ota.needs;
+    stage_and_press();
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(strstr(sn_text, "resume at 4096"));
+    // Slot B image is 9256 B (3 pages: 0, 1, 2); resuming from page 1 only erases pages 1 and 2 (2 erases)
+    CHECK(sn->flash_erases - erases_before == 2);
+    CHECK(host_ota.needs - needs_before < 70);  // ~65 blocks for 5160 B instead of 116 for full 9256 B
+    run(100);
+    CHECK(sn->slot == 1 && running_version() == 11);
+
+    // 2. Reboot mid-transfer (RAM lost) -> boots old v10 -> resumes from flash at page 1 and completes
+    boot_ota_world(GW_FLAG_OTA);
+    pair(false);
+    stage_and_press();
+    while (host_ota.needs < 60) {
+        run(200);
+    }
+    host_boot(sn);  // hard reboot: RAM wiped, hysteresis cleared
+    run(200);
+    CHECK(sn->slot == 0 && running_version() == 10);
+    // Corrupt a byte in page 1 (which is partially written anyway) and verify page 0 is still skipped
+    sn->flash[SLOT_B_BASE + BOOT_PAGE + 5] ^= 0xFF;
+    uint32_t erases_reboot = sn->flash_erases;
+    stage_and_press();
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(strstr(sn_text, "resume at 4096"));
+    CHECK(sn->flash_erases - erases_reboot == 2);
+    run(100);
+    CHECK(sn->slot == 1 && running_version() == 11);
+
+    // 3. Torn page 0 header (corrupt byte in root hash) -> immediate BAD_CRC, then clean fresh retry succeeds
+    boot_ota_world(GW_FLAG_OTA);
+    pair(false);
+    host_ota.corrupt_at = SLOT_HASH_ROOT_OFF;  // corrupt root hash in block 2 (off=160..239)
+    stage_and_press();
+    CHECK(ota_result(30000) == OTA_DONE_BAD_CRC);
+    CHECK(host_ota.needs <= 5);  // failed fast right after 256-byte header, didn't transfer all 9 KB
+    host_ota.corrupt_at = -1;
+    stage_and_press();
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(100);
+    CHECK(sn->slot == 1 && running_version() == 11);
+
+    // 4. Legacy image without page-hash table (0xFF at 0x50) -> transfers cleanly from offset 0
+    boot_ota_world(GW_FLAG_OTA);
+    host_ota.len[0] = make_image_ex(0, img_new[0], 11, 8800, 0xA0, false, false);
+    host_ota.len[1] = make_image_ex(1, img_new[1], 11, 9000, 0xB0, false, false);
+    pair(false);
+    stage_and_press();
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(100);
+    CHECK(sn->slot == 1 && running_version() == 11);
+
+    // 5. Delta skip: pre-populate page 1 in slot B with identical content -> fresh transfer skips erasing page 1
+    boot_ota_world(GW_FLAG_OTA);
+    memcpy(sn->flash + SLOT_B_BASE + BOOT_PAGE, img_new[1] + BOOT_PAGE, BOOT_PAGE);
+    pair(false);
+    stage_and_press();
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    // Only pages 0 and 2 were erased; page 1 was skipped untouched!
+    CHECK(sn->flash_erases == 2);
+    CHECK(host_ota.needs < 70);
+    run(100);
+    CHECK(sn->slot == 1 && running_version() == 11);
 }
 
 // Refused: not newer than what runs. Accepted without a button press on a normal A1 check-in.
@@ -2833,6 +2952,7 @@ int main(void)
     test_ota_reset_midway();
     test_ota_bad_crc();
     test_ota_battery();
+    test_ota_resumable();
     test_ota_refused();
     test_ota_off_and_not_a_slot_image();
     test_sniffer_max_frame();

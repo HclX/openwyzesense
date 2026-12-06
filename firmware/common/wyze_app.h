@@ -107,6 +107,8 @@ extern const uint8_t app_key[16];
 // Provided by the platform: AES-128-ECB over n bytes (n a multiple of 16), in and out may be the same buffer.
 void aes128_ecb_encrypt(const uint8_t key[16], const uint8_t *in, uint8_t *out, size_t n);
 void aes128_ecb_decrypt(const uint8_t key[16], const uint8_t *in, uint8_t *out, size_t n);
+// AES-128 Matyas-Meyer-Oseas (MMO) hash step: H_i = AES-128-Enc(H_{i-1}, m_i) XOR m_i over 16-byte blocks.
+void aes128_mmo_update(uint8_t h[16], const uint8_t *in, size_t n);
 
 // Zero-pads plaintext to a multiple of 16 and encrypts it with app_key. Returns the padded length.
 size_t app_encrypt(const uint8_t *pt, size_t n, uint8_t *out);

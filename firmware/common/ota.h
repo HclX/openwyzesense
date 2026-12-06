@@ -9,7 +9,7 @@
 //                              (4 bytes each; as in each build's slot header)
 //   request sensor -> gateway  4F 11, MAC (8), slot (1: 0 A, 1 B, the build it wants), offset (4)
 //   block   gateway -> sensor  4F 12, offset (4), length (1), data (length <= OTA_BLOCK)
-//   done    sensor -> gateway  4F 13, MAC (8), status (1, OTA_DONE_*), version (4)
+//   done    sensor -> gateway  4F 13, MAC (8), status (1, OTA_DONE_*), version (4) [, detail (2)]
 // All numbers big-endian. Offsets count from the start of the slot image (its 256-byte header, then the image: what
 // tools/slot_image.py writes); the sensor writes it into its other slot, in order, and checks it at the end.
 //
@@ -19,7 +19,7 @@
 //                                    -> 0x53F1 0x10: status (0 staged, OTA_HOST_REFUSED: GW_FLAG_OTA off, malformed)
 //   0x53F1 0x11 need    gw -> host   MAC (8), slot (1), offset (4), length (1)
 //   0x53F0 0x12 data    host -> gw   offset (4), data (<= OTA_HOST_CHUNK) of the block needed
-//   0x53F1 0x13 done    gw -> host   MAC (8), status (1), version (4)
+//   0x53F1 0x13 done    gw -> host   MAC (8), status (1), version (4) [, detail (2)]
 // Up to GW_MAX_OTA_TARGETS sensors (or wildcard "********") may be staged in one wave; one active block stream at a
 // time, and a distinct offer payload replaces the staged wave.
 #pragma once
@@ -35,7 +35,14 @@ enum { APP_OTA_OFFER = 0x10, APP_OTA_REQUEST = 0x11, APP_OTA_BLOCK = 0x12, APP_O
 #define OTA_HOST_CHUNK   32  // image bytes per 0x53F0 0x12 packet (37 B payload, 44 B in all with framing)
 #define OTA_HOST_REFUSED 0xE0
 
-enum { OTA_DONE_OK = 0, OTA_DONE_BAD_CRC = 1, OTA_DONE_REFUSED = 2, OTA_DONE_GAVE_UP = 3, OTA_DONE_FLASH = 4 };
+enum {
+    OTA_DONE_OK = 0,
+    OTA_DONE_BAD_CRC = 1,
+    OTA_DONE_REFUSED = 2,
+    OTA_DONE_GAVE_UP = 3,
+    OTA_DONE_FLASH = 4,
+    OTA_DEFERRED_BATTERY = 5,  // battery too low to start or continue; detail (if present) is battery_mv
+};
 
 static inline uint32_t ota_be32(const uint8_t *p)
 {

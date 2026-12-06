@@ -299,11 +299,17 @@ static void ota_request(sensor_t *s, uint32_t now)
 
 static void ota_send_done(sensor_t *s, uint32_t now)
 {
-    uint8_t pt[15] = {APP_OURS, APP_OTA_DONE};
+    uint8_t pt[17] = {APP_OURS, APP_OTA_DONE};
     memcpy(pt + 2, s->cfg.mac, 8);
     pt[10] = s->ota.status;
     ota_put_be32(pt + 11, s->ota.offer.version);
-    send_report_msg(s, pt, sizeof pt, now);
+    size_t len = 15;
+    if (s->ota.detail) {
+        pt[15] = (uint8_t)(s->ota.detail >> 8);
+        pt[16] = (uint8_t)s->ota.detail;
+        len = 17;
+    }
+    send_report_msg(s, pt, len, now);
 }
 
 // The update ends (status in s->ota.status): tell the gateway (C3), then the app (ota_end, on C3's ACK or failure)
@@ -347,7 +353,9 @@ static bool ota_offered(sensor_t *s, const uint8_t *pt, size_t n, bool sealed, u
                             {ota_be32(pt + 9), ota_be32(pt + 17)},
                             {ota_be32(pt + 13), ota_be32(pt + 21)},
                             0,
-                            sealed};
+                            sealed,
+                            0};
+    s->ota.detail = 0;
     uint8_t st = s->io.ota_offer(s->io.ctx, &o);
     if (st == OTA_DONE_OK && (o.slot > 1 || !o.size[o.slot] || o.size[o.slot] > SLOT_SIZE - SLOT_IMAGE_OFFSET)) {
         st = OTA_DONE_REFUSED;
@@ -359,10 +367,14 @@ static bool ota_offered(sensor_t *s, const uint8_t *pt, size_t n, bool sealed, u
         return true;
     }
     s->ota.active = true;
-    s->ota.offset = 0;
     s->ota.total = SLOT_IMAGE_OFFSET + o.size[o.slot];
+    s->ota.offset = o.start_offset <= s->ota.total ? o.start_offset : 0;
     s->ota.rounds = 0;
-    next_step(s, now + REPORT_GAP_MS);
+    if (s->ota.offset >= s->ota.total) {
+        ota_finish(s, s->io.ota_check(s->io.ctx, &s->ota.offer), now);
+    } else {
+        next_step(s, now + REPORT_GAP_MS);
+    }
     return true;
 }
 
@@ -376,14 +388,16 @@ static bool ota_block(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
     if (!s->ota.active || off != s->ota.offset || !len || len > OTA_BLOCK || 6u + len > n || len > s->ota.total - off) {
         return false;
     }
-    if (!s->io.ota_write(s->io.ctx, off, pt + 6, len)) {
-        ota_finish(s, OTA_DONE_FLASH, now);
+    uint32_t next_off = off + len;
+    uint8_t st = s->io.ota_write(s->io.ctx, off, pt + 6, len, &next_off);
+    if (st != OTA_DONE_OK) {
+        ota_finish(s, st, now);
         return true;
     }
-    s->ota.offset += len;
+    s->ota.offset = next_off;
     s->ota.rounds = 0;
     s->polls_left = 0;
-    if (s->ota.offset == s->ota.total) {
+    if (s->ota.offset >= s->ota.total) {
         ota_finish(s, s->io.ota_check(s->io.ctx, &s->ota.offer), now);
     } else {
         next_step(s, now + OTA_GAP_MS);

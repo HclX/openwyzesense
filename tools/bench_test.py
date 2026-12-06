@@ -401,7 +401,7 @@ def case_ota_mid_cmd(ser, link, mac, ctx):
         elif sub_id == host.OWS_SUB_SENSOR_CMD and len(sub) == 1:
             print(f'  mid-OTA OWS_SUB_SENSOR_CMD status: 0x{sub[0]:02X}')
             assert sub[0] == 0x00
-        elif sub_id == host.OWS_SUB_OTA_DONE and len(sub) == 13:
+        elif sub_id == host.OWS_SUB_OTA_DONE and len(sub) >= 13:
             st_done = sub[8]
             ver_done = int.from_bytes(sub[9:13], 'big')
             print(f'  OTA_DONE status={st_done} ver={ver_done} in {time.time() - t0:.1f}s ({needs} blocks)')

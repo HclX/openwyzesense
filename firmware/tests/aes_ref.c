@@ -118,6 +118,21 @@ void aes128_ecb_encrypt(const uint8_t key[16], const uint8_t *in, uint8_t *out, 
     }
 }
 
+void aes128_mmo_update(uint8_t h[16], const uint8_t *in, size_t n)
+{
+    uint8_t rk[176], block[16];
+    for (size_t b = 0; b < n; b += 16) {
+        expand_key(h, rk);
+        for (int i = 0; i < 16; i++) {
+            block[i] = in[b + i];
+        }
+        encrypt_block(rk, block);
+        for (int i = 0; i < 16; i++) {
+            h[i] = block[i] ^ in[b + i];
+        }
+    }
+}
+
 void aes128_ecb_decrypt(const uint8_t key[16], const uint8_t *in, uint8_t *out, size_t n)
 {
     uint8_t rk[176];

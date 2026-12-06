@@ -407,14 +407,15 @@ static uint8_t fake_ota_offer(void *ctx, sensor_ota_offer_t *o)
     return OTA_DONE_OK;
 }
 
-static bool fake_ota_write(void *ctx, uint32_t off, const uint8_t *data, size_t len)
+static uint8_t fake_ota_write(void *ctx, uint32_t off, const uint8_t *data, size_t len, uint32_t *next_off)
 {
     (void)ctx;
     (void)off;
     (void)data;
     (void)len;
+    (void)next_off;
     ota_writes_seen++;
-    return true;
+    return OTA_DONE_OK;
 }
 
 static void send_enc_downlink(sensor_t *s, const uint8_t *pt, size_t pt_len, uint32_t now)

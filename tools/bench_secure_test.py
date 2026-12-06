@@ -373,7 +373,7 @@ def case_sealed_ota(ctx):
                     print(f'  [block #{needs}, off={off}/{len(builds[slot])}] ({time.time() - t0:.1f}s)')
         elif sub_id == host.OWS_SUB_SENSOR_CMD and len(sub) == 1:
             assert sub[0] == 0x00, f'mid-OTA SENSOR_CMD refused: 0x{sub[0]:02X}'
-        elif sub_id == host.OWS_SUB_OTA_DONE and len(sub) == 13:
+        elif sub_id == host.OWS_SUB_OTA_DONE and len(sub) >= 13:
             st_done = sub[8]
             ver_done = int.from_bytes(sub[9:13], 'big')
             print(f'  sealed OTA_DONE status={st_done} ver={ver_done} in {time.time() - t0:.1f}s ({needs} blocks)')

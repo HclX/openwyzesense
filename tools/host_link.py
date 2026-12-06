@@ -411,7 +411,7 @@ class HostLink:
                     end = max(end, time.time() + 60.0)
                 if progress:
                     progress(smac, slot, off + n, len(builds[slot]))
-            elif sub == host.OWS_SUB_OTA_DONE and len(p) == 13:
+            elif sub == host.OWS_SUB_OTA_DONE and len(p) >= 13:
                 smac, st = p[:8], p[8]
                 if not wildcard and smac not in in_flight and smac not in results:
                     continue

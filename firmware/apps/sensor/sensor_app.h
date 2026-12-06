@@ -39,6 +39,12 @@ typedef struct {
     bool ota_window;
     uint32_t ota_window_until;
     uint32_t next_ota_poll;  // while the window is open: a poll every OTA_POLL_EVERY_MS
+    bool ota_bat_deferred;   // RAM hysteresis flag (#134): require OTA_MIN_MV + 150 mV after a battery defer
+    bool ota_has_table;      // current OTA transfer has a verified per-page AES-MMO hash table (#134)
+    uint32_t ota_offer_size;
+    uint32_t ota_offer_crc;
+    uint32_t ota_offer_version;
+    uint8_t ota_offer_slot;
     bool long_press_done;
     uint32_t button_down_ms;
     bool led_on;                       // current OK LED level during a non-blocking blink sequence (battery boards)

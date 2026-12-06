@@ -24,6 +24,7 @@ typedef struct {
     uint32_t size[2], crc[2];  // of the slot-A and slot-B builds, as their slot headers have them
     uint8_t slot;              // the build to take (ota_offer sets it: the slot not running)
     bool sealed;               // it came in an SL_FRAME, from the gateway the sensor shares a session with (#28)
+    uint32_t start_offset;     // initial byte offset to request (0 for fresh, or resumed page boundary / total)
 } sensor_ota_offer_t;
 
 typedef struct {
@@ -40,8 +41,9 @@ typedef struct {
     // OTA updates (common/ota.h, docs/design/ota.md); all NULL: the sensor ignores offers (as a stock one would).
     // ota_offer: an update offered; OTA_DONE_OK to take it (o->slot set to the build wanted), else the refusal
     uint8_t (*ota_offer)(void *ctx, sensor_ota_offer_t *o);
-    // ota_write: the next bytes of the slot image, in order from 0
-    bool (*ota_write)(void *ctx, uint32_t off, const uint8_t *data, size_t len);
+    // ota_write: write the next bytes of the slot image; returns OTA_DONE_OK (0) on success or OTA_DONE_* /
+    // OTA_DEFERRED_BATTERY on failure. May advance *next_off past already-matching pages (resumable OTA, #134).
+    uint8_t (*ota_write)(void *ctx, uint32_t off, const uint8_t *data, size_t len, uint32_t *next_off);
     // ota_check: all written; OTA_DONE_OK if the slot now holds the offered image, else OTA_DONE_BAD_CRC
     uint8_t (*ota_check)(void *ctx, const sensor_ota_offer_t *o);
     // ota_end: the update is over and the gateway told (or that failed); status OTA_DONE_* (OK: run the new image)
@@ -117,6 +119,7 @@ typedef struct {
         uint32_t offset, total;  // bytes of the slot image written / to write (header + image)
         uint8_t rounds;          // block requests in a row without a block
         uint8_t status;          // the C3 to send
+        uint16_t detail;         // optional 16-bit detail for APP_OTA_DONE (e.g. battery_mv for OTA_DEFERRED_BATTERY)
     } ota;
     uint32_t acks;         // frames of ours ACKed since the start (the app: has it talked to its gateway)
     bool check_in;         // the A1 queued by sensor_check_in: JOIN_POLLS polls after it, any type
