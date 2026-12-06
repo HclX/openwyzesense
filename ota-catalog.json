@@ -1,9 +1,174 @@
 {
   "format": "openwyzesense-ota-catalog",
   "schema": 1,
-  "generated_at": "2026-12-06T11:46:12Z",
+  "generated_at": "2026-12-06T15:46:51Z",
   "releases": {
     "openwyzesense": [
+      {
+        "version": "v0.2.16",
+        "version_u32": 135168,
+        "channel": "stable",
+        "published_at": "2026-12-06T15:46:07Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.16",
+        "summary": "Firmware for Wyze Sense v1 hardware (the ESP32/ESP8266 IP relay: HclX/wyzesense_relay), and the `ows-flash`",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.16",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.16/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.16.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 45100,
+            "sha256": "9df29639d10ecea6ec66dd4750e0fb78ff630fb04696531f9d106d2e609527e8"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.16.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 47096,
+            "sha256": "a819c025b737c9a794534f3313c7e5861830f85a99ba6a837448c1f5ce4e3968"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.16.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.16.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 53852,
+            "sha256": "732df7f964b7bf668c0025cc14ab12af62fc9d5e28b6a3288623643564760681"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.16.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 53852,
+            "sha256": "95e3c98b489c3f260a4227e2783c9f248f0b873765bcaddbb3ad93350e844810"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.16.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.16.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 53844,
+            "sha256": "f658dfe80fc74aab84b03dff3a1259347a8fdf4c89f138d14f0a6a981c31a09c"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.16.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 53844,
+            "sha256": "138dfa06eb67725acb999ea02978fa802e0d7603969d3e16d51af6ad9a2f33ef"
+          },
+          {
+            "file": "ows-sensor-leak-v2-boot-v0.2.16.bin",
+            "device": "Wyze v2 leak",
+            "what": "sensor: boot selector",
+            "board": "wyze_leak",
+            "product": "boot",
+            "size": 580,
+            "sha256": "6e871a2b08976d1609d421d8db89f3568d6140561df0cfb396261b26913fcda1"
+          },
+          {
+            "file": "ows-sensor-leak-v2-slot-a-v0.2.16.img",
+            "device": "Wyze v2 leak",
+            "what": "sensor: slot A",
+            "board": "wyze_leak",
+            "product": "sensor-leak-v2",
+            "size": 54916,
+            "sha256": "d38aa1e742bac36ad297a8edfa1222f9608820ffdd5e1109e48812ef421256ae"
+          },
+          {
+            "file": "ows-sensor-leak-v2-slot-b-v0.2.16.img",
+            "device": "Wyze v2 leak",
+            "what": "sensor: slot B",
+            "board": "wyze_leak",
+            "product": "sensor-leak-v2",
+            "size": 54916,
+            "sha256": "767c696119f039a49182d415f3da73e47017b5c50a1c01503461760951d6bb0e"
+          },
+          {
+            "file": "ows-sensor-climate-v2-boot-v0.2.16.bin",
+            "device": "Wyze v2 climate",
+            "what": "sensor: boot selector",
+            "board": "wyze_climate",
+            "product": "boot",
+            "size": 584,
+            "sha256": "0c42d4420b4eb600089d42d8a34bb19341a2236257cc028bb00b60f546be8e68"
+          },
+          {
+            "file": "ows-sensor-climate-v2-slot-a-v0.2.16.img",
+            "device": "Wyze v2 climate",
+            "what": "sensor: slot A",
+            "board": "wyze_climate",
+            "product": "sensor-climate-v2",
+            "size": 55320,
+            "sha256": "5a623c6e3e3d31b63c3727abf3fd831791da8f7772980caa18b10da62f19e385"
+          },
+          {
+            "file": "ows-sensor-climate-v2-slot-b-v0.2.16.img",
+            "device": "Wyze v2 climate",
+            "what": "sensor: slot B",
+            "board": "wyze_climate",
+            "product": "sensor-climate-v2",
+            "size": 55320,
+            "sha256": "7a4b81c31ddccbfa74b5f1febee9bf94593faedcb1b90e5739ff4f1735893521"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.16",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1243584,
+            "sha256": "e979616ee5e5c095e5d9cb6345e575d470c185b091925f17e61a6386afe8ec9d"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
       {
         "version": "v0.2.15",
         "version_u32": 134912,
