@@ -11,6 +11,7 @@ on:
   schedule:
     # Pick up new HclX/wyzesenserelay releases automatically
     - cron: '17 3 * * *'
+  workflow_call:
   workflow_dispatch:
 
 permissions:

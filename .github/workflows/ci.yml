@@ -181,3 +181,11 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --verify-tag $pre --title "OpenWyzeSense $GITHUB_REF_NAME" \
             --notes-file dist/README.md
+
+  ota-catalog:
+    # gh release create with GITHUB_TOKEN does not trigger separate on:release workflows, so invoke it directly.
+    needs: [release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ota-catalog.yml
+    permissions:
+      contents: write
