@@ -41,6 +41,22 @@ def read(fd, seconds):
     return out.decode(errors='replace')
 
 
+def read_line(fd, want, seconds):
+    """Reads until a line starting with want arrives (or seconds pass), and returns it: unlike read(), it does not
+    wait out the time, so a button pressed and released around it stays a short press (SHORT_PRESS_MAX_MS 1 s,
+    of which driving the pin from the debugger already takes a good part)."""
+    out, end = b'', time.time() + seconds
+    while time.time() < end:
+        try:
+            out += os.read(fd, 4096)
+        except BlockingIOError:
+            time.sleep(0.01)
+        for line in out.decode(errors='replace').splitlines():
+            if line.startswith(want):
+                return line
+    return out.decode(errors='replace')
+
+
 def test_buttons_wake_the_sensor_and_report_once():
     assert SENSOR.exists(), 'build it first: cmake --preset fw && cmake --build --preset fw'
     hw.flash(SENSOR, erase_nv=True)
@@ -55,7 +71,7 @@ def test_buttons_wake_the_sensor_and_report_once():
         assert 'input' not in banner  # released buttons: no event at boot
         for dio, name, after in ((13, 'event', []), (14, 'button', ['button', 'short'])):
             hw.press(dio)
-            assert read(fd, 1).split() == ['input', name, '1']
+            assert read_line(fd, f'input {name} 1', 1).split() == ['input', name, '1']
             hw.release(dio)
             assert read(fd, 1).split() == ['input', name, '0'] + after  # a short press of the button: OTA window
         # the button held 3.04 s starts a join while still down (and fails if no test gateway has pairing on)

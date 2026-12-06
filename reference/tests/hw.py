@@ -6,9 +6,14 @@ import fcntl
 import os
 import pathlib
 import subprocess
+import sys
 import time
+from dataclasses import dataclass, field
+
+import owslab
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+PROBE_SERIAL = ''  # the XDS110 to use when there are several (lab.toml's launchpad.probe_serial)
 
 
 def uart():
@@ -23,6 +28,7 @@ def openocd(*commands):
         str(ocd),
         '-f',
         'interface/xds110.cfg',
+        *(['-c', f'adapter serial {PROBE_SERIAL}'] if PROBE_SERIAL else []),
         '-c',
         'transport select jtag',
         '-c',
@@ -99,3 +105,53 @@ def press(dio, pressed=True):
 
 def release(dio):
     press(dio, False)
+
+
+@dataclass
+class SensorBench:
+    """Our dongle as the gateway and the LaunchPad as the sensor, as test_hw_sensor / _secure / _ota use them."""
+
+    uart: str
+    dongle: str
+    dongle_mac: bytes  # the dongle a test may use: it checks the handshake against this before touching it
+    buttons: dict = field(default_factory=lambda: {'input': 13, 'pair': 14})
+    problem: str = ''  # why lab.toml could not give the bench (the tests then fail with it, when enabled)
+    radio: object = None  # lab.toml's radio section (owslab.Radio), None without a lab.toml
+    net_key: bytes = None  # the bench host's K_net (owslab Lab.net_key): None, a random one per test
+
+
+def sensor_bench():
+    """The sensor bench from lab.toml (docs/lab.md): roles gateway+local-host-link and controllable-sensor.
+    OWS_HW_UART / OWS_HW_DONGLE override; without a lab.toml, the first XDS110 and dongle found, the spare
+    dongle 77A85A36 expected (the user's bench, before lab.toml)."""
+    global PROBE_SERIAL
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import usb_dev
+
+    default = SensorBench(uart(), usb_dev.find_hidraw() or '/dev/hidraw6', b'77A85A36')
+    try:
+        lab = owslab.load()
+        if lab.path is None:
+            return default
+        topo = lab.resolve('gateway+local-host-link', 'controllable-sensor')
+    except (owslab.LabError, owslab.Unsatisfiable) as e:
+        default.problem = str(e)
+        return default
+    gw, lp = topo['gateway+local-host-link'], topo['controllable-sensor']
+    if gw.kind != 'wyze-dongle' or lp.kind != 'launchpad':
+        default.problem = f'{lab.path}: these tests need a wyze-dongle and a launchpad (got {gw.kind}, {lp.kind})'
+        return default
+    found = [owslab.locate(d.device) for d in (lp, gw)]
+    problems = [f'{d.name}: {p}' for d, (_, p) in zip((lp, gw), found, strict=True) if p]
+    if problems:
+        default.problem = f'{lab.path}: ' + '; '.join(problems)
+        return default
+    PROBE_SERIAL = lp.probe_serial
+    try:
+        key = lab.net_key()
+    except owslab.LabError as e:
+        default.problem = str(e)
+        return default
+    return SensorBench(
+        found[0][0]['uart'], found[1][0]['hidraw'], gw.mac.encode(), dict(lp.buttons), '', lab.radio, key
+    )
