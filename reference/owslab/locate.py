@@ -7,6 +7,7 @@ import re
 SYS = pathlib.Path('/sys')
 DEV = pathlib.Path('/dev')
 PORT_RX = re.compile(r'^\d+-[\d.]+$')  # a USB device's sysfs name: bus-port[.port...]
+XDS110 = 'usb-Texas_Instruments_XDS110'  # its /dev/serial/by-id names; the serial follows, then -ifNN
 
 
 def _read(p):
@@ -65,7 +66,13 @@ def _launchpad(d, dev_root):
     if d.uart:
         return _explicit('uart', d.uart)
     by_id = dev_root / 'serial' / 'by-id'
-    found = sorted(by_id.glob(f'usb-Texas_Instruments_XDS110*{d.probe_serial}*-if00')) if by_id.is_dir() else []
+    names = sorted(by_id.iterdir()) if by_id.is_dir() else []
+    # matched by hand, not by a glob: an empty serial would make '**', which Python 3.12's pathlib refuses mid-name
+    found = [
+        p
+        for p in names
+        if p.name.startswith(XDS110) and p.name.endswith('-if00') and d.probe_serial in p.name[len(XDS110) :]
+    ]
     if not found:
         return {}, 'no XDS110 in /dev/serial/by-id' + (f' with serial {d.probe_serial}' if d.probe_serial else '')
     if len(found) > 1:
