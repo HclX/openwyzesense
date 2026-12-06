@@ -8,6 +8,12 @@ Hardware and protocol verified from stock dump `leak_v2_77C685AE_2026-11-07` (`0
 - **Factory MAC & key**: 8-byte ASCII MAC at **Flash Page 29 (`0x1D000–0x1D007`)** (16-byte XXTEA key at `0x1D010–0x1D01F`). CCFG `0x1FFCC–0x1FFD3` is erased. OWS dual-slot images occupy Pages 0–28 (`0x00000–0x1CFFF`) and NV uses Page 30 (`0x1E000–0x1EFFF`), so Page 29 is preserved automatically.
 - **ROM SBL**: Enabled out of factory (`BL_CONFIG = 0xC5FE01C5`) — hold **DIO1 (UART RX) LOW** across reset to enter the TI CC1310 ROM Serial Bootloader over UART (DIO0 TX / DIO1 RX) without needing a JTAG probe.
 
+### Battery-Bay Test Pads
+
+![Wyze Sense Leak Sensor V2 battery-bay test pads](pads.png)
+
+Remove the CR2450 battery to access the 6 circular test pads inside the battery compartment (`VCC`, `GND`, `TX`/`DIO0`, and `RX`/`DIO1` SBL backdoor).
+
 ### Pinout
 
 | DIO | Function | Polarity / Pull | Notes |

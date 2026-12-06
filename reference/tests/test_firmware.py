@@ -2,7 +2,9 @@
 # its radio settings are the stock dongle's, its CCFG keeps debug + bootloader access, its RF patches are the
 # stock ones, and the sniffer image has no transmit path. Skipped when the image has not been built.
 import pathlib
+import re
 import struct
+import zlib
 
 import pytest
 
@@ -222,6 +224,28 @@ def test_wyze_climate_ccfg_is_safe_and_low_power():
     assert struct.unpack_from('<I', ours, 0x3C)[0] == 0xFFC500C5  # TAP_DAP_0: CPU DAP enabled
     for artifact in ('boot-wyze_climate.bin', 'sensor-climate-v2-slot-a.img', 'sensor-climate-v2-slot-b.img'):
         assert (fw_dir / artifact).exists()
+
+
+def test_slot_images_match_boot_board_id():
+    """Every built slot image's header board_id must match crc32(BOARD_NAME) and the matching boot-<board>.bin."""
+    fw_dir = ROOT / 'build' / 'fw' / 'firmware'
+    imgs = sorted(fw_dir.glob('*-slot-*.img'))
+    if not imgs:
+        pytest.skip('no slot images built')
+    board_names = {}
+    for cfg in (ROOT / 'firmware' / 'boards').glob('*/board_config.h'):
+        m = re.search(r'^#define\s+BOARD_NAME\s+"([^"]+)"', cfg.read_text(), re.M)
+        if m:
+            board_names[cfg.parent.name] = m.group(1).encode()
+    for p in imgs:
+        raw = p.read_bytes()
+        magic, board_id, _ver, size, crc = struct.unpack_from('<IIIII', raw, 0)
+        assert magic == 0x4953574F, p
+        assert (zlib.crc32(raw[0x100 : 0x100 + size]) & 0xFFFFFFFF) == crc, p
+        matches = [b for b, name in board_names.items() if (zlib.crc32(name) & 0xFFFFFFFF) == board_id]
+        assert len(matches) == 1, f'{p.name}: board_id {board_id:#010x} matched {matches}'
+        boot_bin = fw_dir / f'boot-{matches[0]}.bin'
+        assert boot_bin.exists() and board_names[matches[0]] in boot_bin.read_bytes(), p
 
 
 def ccfg_problems(c):
