@@ -125,7 +125,9 @@
     (0x7FFFu &                                                                                                      \
      ~(DIO_BIT(BOARD_UART_RX) | DIO_BIT(BOARD_UART_TX) | DIO_BIT(BOARD_LED_OK_DIO) | DIO_BIT(BOARD_LED_ERROR_DIO) | \
        DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO) | DIO_BIT(BOARD_CLIMATE_PWR_DIO)))
-#define OTA_MIN_MV 2500  // no flash erase / write below this (the zero-MAC failure: a write at low battery)
+#ifndef OTA_MIN_MV
+#define OTA_MIN_MV 2000  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
+#endif
 // The battery under load (#75, docs/design/low-battery.md): an old coin cell reads ~2.9 V at rest and sags hundreds of mV
 // while a frame goes out, where it browns out. Reports carry the loaded reading (stock samples after each frame,
 // FACTS.md R5); the low-battery flag (byte 12) as stock sets it, but cleared again by a fresh cell
