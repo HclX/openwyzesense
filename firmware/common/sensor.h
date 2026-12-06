@@ -51,8 +51,8 @@ typedef struct {
     // ows_cmd (optional): execute an APP_OWS_CMD (0xC6) opcode not handled by sensor.c itself (e.g. IDENTIFY, REBOOT).
     // Fill out[0..*out_len] (max OWS_CMD_ACK_MAX_DATA) and return OWS_CMD_*. Set *after_ack = true to defer a
     // disruptive action (like chip_reset) to ows_cmd_after_ack() once 0xC7 is ACKed by the gateway.
-    uint8_t (*ows_cmd)(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, uint8_t *out, uint8_t *out_len,
-                       bool *after_ack);
+    uint8_t (*ows_cmd)(void *ctx, uint8_t op, const uint8_t *data, uint8_t len, bool sealed, uint8_t *out,
+                       uint8_t *out_len, bool *after_ack);
     void (*ows_cmd_after_ack)(void *ctx, uint8_t op);
 } sensor_io_t;
 

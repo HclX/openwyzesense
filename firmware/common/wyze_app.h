@@ -37,6 +37,42 @@ enum {
     OWS_CMD_REQ_INFO = 0x02,  // Trigger an immediate APP_OWS_INFO (0xC4) check-in
     OWS_CMD_IDENTIFY = 0x03,  // Blink sensor LED for data[0] seconds (default 5, clamped 1..30)
     OWS_CMD_REBOOT = 0x04,    // Soft-reset the sensor after APP_OWS_CMD_ACK is ACKed
+    OWS_CMD_CFG_GET = 0x05,   // Read runtime config parameters (1-byte param IDs -> compact BE TLV entries)
+    OWS_CMD_CFG_SET = 0x06,   // Set runtime config parameters (compact BE TLV entries -> echoed effective values)
+    OWS_CMD_CFG_LIST = 0x07,  // List supported config parameter TLV headers (optional start_id -> up to 19 headers)
+};
+
+// Compact 1-byte TLV header for OWS_CMD_CFG_* (big-endian values, issue #128):
+//   bits 7..6: size_code (0=0B, 1=1B, 2=2B, 3=4B)
+//   bits 5..0: param_id  (0..62 direct, 63 with size_code=3 = 0xFF escape: [0xFF, ext_id, len, val...])
+enum {
+    OWS_TLV_SZ_0 = 0,
+    OWS_TLV_SZ_1 = 1,
+    OWS_TLV_SZ_2 = 2,
+    OWS_TLV_SZ_4 = 3,
+};
+#define OWS_TLV_HDR(sz, id)  ((uint8_t)(((uint8_t)(sz) << 6) | ((uint8_t)(id) & 0x3Fu)))
+#define OWS_TLV_SIZE_CODE(h) ((uint8_t)((uint8_t)(h) >> 6))
+#define OWS_TLV_ID(h)        ((uint8_t)((uint8_t)(h) & 0x3Fu))
+#define OWS_TLV_LEN(sz_code) ((uint8_t)((sz_code) == 0 ? 0u : (1u << ((sz_code) - 1u))))
+#define OWS_TLV_ESCAPE       0xFFu
+
+enum {
+    // 1..15: Input & Role
+    OWS_CFG_TYPE = 1,         // u8: SENSOR_* override (0 = board default)
+    OWS_CFG_INVERT = 2,       // u8: 0 or 1 (invert INPUT_EVENT polarity)
+    OWS_CFG_PULL = 3,         // u8: 0=up, 1=none, 2=down, 0xFF=board default
+    OWS_CFG_DEBOUNCE_MS = 4,  // u16 BE: 0=board default, 1..5000 ms
+    OWS_CFG_PULSE_MS = 5,     // u16 BE: 0=always on, 500..60000 ms
+    // 16..23: Power & RF
+    OWS_CFG_TX_POWER_DBM = 16,     // u8: 0=board default, 10, 12, 14
+    OWS_CFG_LOW_BAT_WARN_MV = 17,  // u16 BE: 0=board default, 1900..3200 mV
+    OWS_CFG_OTA_MIN_MV = 18,       // u16 BE: 0=board default, compile-time floor..3000 mV
+    // 24..31: Reporting & Diagnostics
+    OWS_CFG_HEARTBEAT_SEC = 24,  // u16 BE: 0=board default, 30..18000 s (<= 5 h, below 6 h GW downlink TTL)
+    OWS_CFG_BAT_DEBUG_SEC = 25,  // u16 BE: 0=off, 30..3600 s (periodic 0xC5 battery profiler)
+    // 62: Meta
+    OWS_CFG_RESET_ALL = 62,  // 0B: reset all runtime config sub-records to board defaults
 };
 
 enum {

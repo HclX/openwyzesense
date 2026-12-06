@@ -48,12 +48,16 @@ typedef struct {
     uint32_t watch_until, watch_last;  // "watch": DIO levels, printed on every change until then
     uint32_t watch_mask;
     int watch_pull;              // BOARD_PULL_*
-    uint8_t cfg_type;            // NV_CFG (0x21): overridden SENSOR_* type (0: board default OWS_SENSOR_TYPE)
-    bool event_invert;           // NV_CFG (0x21): flip INPUT_EVENT active level
-    int event_pull;              // NV_CFG (0x21): BOARD_PULL_* or INPUT_PULL_DEFAULT (-1)
-    uint16_t event_debounce_ms;  // NV_CFG (0x21): INPUT_EVENT debounce in ms (0: board default)
-    uint8_t tx_power_dbm;        // NV_CFG (0x21): TX power override in dBm (0: board default, 10/12/14)
-    uint16_t event_pulse_ms;     // NV_CFG (0x21): pulsed front-end sampling period in ms (0: always on, 500..60000)
+    uint8_t cfg_type;            // NV_CFG (0x21, 0): overridden SENSOR_* type (0: board default OWS_SENSOR_TYPE)
+    bool event_invert;           // NV_CFG (0x21, 0): flip INPUT_EVENT active level
+    int event_pull;              // NV_CFG (0x21, 0): BOARD_PULL_* or INPUT_PULL_DEFAULT (-1)
+    uint16_t event_debounce_ms;  // NV_CFG (0x21, 0): INPUT_EVENT debounce in ms (0: board default)
+    uint8_t tx_power_dbm;        // NV_CFG (0x21, 0): TX power override in dBm (0: board default, 10/12/14)
+    uint16_t event_pulse_ms;     // NV_CFG (0x21, 0): pulsed front-end sampling period in ms (0: always on, 500..60000)
+    uint16_t heartbeat_sec;      // NV_CFG (0x21, 1): A1 heartbeat override in s (0: board default, 30..18000)
+    uint16_t low_bat_warn_mv;    // NV_CFG (0x21, 1): low-battery warn threshold in mV (0: board default, 1900..3200)
+    uint16_t ota_min_mv;         // NV_CFG (0x21, 1): OTA/flash min voltage in mV (0: board default, >= OTA_MIN_MV)
+    uint16_t bat_debug_sec;      // NV_CFG (0x21, 1): periodic 0xC5 bat-debug period in s (0: off, 30..3600)
     bool event_powered;          // current state of input_set_event_power()
     bool event_blanked;          // INPUT_EVENT masked during/after RF TX (SENSOR_MOTION_V1)
     uint32_t event_blank_until;  // ms deadline to re-enable INPUT_EVENT IRQs

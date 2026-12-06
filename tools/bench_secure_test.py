@@ -49,6 +49,7 @@ DEFAULT_CASES = [
     'pair_secure',
     'sealed_events',
     'sealed_downlink',
+    'sealed_cfg_tlv',
     'sensor_restart',
     'gw_restart_repush',
     'wrong_key_reject',
@@ -202,6 +203,34 @@ def case_sealed_downlink(ctx):
     assert rsps[0]['data'] == b'sec-ping'
     assert rsps[1]['seq'] == 2 and rsps[1]['op'] == host.OWS_CMD_REQ_INFO and rsps[1]['status'] == host.OWS_CMD_OK
     assert any(mac in info for info in infos), 'sealed REQ_INFO did not deliver OWS_SUB_SENSOR_INFO (0x24)'
+
+
+def case_sealed_cfg_tlv(ctx):
+    ser, link, mac = ctx['ser'], ctx['link'], ctx['mac']
+
+    # Sealed CFG_LIST + CFG_SET + CFG_GET + RESET_ALL over AES-CCM SL_FRAME
+    assert link.sensor_cmd(mac, 70, host.OWS_CMD_CFG_LIST, 0, b'') == 0x00
+    set_payload = host.ows_tlv_encode(
+        [
+            (host.OWS_CFG_PULL, 1, host.OWS_TLV_SZ_1),
+            (host.OWS_CFG_HEARTBEAT_SEC, 300, host.OWS_TLV_SZ_2),
+        ]
+    )
+    assert link.sensor_cmd(mac, 71, host.OWS_CMD_CFG_SET, 0, set_payload) == 0x00
+    get_ids = bytes([host.OWS_CFG_PULL, host.OWS_CFG_HEARTBEAT_SEC])
+    assert link.sensor_cmd(mac, 72, host.OWS_CMD_CFG_GET, 0, get_ids) == 0x00
+    rst_payload = host.ows_tlv_encode([(host.OWS_CFG_RESET_ALL, None, host.OWS_TLV_SZ_0)])
+    assert link.sensor_cmd(mac, 73, host.OWS_CMD_CFG_SET, 0, rst_payload) == 0x00
+
+    _, pkts = bench_test.trigger_and_pump(ser, link, 'event 0', duration_s=4.0)
+    rsps = {r['seq']: r for r in bench_test.cmd_rsps_from(pkts)}
+    print(f'  sealed CFG rsps: { {k: (v["status"], v["data"].hex()) for k, v in rsps.items()} }')
+    assert 70 in rsps and rsps[70]['status'] == host.OWS_CMD_OK and len(rsps[70]['data']) >= 9
+    assert 71 in rsps and rsps[71]['status'] == host.OWS_CMD_OK
+    assert 72 in rsps and rsps[72]['status'] == host.OWS_CMD_OK
+    dec_get = dict((pid, val) for pid, val, _ in host.ows_tlv_decode(rsps[72]['data']))
+    assert dec_get.get(host.OWS_CFG_PULL) == 1 and dec_get.get(host.OWS_CFG_HEARTBEAT_SEC) == 300
+    assert 73 in rsps and rsps[73]['status'] == host.OWS_CMD_OK
 
 
 def case_sensor_restart(ctx):
@@ -378,6 +407,7 @@ CASE_FUNCS = {
     'pair_secure': case_pair_secure,
     'sealed_events': case_sealed_events,
     'sealed_downlink': case_sealed_downlink,
+    'sealed_cfg_tlv': case_sealed_cfg_tlv,
     'sensor_restart': case_sensor_restart,
     'gw_restart_repush': case_gw_restart_repush,
     'wrong_key_reject': case_wrong_key_reject,

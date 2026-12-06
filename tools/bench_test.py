@@ -17,7 +17,8 @@ Test cases:
   5. cap_cancel   PEND_DOWNLINK 12/16 occupancy cap (13th -> 0xE0) + OWS_CMD_CANCEL purge
   6. reboot       OWS_CMD_REBOOT -> 0x29 OK received before soft-reset, sensor reboots and returns to state 4
   7. legacy_info  Legacy OWS_SUB_REQ_SENSOR_INFO (0x25) -> MAC_ACK FP=1 -> 0x53F1 0x24 SENSOR_INFO
-  8. ota_mid_cmd  Buttonless RF OTA (version+1 to opposite slot) via plain A2 + mid-OTA OWS_CMD_PING concurrency
+  8. cfg_tlv      Runtime TLV config (CFG_LIST, CFG_SET, clamp, CFG_GET, persist across REBOOT, RESET_ALL)
+  9. ota_mid_cmd  Buttonless RF OTA (version+1 to opposite slot) via plain A2 + mid-OTA OWS_CMD_PING concurrency
 """
 
 import argparse
@@ -49,6 +50,7 @@ ALL_CASES = [
     'cap_cancel',
     'reboot',
     'legacy_info',
+    'cfg_tlv',
     'ota_mid_cmd',
 ]
 
@@ -434,6 +436,78 @@ def case_ota_mid_cmd(ser, link, mac, ctx):
         assert info_restored and info_restored['slot'] == info_before['slot']
 
 
+def case_cfg_tlv(ser, link, mac, _ctx):
+    # 1. CFG_LIST (full + paginated)
+    assert link.sensor_cmd(mac, 60, host.OWS_CMD_CFG_LIST, 0, b'') == 0x00
+    assert link.sensor_cmd(mac, 61, host.OWS_CMD_CFG_LIST, 0, bytes([host.OWS_CFG_HEARTBEAT_SEC])) == 0x00
+    _, pkts = trigger_and_pump(ser, link, 'event 1', 2.5)
+    rsps = {r['seq']: r for r in cmd_rsps_from(pkts)}
+    print(f'  CFG_LIST rsps: { {k: (v["status"], v["data"].hex()) for k, v in rsps.items()} }')
+    assert 60 in rsps and rsps[60]['status'] == host.OWS_CMD_OK and len(rsps[60]['data']) >= 9
+    assert rsps[60]['data'][0] == host.ows_tlv_hdr(host.OWS_TLV_SZ_1, host.OWS_CFG_TYPE)
+    assert 61 in rsps and rsps[61]['status'] == host.OWS_CMD_OK
+    assert rsps[61]['data'][0] == host.ows_tlv_hdr(host.OWS_TLV_SZ_2, host.OWS_CFG_HEARTBEAT_SEC)
+
+    # 2. CFG_SET: single-frame BE TLV (invert=1, pull=none, debounce=100, heartbeat=300, low_bat=2100, ota_min=2600)
+    set_payload = host.ows_tlv_encode(
+        [
+            (host.OWS_CFG_INVERT, 1, host.OWS_TLV_SZ_1),
+            (host.OWS_CFG_PULL, 1, host.OWS_TLV_SZ_1),
+            (host.OWS_CFG_DEBOUNCE_MS, 100, host.OWS_TLV_SZ_2),
+            (host.OWS_CFG_HEARTBEAT_SEC, 300, host.OWS_TLV_SZ_2),
+            (host.OWS_CFG_LOW_BAT_WARN_MV, 2100, host.OWS_TLV_SZ_2),
+            (host.OWS_CFG_OTA_MIN_MV, 2600, host.OWS_TLV_SZ_2),
+            (host.OWS_CFG_BAT_DEBUG_SEC, 60, host.OWS_TLV_SZ_2),
+        ]
+    )
+    assert link.sensor_cmd(mac, 62, host.OWS_CMD_CFG_SET, 0, set_payload) == 0x00
+    _, pkts = trigger_and_pump(ser, link, 'event 0', 2.5)
+    rsp_set = next((r for r in cmd_rsps_from(pkts) if r['seq'] == 62), None)
+    assert rsp_set and rsp_set['status'] == host.OWS_CMD_OK
+    dec_set = dict((pid, val) for pid, val, _ in host.ows_tlv_decode(rsp_set['data']))
+    print(f'  CFG_SET echoed: {dec_set}')
+    assert dec_set.get(host.OWS_CFG_INVERT) == 1 and dec_set.get(host.OWS_CFG_PULL) == 1
+    assert dec_set.get(host.OWS_CFG_DEBOUNCE_MS) == 100 and dec_set.get(host.OWS_CFG_HEARTBEAT_SEC) == 300
+
+    # 3. Clamping + CFG_GET (including unknown ID 61 -> size_code=0) + persistence across REBOOT
+    clamp_payload = host.ows_tlv_encode(
+        [
+            (host.OWS_CFG_HEARTBEAT_SEC, 60000, host.OWS_TLV_SZ_2),
+            (host.OWS_CFG_OTA_MIN_MV, 1500, host.OWS_TLV_SZ_2),
+        ]
+    )
+    assert link.sensor_cmd(mac, 63, host.OWS_CMD_CFG_SET, 0, clamp_payload) == 0x00
+    assert link.sensor_cmd(mac, 64, host.OWS_CMD_REBOOT, 0, b'') == 0x00
+    u, pkts = trigger_and_pump(ser, link, 'event 1', 3.0)
+    rsps = {r['seq']: r for r in cmd_rsps_from(pkts)}
+    assert 63 in rsps and rsps[63]['status'] == host.OWS_CMD_OK
+    dec_clamp = dict((pid, val) for pid, val, _ in host.ows_tlv_decode(rsps[63]['data']))
+    print(f'  CFG_SET clamped: {dec_clamp}')
+    assert dec_clamp.get(host.OWS_CFG_HEARTBEAT_SEC) == 18000
+    assert dec_clamp.get(host.OWS_CFG_OTA_MIN_MV) >= 2000
+    assert 64 in rsps and rsps[64]['status'] == host.OWS_CMD_OK
+    assert 'cmd reboot' in u
+
+    # Read back after reboot to prove (NV_CFG, 0) & (NV_CFG, 1) persisted on real flash
+    get_ids = bytes([host.OWS_CFG_PULL, host.OWS_CFG_DEBOUNCE_MS, host.OWS_CFG_HEARTBEAT_SEC, 61])
+    assert link.sensor_cmd(mac, 65, host.OWS_CMD_CFG_GET, 0, get_ids) == 0x00
+    _, pkts = trigger_and_pump(ser, link, 'event 0', 2.5)
+    rsp_get = next((r for r in cmd_rsps_from(pkts) if r['seq'] == 65), None)
+    assert rsp_get and rsp_get['status'] == host.OWS_CMD_OK
+    dec_get = dict((pid, val) for pid, val, _ in host.ows_tlv_decode(rsp_get['data']))
+    print(f'  post-reboot CFG_GET: {dec_get}')
+    assert dec_get.get(host.OWS_CFG_PULL) == 1 and dec_get.get(host.OWS_CFG_DEBOUNCE_MS) == 100
+    assert dec_get.get(host.OWS_CFG_HEARTBEAT_SEC) == 18000
+    assert dec_get.get(61) is None and 61 in dec_get
+
+    # 4. Clean up via OWS_CFG_RESET_ALL so the bench LaunchPad stays at board defaults
+    rst_payload = host.ows_tlv_encode([(host.OWS_CFG_RESET_ALL, None, host.OWS_TLV_SZ_0)])
+    assert link.sensor_cmd(mac, 66, host.OWS_CMD_CFG_SET, 0, rst_payload) == 0x00
+    _, pkts = trigger_and_pump(ser, link, 'event 1', 2.5)
+    rsp_rst = next((r for r in cmd_rsps_from(pkts) if r['seq'] == 66), None)
+    assert rsp_rst and rsp_rst['status'] == host.OWS_CMD_OK
+
+
 CASE_FUNCS = {
     'idle_a2': case_idle_a2,
     'unknown_mac': case_unknown_mac,
@@ -442,6 +516,7 @@ CASE_FUNCS = {
     'cap_cancel': case_cap_cancel,
     'reboot': case_reboot,
     'legacy_info': case_legacy_info,
+    'cfg_tlv': case_cfg_tlv,
     'ota_mid_cmd': case_ota_mid_cmd,
 }
 
