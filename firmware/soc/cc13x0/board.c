@@ -182,7 +182,11 @@ static bool permanently_awake;
 
 static uint32_t ms_to_ticks(uint32_t ms)
 {
-    return (uint32_t)((uint64_t)ms * 1000u / ClockP_getSystemTickPeriod());
+    // Pure 32-bit math (no __aeabi_uldivmod): ClockP_getSystemTickPeriod() is 10 us on CC13x0.
+    uint32_t period = ClockP_getSystemTickPeriod();
+    uint32_t q = 1000u / period;
+    uint32_t r = 1000u % period;
+    return ms * q + (ms / period) * r + ((ms % period) * r) / period;
 }
 
 static void debug_window_over(uintptr_t arg)
