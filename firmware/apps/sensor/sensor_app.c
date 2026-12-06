@@ -1053,6 +1053,8 @@ static uint8_t cfg_set_cmd(sensor_app_t *a, const uint8_t *data, uint8_t len, bo
         bool type_changed = st.cfg_type != a->cfg_type;
         bool event_changed = st.event_invert != a->event_invert || st.event_pull != a->event_pull || type_changed;
         bool tx_changed = st.tx_power_dbm != a->tx_power_dbm;
+        bool pulse_changed = st.event_pulse_ms != a->event_pulse_ms;
+        bool hb_changed = st.heartbeat_sec != a->heartbeat_sec;
         bool dbg_changed = st.bat_debug_sec != a->bat_debug_sec;
 
         a->cfg_type = st.cfg_type;
@@ -1081,7 +1083,16 @@ static uint8_t cfg_set_cmd(sensor_app_t *a, const uint8_t *data, uint8_t len, bo
         if (event_changed) {
             apply_event_cfg(a);
         }
-        a->sensor.cfg.heartbeat_ms = a->heartbeat_sec ? (uint32_t)a->heartbeat_sec * 1000u : 0u;
+        if (pulse_changed) {
+            a->event_pulse_active = false;
+            a->event_pulse_settled = false;
+            if (!a->event_pulse_ms && !a->event_blanked) {
+                input_set_event_irq(true);
+            }
+        }
+        if (hb_changed || (type_changed && !a->heartbeat_sec)) {
+            sensor_set_heartbeat_ms(&a->sensor, a->heartbeat_sec ? (uint32_t)a->heartbeat_sec * 1000u : 0u, a->now_ms);
+        }
         if (dbg_changed && a->bat_debug_sec) {
             a->next_bat_debug_ms = a->now_ms + (uint32_t)a->bat_debug_sec * 1000u;
         }

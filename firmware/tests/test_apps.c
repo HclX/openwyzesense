@@ -2775,14 +2775,25 @@ static void test_ows_sensor_cfg(void)
     CHECK(rlb && rlb->p[19] == OWS_CMD_REFUSED && sensor_app.event_invert);
     sn->battery_mv = 3000;
 
-    // 7. OWS_CFG_RESET_ALL restores all fields to board defaults.
+    // 7. Shortening heartbeat_sec live (from 18000 s -> 30 s on an event, without reboot) reschedules next_heartbeat.
+    const uint8_t hb_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC), 0x00, 0x1E};
+    const pkt_t *qhb = queue_sensor_cmd(16, OWS_CMD_CFG_SET, 0, hb_buf, (uint8_t)sizeof hb_buf);
+    CHECK(qhb && qhb->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("event 0", "ok", 200));
+    run(4000);
+    const pkt_t *rhb = find_cmd_rsp(pk0, 16, OWS_CMD_CFG_SET);
+    CHECK(rhb && rhb->p[19] == OWS_CMD_OK && sensor_app.heartbeat_sec == 30);
+    CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_STATUS, 32000) != NULL);
+
+    // 8. OWS_CFG_RESET_ALL restores all fields to board defaults.
     const uint8_t rst_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_0, OWS_CFG_RESET_ALL)};
-    const pkt_t *qr = queue_sensor_cmd(16, OWS_CMD_CFG_SET, 0, rst_buf, (uint8_t)sizeof rst_buf);
+    const pkt_t *qr = queue_sensor_cmd(17, OWS_CMD_CFG_SET, 0, rst_buf, (uint8_t)sizeof rst_buf);
     CHECK(qr && qr->p[1] == GW_CCFG_OK);
     pk0 = n_got;
     CHECK(say("status", "ok", 200));
     run(4000);
-    const pkt_t *rr = find_cmd_rsp(pk0, 16, OWS_CMD_CFG_SET);
+    const pkt_t *rr = find_cmd_rsp(pk0, 17, OWS_CMD_CFG_SET);
     CHECK(rr && rr->p[19] == OWS_CMD_OK);
     CHECK(sensor_app.cfg_type == 0 && !sensor_app.event_invert && sensor_app.event_pull == INPUT_PULL_DEFAULT &&
           sensor_app.heartbeat_sec == 0 && sensor_app.ota_min_mv == 0 && sensor_app.bat_debug_sec == 0);

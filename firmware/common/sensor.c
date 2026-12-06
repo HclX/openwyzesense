@@ -527,6 +527,14 @@ static uint32_t heartbeat_ms(const sensor_t *s)
     return s->cfg.type == SENSOR_MOTION_V1 || s->cfg.type == SENSOR_CONTACT_V1 ? HEARTBEAT_V1_MS : HEARTBEAT_MS;
 }
 
+void sensor_set_heartbeat_ms(sensor_t *s, uint32_t ms, uint32_t now)
+{
+    s->cfg.heartbeat_ms = ms;
+    if (s->state == SENSOR_JOINED) {
+        s->next_heartbeat = now + heartbeat_ms(s);
+    }
+}
+
 void sensor_climate_sample(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now)
 {
     int d_t = centi_c - s->sent_centi_c, d_h = humidity - s->sent_humidity;

@@ -185,6 +185,9 @@ void sensor_climate(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now
 void sensor_climate_sample(sensor_t *s, int16_t centi_c, uint8_t humidity, uint32_t now_ms);
 void sensor_status(sensor_t *s, uint32_t now_ms);
 
+// Updates cfg.heartbeat_ms (0: stock default for the type) and reschedules next_heartbeat if joined.
+void sensor_set_heartbeat_ms(sensor_t *s, uint32_t ms, uint32_t now_ms);
+
 // A check-in (ours, on a short press of the button: docs/design/ota.md): an A1, then polls (as many as a v2 contact
 // sensor makes after its A1, whatever the type), so the gateway can deliver what it has for the sensor.
 void sensor_check_in(sensor_t *s, uint32_t now);
