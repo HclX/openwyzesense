@@ -52,6 +52,7 @@ ALL_CASES = [
     'legacy_info',
     'cfg_tlv',
     'ota_mid_cmd',
+    'ota_resumable',
 ]
 
 INFO_RE = re.compile(
@@ -436,6 +437,146 @@ def case_ota_mid_cmd(ser, link, mac, ctx):
         assert info_restored and info_restored['slot'] == info_before['slot']
 
 
+def case_ota_resumable(ser, link, mac, ctx):
+    """End-to-end HIL test for #134: battery defer + detail_mv + +150 mV hysteresis, reboot resume, RF loss resume."""
+    fw_dir = ctx['fw_dir']
+    if not fw_dir:
+        raise RuntimeError('ota_resumable requires --fw-dir containing sensor-launchpad-slot-{a,b}.raw')
+    raw_a = fw_dir / 'sensor-launchpad-slot-a.raw'
+    raw_b = fw_dir / 'sensor-launchpad-slot-b.raw'
+    if not raw_a.exists() or not raw_b.exists():
+        raise FileNotFoundError(f'missing slot .raw images in {fw_dir}')
+
+    info_before = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    assert info_before and info_before['slot'] in ('A', 'B') and info_before['version'] is not None, (
+        f'sensor is not running a dual-slot image: {info_before}'
+    )
+    target_ver = info_before['version'] + 1
+    target_slot = 'B' if info_before['slot'] == 'A' else 'A'
+
+    img_a = slot_image.make(raw_a.read_bytes(), ctx['board_name'], target_ver, slot='a')
+    img_b = slot_image.make(raw_b.read_bytes(), ctx['board_name'], target_ver, slot='b')
+    slot_image.validate_builds([img_a, img_b])
+    builds = [img_a, img_b]
+
+    def fields(img):
+        return img[12:16][::-1] + img[16:20][::-1]
+
+    offer = img_a[4:8][::-1] + img_a[8:12][::-1] + fields(img_a) + fields(img_b)
+
+    def run_attempt(stop_at_off=None, on_stop=None, timeout_s=420.0):
+        assert link.ows_call(host.OWS_SUB_OTA_OFFER, mac + offer, timeout=2.0) == b'\x00', 'OTA offer refused'
+        ser.cmd('event 0', wait_s=0.25)
+        first_off = None
+        needs = 0
+        stopped = False
+        t0 = time.time()
+        deadline = t0 + timeout_s
+        while time.time() < deadline:
+            m = link._read(0.15)
+            if m is None or m['cmd'] != host.OWS_RSP or not m['payload']:
+                continue
+            sub_id, sub = m['payload'][0], m['payload'][1:]
+            if sub_id == host.OWS_SUB_OTA_NEED and len(sub) == 14:
+                rmac, slot = sub[:8], sub[8]
+                off = int.from_bytes(sub[9:13], 'big')
+                blen = sub[13]
+                if rmac == mac and slot in (0, 1):
+                    if first_off is None:
+                        first_off = off
+                    needs += 1
+                    if stop_at_off is not None and off >= stop_at_off and not stopped:
+                        stopped = True
+                        if on_stop is not None:
+                            on_stop(off, needs)
+                            # Serve this block too if on_stop triggered a battery defer so sensor hits ota_write
+                            if on_stop.__name__ == 'trigger_bat_defer':
+                                chunk = builds[slot][off : off + blen]
+                                for pos in range(0, len(chunk), 32):
+                                    link.send_ows(
+                                        host.OWS_SUB_OTA_DATA,
+                                        (off + pos).to_bytes(4, 'big') + chunk[pos : pos + 32],
+                                    )
+                        continue
+                    if stopped:
+                        continue
+                    chunk = builds[slot][off : off + blen]
+                    for pos in range(0, len(chunk), 32):
+                        link.send_ows(
+                            host.OWS_SUB_OTA_DATA,
+                            (off + pos).to_bytes(4, 'big') + chunk[pos : pos + 32],
+                        )
+                    if needs % 100 == 0:
+                        print(f'    [block #{needs}, off={off}/{len(builds[slot])}] ({time.time() - t0:.1f}s)')
+            elif sub_id == host.OWS_SUB_OTA_DONE and len(sub) >= 13:
+                st_done = sub[8]
+                ver_done = int.from_bytes(sub[9:13], 'big')
+                detail = int.from_bytes(sub[13:15], 'big') if len(sub) >= 15 else None
+                return st_done, ver_done, detail, first_off, needs
+        raise AssertionError(f'OTA attempt timed out after {timeout_s}s (first_off={first_off}, needs={needs})')
+
+    try:
+        # Phase A: write pages 0..1 (>= 8192 B), then fake battery low -> OTA_DEFERRED_BATTERY (5) + detail=1900
+        def trigger_bat_defer(off, needs):
+            print(f'  [Phase A] at off={off} ({needs} blocks), injecting bat fake 1900...')
+            out = ser.cmd('bat fake 1900', wait_s=0.2)
+            assert 'ok' in out, f'bat fake 1900 failed: {out!r}'
+
+        st, ver, detail, first_off, needs = run_attempt(stop_at_off=8192, on_stop=trigger_bat_defer)
+        print(f'  [Phase A] OTA_DONE status={st} ver={ver} detail={detail} first_off={first_off} needs={needs}')
+        assert st == 5 and ver == target_ver, f'expected OTA_DEFERRED_BATTERY (5), got {(st, ver, detail)}'
+        if detail is not None:
+            assert detail == 1900, f'expected detail_mv=1900, got {detail}'
+
+        # Phase A2: hysteresis check at 2100 mV (>= 2000 mV floor, < 2150 mV hysteresis) -> still status 5
+        assert 'ok' in ser.cmd('bat fake 2100', wait_s=0.2)
+        st, ver, detail, first_off, needs = run_attempt(timeout_s=30.0)
+        print(f'  [Phase A2] hysteresis at 2100 mV -> status={st} detail={detail} needs={needs}')
+        assert st == 5 and ver == target_ver and needs == 0, f'hysteresis did not defer: {(st, ver, detail, needs)}'
+        if detail is not None:
+            assert detail == 2100, f'expected detail_mv=2100, got {detail}'
+
+        # Phase B: hard reboot (RAM + hysteresis wiped) -> verify old slot boots -> resume from flash (>= 8192),
+        # then simulate RF loss at off >= 16384 -> OTA_DONE_GAVE_UP (3)
+        print('  [Phase B] resetting LaunchPad mid-OTA (RAM lost)...')
+        ser.cmd('reset', wait_s=0.3)
+        time.sleep(1.5)
+        info_mid = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+        print(f'  [Phase B] post-reset sensor info: {info_mid["raw"] if info_mid else None}')
+        assert info_mid and info_mid['slot'] == info_before['slot'] and info_mid['version'] == info_before['version']
+
+        def trigger_rf_loss(off, needs):
+            print(f'  [Phase B] at off={off} ({needs} blocks), withholding blocks to simulate RF loss...')
+
+        st, ver, detail, first_off, needs = run_attempt(stop_at_off=16384, on_stop=trigger_rf_loss)
+        print(f'  [Phase B] RF loss -> status={st} first_off={first_off} needs={needs}')
+        assert first_off is not None and first_off >= 8192, f'did not resume after reboot: first_off={first_off}'
+        assert st == 3 and ver == target_ver, f'expected OTA_DONE_GAVE_UP (3), got {(st, ver)}'
+
+        # Phase C: resume from >= 16384 to completion -> OTA_DONE_OK (0) and boots target_slot v{target_ver}
+        st, ver, detail, first_off, needs = run_attempt()
+        print(f'  [Phase C] resumed completion -> status={st} ver={ver} first_off={first_off} needs={needs}')
+        assert first_off is not None and first_off >= 16384, f'did not resume after RF loss: first_off={first_off}'
+        assert st == 0 and ver == target_ver, f'resumed OTA failed: {(st, ver)}'
+
+        time.sleep(1.5)
+        info_after = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+        print(f'  [Phase C] post-OTA sensor info: {info_after["raw"] if info_after else None}')
+        assert info_after and info_after['slot'] == target_slot and info_after['version'] == target_ver
+
+        if ctx['restore_slot']:
+            print(
+                f'  restoring original slot {info_before["slot"]} by erasing slot {target_slot} header via OpenOCD...'
+            )
+            restore_slot_via_openocd(target_slot)
+            time.sleep(1.5)
+            info_restored = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+            print(f'  restored sensor info: {info_restored["raw"] if info_restored else None}')
+            assert info_restored and info_restored['slot'] == info_before['slot']
+    finally:
+        ser.cmd('bat fake off', wait_s=0.2)
+
+
 def case_cfg_tlv(ser, link, mac, _ctx):
     # 1. CFG_LIST (full + paginated)
     assert link.sensor_cmd(mac, 60, host.OWS_CMD_CFG_LIST, 0, b'') == 0x00
@@ -518,6 +659,7 @@ CASE_FUNCS = {
     'legacy_info': case_legacy_info,
     'cfg_tlv': case_cfg_tlv,
     'ota_mid_cmd': case_ota_mid_cmd,
+    'ota_resumable': case_ota_resumable,
 }
 
 
@@ -546,14 +688,14 @@ def main():
         if unknown:
             ap.error(f'unknown case(s): {", ".join(unknown)}')
     else:
-        selected = [c for c in ALL_CASES if not (args.skip_ota and c == 'ota_mid_cmd')]
+        selected = [c for c in ALL_CASES if not (args.skip_ota and c in ('ota_mid_cmd', 'ota_resumable'))]
 
     fw_dir = pathlib.Path(args.fw_dir) if args.fw_dir else (ROOT / 'build' / 'fw' / 'firmware')
     if not (fw_dir / 'sensor-launchpad-slot-a.raw').exists():
         fw_dir = None
-        if 'ota_mid_cmd' in selected and not args.cases:
-            print('Note: no sensor-launchpad-slot-{a,b}.raw found; skipping ota_mid_cmd (pass --fw-dir to include it).')
-            selected = [c for c in selected if c != 'ota_mid_cmd']
+        if any(c in selected for c in ('ota_mid_cmd', 'ota_resumable')) and not args.cases:
+            print('Note: no sensor-launchpad-slot-{a,b}.raw found; skipping OTA cases (pass --fw-dir to include them).')
+            selected = [c for c in selected if c not in ('ota_mid_cmd', 'ota_resumable')]
 
     ser, sinfo = detect_sensor_tty(args.sensor_tty, expected_mac=args.sensor_mac)
     link = host_link.HostLink(args.dongle)

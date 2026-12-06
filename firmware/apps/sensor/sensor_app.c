@@ -464,6 +464,11 @@ static void battery_loaded(sensor_app_t *a, uint32_t mv)
 // The battery for decisions (the OTA gate): the lower of idle and the last frame's loaded reading
 static uint32_t battery_mv(const sensor_app_t *a)
 {
+#if OWS_SENSOR_CONSOLE
+    if (a->fake_bat_mv) {
+        return a->fake_bat_mv;
+    }
+#endif
     uint32_t idle = chip_battery_mv();
     return a->have_loaded && a->last_loaded_mv < idle ? a->last_loaded_mv : idle;
 }
@@ -1817,11 +1822,31 @@ static bool command(sensor_app_t *a, char *line)
     } else if (!strcmp(line, "debug")) {
         send_bat_debug(a, 0);
     } else if (!strcmp(line, "bat")) {  // the battery at rest and under load (#75), and the low-battery flag
-        char out[96];
-        snprintf(out, sizeof out, "bat idle %lu loaded %lu low %d last %lu flash %lu min %lu\r\n",
+        if (arg) {
+            if (!strncmp(arg, "fake ", 5)) {
+                const char *v = arg + 5;
+                if (!strcmp(v, "off") || !strcmp(v, "0")) {
+                    a->fake_bat_mv = 0;
+                } else {
+                    char *end = NULL;
+                    long mv = strtol(v, &end, 10);
+                    if (end == v || *end != 0 || mv < 500 || mv > 4000) {
+                        uart_puts("error\r\n");
+                        return true;
+                    }
+                    a->fake_bat_mv = (uint16_t)mv;
+                }
+                uart_puts("ok\r\n");
+                return true;
+            }
+            uart_puts("error\r\n");
+            return true;
+        }
+        char out[112];
+        snprintf(out, sizeof out, "bat idle %lu loaded %lu low %d last %lu flash %lu min %lu%s\r\n",
                  (unsigned long)chip_battery_mv(), (unsigned long)(a->have_loaded ? a->loaded_mv : 0),
                  a->sensor.low_battery ? 1 : 0, (unsigned long)radio_tx_min_mv(), (unsigned long)chip_flash_mv(),
-                 (unsigned long)chip_flash_min_mv());
+                 (unsigned long)chip_flash_min_mv(), a->fake_bat_mv ? " (fake)" : "");
         uart_puts(out);
         return true;
     } else if (!strcmp(line, "sleep")) {
