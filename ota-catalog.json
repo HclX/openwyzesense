@@ -1,7 +1,7 @@
 {
   "format": "openwyzesense-ota-catalog",
   "schema": 1,
-  "generated_at": "2026-12-06T07:42:02Z",
+  "generated_at": "2026-12-06T11:46:12Z",
   "releases": {
     "openwyzesense": [
       {
@@ -1543,6 +1543,144 @@
             "product": "udev",
             "size": 492,
             "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
+      {
+        "version": "v0.1.0",
+        "version_u32": 65536,
+        "channel": "stable",
+        "published_at": "2026-11-02T21:30:28Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.1.0",
+        "summary": "Firmware for Wyze Sense v1 hardware and the ESP32/ESP8266 IP relay. The tools are in the repository at this",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.1.0",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.1.0/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.1.0.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 38656,
+            "sha256": "496ae30b83e3128f025384f27f990cd61e973d6afcc117315cd53ed37686377e"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.1.0.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 40708,
+            "sha256": "46d18a953552557a67ebedea8841879aab77d7a4d167c6e6cd6d31e266d13716"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.1.0.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.1.0.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "ab62ec205cf7a4a5b1ca122255800bd281b08d03282044b3a7067700c6ea0f54"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.1.0.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 44200,
+            "sha256": "0745ba08d6f36b4783cadc4a11e44b501b3bd97f096875ef3aa7057275663682"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.1.0.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.1.0.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "35ebf197b6d11caa9ce7a6c4b087dcbb71e058ede5936bb6ac73926a167018a1"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.1.0.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 44192,
+            "sha256": "4783062b7fdb0037da6c4852242097ba59b705a16a7a4513de04856c88d7c496"
+          },
+          {
+            "file": "ows-relay-esp32s3-full-v0.1.0.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1079328,
+            "sha256": "4b99f97d4ebe225e35c1b8eba7a5fd3a96600be72c786ea561804a4d85c0f656"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.1.0.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 948256,
+            "sha256": "4d10c37d3cc443add83ee58e832fa9989a6b8323c58173562b2b7acaa298027a"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.1.0.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1089632,
+            "sha256": "dad835e8589a832a5500034db732c336e3c824d0ee60b003c00736cba1c3e392"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.1.0.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 958560,
+            "sha256": "01869f4db6b74e2ed5c38000c4f8fe8a260e6ffa129d70f32093b2732bb32330"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.1.0.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 421040,
+            "sha256": "6b273fac87ac684fb68cd4afd3c9c7fd39671670dd8e8f1868081a31f1341563"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.1.0",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 972016,
+            "sha256": "5d9159a1b691dc0439b5b9b1710be66f368cb73cc94d731d2c4d27ce50441202"
           }
         ]
       }
