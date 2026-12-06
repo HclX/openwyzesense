@@ -1,9 +1,120 @@
 {
   "format": "openwyzesense-ota-catalog",
   "schema": 1,
-  "generated_at": "2026-12-05T11:50:06Z",
+  "generated_at": "2026-12-06T07:24:47Z",
   "releases": {
     "openwyzesense": [
+      {
+        "version": "v0.2.8",
+        "version_u32": 133120,
+        "channel": "stable",
+        "published_at": "2026-12-06T07:23:56Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.8",
+        "summary": "Firmware for Wyze Sense v1 hardware (the ESP32/ESP8266 IP relay: HclX/wyzesense_relay), and the `ows-flash`",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.8",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.8/manifest.json",
+        "files": [
+          {
+            "file": "ows-gateway-dongle-v0.2.8.bin",
+            "device": "Wyze USB dongle",
+            "what": "gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 45100,
+            "sha256": "9c2a7ea38e3c12c95007c110fd907e473065a04e7ce6829032ac88b3b015ac47"
+          },
+          {
+            "file": "ows-gateway-contact-v1-v0.2.8.bin",
+            "device": "Wyze v1 contact",
+            "what": "gateway (for an ESP relay)",
+            "board": "wyze_contact_v1",
+            "product": "gateway-contact-v1",
+            "size": 47096,
+            "sha256": "6374ac944095c14864f2aa7cdd2a69155d263972ea04c0a972e8b3a2288aad7a"
+          },
+          {
+            "file": "ows-sensor-contact-v1-boot-v0.2.8.bin",
+            "device": "Wyze v1 contact",
+            "what": "sensor: boot selector",
+            "board": "wyze_contact_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "3bd02f3481b13e747b7c9c2b3a816a148759d111f3b8197ebfdcf99fe68451b6"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-a-v0.2.8.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 53852,
+            "sha256": "37477990ca9fa7128d789de10c206bc02af7412045009929f6870f6348bc5c50"
+          },
+          {
+            "file": "ows-sensor-contact-v1-slot-b-v0.2.8.img",
+            "device": "Wyze v1 contact",
+            "what": "sensor: slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 53852,
+            "sha256": "3ef5291c233535cf8e57d7c633cdc55f99aee802c1ab9aca85200d90a18e0e00"
+          },
+          {
+            "file": "ows-sensor-motion-v1-boot-v0.2.8.bin",
+            "device": "Wyze v1 motion",
+            "what": "sensor: boot selector",
+            "board": "wyze_motion_v1",
+            "product": "boot",
+            "size": 584,
+            "sha256": "f403d2b6b1f1f837d4e1f41c00b3430aab827e7d29d597cb3acb86a41d7db992"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-a-v0.2.8.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 53840,
+            "sha256": "47b477991bdeaba249788a3193cb48a896aed43540c6626c80012d1c30929845"
+          },
+          {
+            "file": "ows-sensor-motion-v1-slot-b-v0.2.8.img",
+            "device": "Wyze v1 motion",
+            "what": "sensor: slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 53840,
+            "sha256": "c05895fc7714f25a4b99d9686388cc28c92eaa6d3cfe6c43e63672a55630eda2"
+          },
+          {
+            "file": "ows-flash-linux-x86_64-v0.2.8",
+            "device": "Linux PC (x86-64)",
+            "what": "tool: back up, flash, restore a Wyze USB dongle",
+            "board": null,
+            "product": "ows-flash",
+            "size": 1243576,
+            "sha256": "c2b2daaa85c8a4cf463d230f77e73a08debb8db74c00040a34b7e11720278d84"
+          },
+          {
+            "file": "99-wyze-dongle.rules",
+            "device": "Wyze USB dongle",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 377,
+            "sha256": "0f5efa671c8aac93b0c9625852c994f278dbb8e3c1bcca2521bb8c5ee0b5a0e4"
+          },
+          {
+            "file": "71-ti-xds110.rules",
+            "device": "LaunchPad XDS110 (v1 sensor bench)",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 492,
+            "sha256": "5a00939ae6603aa1bee035d66fb25f211b8fee6f72de7ef1af9f39e0678f6366"
+          }
+        ]
+      },
       {
         "version": "v0.2.7",
         "version_u32": 132864,
