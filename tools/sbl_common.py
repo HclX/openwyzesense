@@ -208,13 +208,21 @@ def write_nv(fd, page):
     assert chip_crc32(fd, NV_PAGE, PAGE) == binascii.crc32(page), 'page 30 CRC differs from what was written'
 
 
+def page29_preserved(image, flash_backup):
+    """True when `image` either stops below page 29 or writes back the backup's exact page 29 bytes (stock restore)."""
+    if len(image) <= PAGE29:
+        return True
+    img_p29 = image[PAGE29 : PAGE29 + PAGE].ljust(PAGE, b'\xff')
+    return img_p29 == flash_backup[PAGE29 : PAGE29 + PAGE]
+
+
 def write_pages(fd, image, info, flash_backup, fast=False, entered=False, reset=True, nv=None):
     """Pages 0..n-1 <- image, with every check; raises before reset if anything is off. fast: GET_STATUS once per
     stretch instead of after every packet, all-FF stretches skipped, verified by the chip's CRC32 alone (no read-back;
     pages 30-31 still checked). Returns the seconds each phase took."""
     t = {'start': time.time()}
     p29_protected = has_page29_mac(flash_backup)
-    if p29_protected and len(image) > PAGE29:
+    if p29_protected and not page29_preserved(image, flash_backup):
         raise ValueError(
             f'refusing to overwrite page 29 ({PAGE29:#x}): image is {len(image)} bytes, '
             'and this board stores its factory MAC and key on page 29'

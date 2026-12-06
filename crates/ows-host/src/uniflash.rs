@@ -379,13 +379,19 @@ impl<R: Runner> Probe<R> {
             self.verify_backup(b)?;
             let fl = std::fs::read(b.join("flash.bin"))?;
             if Self::has_page29_mac(&fl) {
+                let want_p29 = &fl[PAGE29 as usize..PAGE29 as usize + 0x1000];
                 if app.len() > PAGE29 as usize {
-                    return Err(Error::Image(format!(
-                        "{} bytes: refusing to overwrite page 29 ({PAGE29:#x}, factory MAC and key)",
-                        app.len()
-                    )));
+                    let mut img_p29 = [0xFFu8; 0x1000];
+                    let n = (app.len() - PAGE29 as usize).min(0x1000);
+                    img_p29[..n].copy_from_slice(&app[PAGE29 as usize..PAGE29 as usize + n]);
+                    if img_p29[..] != *want_p29 {
+                        return Err(Error::Image(format!(
+                            "{} bytes: refusing to overwrite page 29 ({PAGE29:#x}, factory MAC and key)",
+                            app.len()
+                        )));
+                    }
                 }
-                bak_p29 = Some(fl[PAGE29 as usize..PAGE29 as usize + 0x1000].to_vec());
+                bak_p29 = Some(want_p29.to_vec());
             }
         }
         self.write_at(0, app)?;

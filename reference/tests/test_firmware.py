@@ -324,3 +324,18 @@ def test_sensor_images_never_write_the_ccfg():
         pytest.skip('no sensor firmware built')
     for p in elfs:
         assert 'ccfg_restore' not in Elf(p).symbols, p
+
+
+def test_board_vddr_hh_matches_ccfg():
+    """BOARD_FORCE_VDDR_HH in board_config.h must match CCFG_FORCE_VDDR_HH in ccfg.c for every CC1310 board,
+    so +14 dBm (0xA73F) is only allowed on boards whose CCFG actually forces VDDR_HH."""
+    boards = ROOT / 'firmware' / 'boards'
+    checked = 0
+    for ccfg in sorted(boards.glob('*/ccfg.c')):
+        cfg = ccfg.with_name('board_config.h')
+        assert cfg.is_file(), f'missing {cfg}'
+        ccfg_on = bool(re.search(r'^\s*#define\s+CCFG_FORCE_VDDR_HH\s+1\b', ccfg.read_text(), re.M))
+        cfg_on = bool(re.search(r'^\s*#define\s+BOARD_FORCE_VDDR_HH\s+1\b', cfg.read_text(), re.M))
+        assert cfg_on == ccfg_on, f'{ccfg.parent.name}: BOARD_FORCE_VDDR_HH={cfg_on} != CCFG_FORCE_VDDR_HH={ccfg_on}'
+        checked += 1
+    assert checked >= 6

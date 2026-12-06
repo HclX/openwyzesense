@@ -2546,6 +2546,44 @@ static void test_leak_v2_app(void)
     CHECK(ea && ea->p[15] == 0 && ea->p[16] == 0 && ea->p[17] == 0);
     run(500);
     CHECK(!sn->event_power && !sn->event_irq_enabled);
+
+    // 10. Secured link: re-pair with K_net; sealed 0xEA is forwarded, forged unsealed 0xEA is dropped.
+    host_boot(sn);
+    run(500);
+    CHECK(say("pulse 0", "ok", 100));
+    push_net_key();
+    pair_as(false, SENSOR_LEAK_V2);
+    run(10000);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+    CHECK(say("leak 1 0 0", "ok", 100));
+    ea = alarm2_from(mac, 3000);
+    CHECK(ea && ea->p[15] == 1 && ea->p[16] == 0 && ea->p[17] == 0);
+
+    size_t pk0 = n_got;
+    uint8_t forged[20] = {APP_ALARM2};
+    memcpy(forged + 1, mac, 8);
+    forged[9] = SENSOR_LEAK_V2;
+    forged[10] = 0x09;
+    forged[11] = 0x16;
+    forged[12] = 0x5E;
+    forged[13] = 0x00;
+    forged[14] = ALARM2_SUBTYPE_LEAK;
+    forged[15] = 0;  // forged "dry"
+    forged[18] = 0x00;
+    forged[19] = 0x99;
+    uint8_t ct[32], f[127];
+    size_t clen = app_encrypt(forged, sizeof forged, ct);
+    size_t flen =
+        mac_build_data(f, 0x77, gw_app.gw.pan, gw_app.gw.short_addr, sensor_app.sensor.short_addr, ct, clen, false);
+    gw_rx(&gw_app.gw, f, flen, -40);
+    run(500);
+    bool forged_forwarded = false;
+    for (size_t i = pk0; i < n_got; i++) {
+        if (got[i].cmd == HOST_ALARM2 && got[i].n >= 16 && !memcmp(got[i].p + 1, mac, 8) && got[i].p[15] == 0) {
+            forged_forwarded = true;
+        }
+    }
+    CHECK(!forged_forwarded);
 }
 
 // Wyze Sense Climate Sensor V2 (wyze_climate): power-gated SHTC3 (DIO11), 27 s non-blocking sampling,

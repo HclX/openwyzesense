@@ -1295,7 +1295,7 @@ static void handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
             //             [constant][sequence]. The stock dongle copies through the sequence byte
             // (pt[10] + 11) and appends -RSSI.
             uint8_t out[32];
-            if (n < 11 || !paired(gw, src, pt + 1)) {
+            if (n < 11 || !heard(gw, src, pt + 1, authed)) {
                 break;
             }
             size_t copy = (size_t)pt[10] + 11u;

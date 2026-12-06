@@ -229,6 +229,11 @@ fn page29_mac_is_protected_and_checked_against_backup() {
     Probe::new(&mut c).unwrap().slots(&boot(), &slot_a(), &NvChoice::Keep, Some(&dir)).unwrap();
     assert_eq!(&c.flash[0x1D000..0x1D008], b"77C685AE");
 
+    // Restoring the full stock pages 0-29 succeeds when page 29 matches the backup byte-for-byte.
+    let stock_0_29 = std::fs::read(dir.join("flash.bin")).unwrap()[..0x1E000].to_vec();
+    Probe::new(&mut c).unwrap().flash(&stock_0_29, &NvChoice::Keep, Some(&dir)).unwrap();
+    assert_eq!(&c.flash[0x1D000..0x1D008], b"77C685AE");
+
     // If page 29 on the chip differs from the backup, verify_backup refuses.
     c.flash[0x1D010] ^= 0xFF;
     let err = Probe::new(&mut c).unwrap().verify_backup(&dir).unwrap_err();

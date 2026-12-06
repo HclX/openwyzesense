@@ -274,6 +274,16 @@ fn has_page29_mac(flash: &[u8]) -> bool {
     m.iter().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F')) && m != b"00000000"
 }
 
+fn page29_preserved(image: &[u8], backup_flash: &[u8]) -> bool {
+    if image.len() <= PAGE29 {
+        return true;
+    }
+    let mut img_p29 = [0xFFu8; PAGE as usize];
+    let n = (image.len() - PAGE29).min(PAGE as usize);
+    img_p29[..n].copy_from_slice(&image[PAGE29..PAGE29 + n]);
+    img_p29[..] == backup_flash[PAGE29..PAGE29 + PAGE as usize]
+}
+
 fn write<T: HidTransport + ?Sized>(
     t: &mut T,
     image: &[u8],
@@ -284,7 +294,7 @@ fn write<T: HidTransport + ?Sized>(
 ) -> Result<FlashReport, Error> {
     let t0 = Instant::now();
     let p29_protected = has_page29_mac(&backup.flash);
-    if p29_protected && image.len() > PAGE29 {
+    if p29_protected && !page29_preserved(image, &backup.flash) {
         return Err(Error::Image(format!(
             "refusing to overwrite page 29 ({PAGE29:#x}): image is {} bytes, and this board stores its factory MAC \
              and key on page 29",

@@ -138,13 +138,20 @@ def enter(u):
     return chip_id
 
 
-def check_page31(page31, mac):
+def check_page31(page31, mac, page29=None):
     ccfg = page31[uniflash.CCFG_ADDR - uniflash.PAGE31 :]
     have = ccfg[0x24:0x2C]
-    if len(have) != 8 or not set(have) <= set(b'0123456789ABCDEF') or have == b'00000000':
-        raise SystemExit(f'no MAC in the CCFG ({have.hex()}): not writing')
+
+    def valid(b):
+        return len(b) == 8 and set(b) <= set(b'0123456789ABCDEF') and b != b'00000000'
+
+    if not valid(have):
+        if page29 is not None and valid(page29[:8]):
+            have = page29[:8]
+        else:
+            raise SystemExit(f'no MAC in the CCFG ({have.hex()}): not writing')
     if mac and have != mac.encode():
-        raise SystemExit(f'the CCFG MAC is {have.decode()}, not {mac}: not writing')
+        raise SystemExit(f'the MAC is {have.decode()}, not {mac}: not writing')
     bl = ccfg[uniflash.BL_CONFIG : uniflash.BL_CONFIG + 4]
     bl_word = int.from_bytes(bl, 'little')
     assert len(bl) == 4 and bl[0] == 0xC5 and bl[3] == 0xC5 and bl[1] < 32 and (bl[2] & 1) == 0, (
@@ -173,8 +180,9 @@ def main():
     u = UartAsHid(a.port or hw.uart())
     chip = enter(u)
     print('bootloader: ACK; chip ID', chip.hex() if chip else '?')
+    page29 = sbl.read_mem(u, uniflash.PAGE29, sbl.PAGE)
     page31 = sbl.read_mem(u, uniflash.PAGE31, sbl.PAGE)
-    mac, pin = check_page31(page31, getattr(a, 'mac', None))
+    mac, pin = check_page31(page31, getattr(a, 'mac', None), page29=page29)
     print(f'CCFG: MAC {mac}, backdoor DIO{pin}')
     if a.cmd == 'check':
         # left in the bootloader: flash can follow. (Its own reset, CMD_RESET, with the backdoor still held came back to
@@ -191,12 +199,12 @@ def main():
     if not a.yes:
         print('not written: add --yes')
         return
-    # write_pages checks page 31 against a backup; here the one just read (its CCFG checked above)
+    # write_pages checks page 31 (and page 29 when it holds a factory MAC) against a backup; here the ones just read
     sbl.write_pages(
         u,
         image,
         {},
-        b'\xff' * uniflash.PAGE31 + page31,
+        b'\xff' * uniflash.PAGE29 + page29 + b'\xff' * sbl.PAGE + page31,
         fast=not a.slow,
         entered=True,
         reset=False,

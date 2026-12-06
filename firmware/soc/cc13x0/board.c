@@ -240,7 +240,9 @@ void board_init(void)
     uart_init(BOARD_UART_RX, BOARD_UART_TX);
 #endif
     input_init(input_dio, input_low, input_pull, BOARD_INPUT_EVENT_ALT_DIO, BOARD_INPUT_EVENT_ENABLE_DIO);
+#if BOARD_CLIMATE_SDA_DIO >= 0
     climate_init(BOARD_CLIMATE_SDA_DIO, BOARD_CLIMATE_SCL_DIO, BOARD_CLIMATE_PWR_DIO);
+#endif
 #if BOARD_TX_POWER
     radio_set_tx_power(BOARD_TX_POWER);
 #endif

@@ -152,11 +152,11 @@ def flash(app, config=CONFIG, nv='keep', backup_dir=None):
         verify_backup(backup_dir, config)
         fl = (pathlib.Path(backup_dir) / 'flash.bin').read_bytes()
         if has_page29_mac(fl):
-            if len(data) > PAGE29:
+            bak_p29 = fl[PAGE29 : PAGE29 + 0x1000]
+            if len(data) > PAGE29 and data[PAGE29 : PAGE29 + 0x1000].ljust(0x1000, b'\xff') != bak_p29:
                 raise ValueError(
                     f'{app}: {len(data)} bytes: refusing to overwrite page 29 ({PAGE29:#x}, factory MAC and key)'
                 )
-            bak_p29 = fl[PAGE29 : PAGE29 + 0x1000]
     dslite(
         'flash',
         '--config',
