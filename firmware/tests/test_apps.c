@@ -2932,6 +2932,44 @@ static void test_ows_sensor_cfg(void)
           sensor_app.heartbeat_sec == 0 && sensor_app.ota_min_mv == 0 && sensor_app.bat_debug_sec == 0);
 }
 
+static void test_remote_seclink_provision(void)
+{
+    boot_ota_world(GW_FLAG_ANNOUNCE);
+    pair(false);
+    run(10000);
+    CHECK(!sensor_app.sensor.sl.have_key);
+
+    // 1. Refused before gateway has K_net
+    const pkt_t *r0 = ows_call(OWS_SUB_PROVISION_KEY, sensor_app.sensor.cfg.mac, 8);
+    CHECK(r0 && r0->n >= 2 && r0->p[1] == GW_CCFG_REFUSED);
+
+    // 2. Push K_net (sensor has NOT received A6_OURS_SECURE yet — simulates existing v2/v1 sensor before K_net)
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    CHECK(!sensor_app.sensor.sl.have_key);
+
+    // 3. Host queues OWS_SUB_PROVISION_KEY -> gateway sends B0 (A6_OURS_SECURE + FP=1) then SL_KEY in one wakeup!
+    const pkt_t *rp = ows_call(OWS_SUB_PROVISION_KEY, sensor_app.sensor.cfg.mac, 8);
+    CHECK(rp && rp->n >= 2 && rp->p[1] == GW_CCFG_OK);
+    // Idempotent second call succeeds and replaces the queued slot
+    const pkt_t *rp_dup = ows_call(OWS_SUB_PROVISION_KEY, sensor_app.sensor.cfg.mac, 8);
+    CHECK(rp_dup && rp_dup->n >= 2 && rp_dup->p[1] == GW_CCFG_OK);
+
+    size_t pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(10000);
+    CHECK(sensor_app.sensor.sl.have_key);
+    CHECK(sensor_app.sensor.sl.session);
+
+    // 4. Same wakeup delivered B0 (A6_OURS_SECURE + B0_REQ_INFO) -> SL_KEY -> SL_HELLO -> sealed 0xC4 (bit 5 = 1)!
+    const pkt_t *info = find_ows_event(pk0, OWS_SUB_SENSOR_INFO);
+    CHECK(info != NULL && info->n == 32 && (info->p[19] & (1u << 5)));
+
+    // 5. Already-secured sensor refuses further OWS_SUB_PROVISION_KEY
+    const pkt_t *rp2 = ows_call(OWS_SUB_PROVISION_KEY, sensor_app.sensor.cfg.mac, 8);
+    CHECK(rp2 && rp2->n >= 2 && rp2->p[1] == GW_CCFG_REFUSED);
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -2976,6 +3014,7 @@ int main(void)
     test_ows_sensor_cmd();
     test_ows_sensor_cfg();
     test_secure_downlink_cmd();
+    test_remote_seclink_provision();
     test_leak_v2_app();
     test_climate_v2_app();
     printf("%d checks, %d failures\n", checks, failures);

@@ -864,14 +864,18 @@ static bool sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
     uint8_t tag[SL_TAG], inner[APP_MAX_PAYLOAD];
     size_t len;
     uint32_t ctr;
-    if (n < 2 || s->state != SENSOR_JOINED || !s->gw_ours || !(s->gw_features & A6_OURS_SECURE)) {
+    if (n < 2 || s->state != SENSOR_JOINED || !s->gw_ours) {
+        return false;
+    }
+    if (pt[1] != SL_KEY && !(s->gw_features & A6_OURS_SECURE)) {
         return false;
     }
     switch (pt[1]) {
-        case SL_KEY:  // after the A6 (4.1 F1: in clear, the pairing window an accepted risk)
-            if (n < 18) {
+        case SL_KEY:  // after the A6 or remote one-way provisioning (4.1 F1: in clear, only while unsecured)
+            if (n < 18 || s->sl.have_key) {
                 return false;
             }
+            s->gw_features |= A6_OURS_SECURE;
             memcpy(s->sl.key, pt + 2, 16);
             s->sl.have_key = true;
             s->sl.fails = 0;
@@ -924,6 +928,20 @@ static bool sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             }
             if (len >= 2 && inner[0] == APP_OURS && inner[1] == APP_OTA_BLOCK) {
                 return ota_block(s, inner + 1, len - 1, now);
+            }
+            if (len >= 18 && inner[0] == APP_OURS && inner[1] == SL_KEY) {
+                // Authenticated key rotation inside AES-CCM SL_FRAME (future-proofs key rotation without new sensor FW)
+                memcpy(s->sl.key, inner + 2, 16);
+                s->sl.have_key = true;
+                s->sl.session = false;
+                s->sl.fails = 0;
+                s->sl.retry_at = now;
+                if (s->io.save) {
+                    s->io.save(s->io.ctx);
+                }
+                s->polls_left = 0;
+                schedule(s, ACT_HELLO, now + REPORT_GAP_MS);
+                return true;
             }
             return false;
         default:
