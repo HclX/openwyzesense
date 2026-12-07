@@ -202,7 +202,11 @@ def case_sealed_downlink(ctx):
     assert rsps[0]['seq'] == 1 and rsps[0]['op'] == host.OWS_CMD_PING and rsps[0]['status'] == host.OWS_CMD_OK
     assert rsps[0]['data'] == b'sec-ping'
     assert rsps[1]['seq'] == 2 and rsps[1]['op'] == host.OWS_CMD_REQ_INFO and rsps[1]['status'] == host.OWS_CMD_OK
-    assert any(mac in info for info in infos), 'sealed REQ_INFO did not deliver OWS_SUB_SENSOR_INFO (0x24)'
+    matched_infos = [info for info in infos if mac in info]
+    assert matched_infos, 'sealed REQ_INFO did not deliver OWS_SUB_SENSOR_INFO (0x24)'
+    assert len(matched_infos[0]) >= 19 and (matched_infos[0][18] & (1 << 5)), (
+        f'expected secured flag (bit 5) in APP_OWS_INFO flags byte, got 0x{matched_infos[0][18]:02x}'
+    )
 
 
 def case_sealed_cfg_tlv(ctx):

@@ -611,7 +611,7 @@ static void send_ows_info(sensor_t *s, uint32_t now)
     memcpy(pt + 1, s->cfg.mac, 8);
     pt[9] = 0x01;
     pt[10] = (uint8_t)(slot_enc | (confirmed ? (1u << 2) : 0u) | (s->gw_ours ? (1u << 3) : 0u) |
-                       (ota_window ? (1u << 4) : 0u));
+                       (ota_window ? (1u << 4) : 0u) | (sl_on(s) ? (1u << 5) : 0u));
     pt[11] = s->cfg.type;
     ota_put_be32(pt + 12, version);
     ota_put_be32(pt + 16, board_id);
