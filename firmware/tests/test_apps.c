@@ -2921,7 +2921,23 @@ static void test_ows_sensor_cfg(void)
     CHECK(rhb && rhb->p[19] == OWS_CMD_OK && sensor_app.heartbeat_sec == 30);
     CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_STATUS, 32000) != NULL);
 
-    // 8. OWS_CFG_RESET_ALL restores all fields to board defaults.
+    // 8. OWS_CFG_BAT_DEBUG_SEC is suppressed when paired to a stock gateway (!gw_ours) and emits 0xC5 when gw_ours.
+    run(2000);  // drain B0 poll from step 7's heartbeat before clearing gw_ours
+    sensor_app.bat_debug_sec = 30;
+    sensor_app.sensor.debug_pending = false;
+    sensor_app.sensor.gw_ours = false;
+    sensor_app.next_bat_debug_ms = sensor_app.now_ms + 100u;
+    pk0 = n_got;
+    run(2000);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_DEBUG) == NULL);
+    sensor_app.sensor.gw_ours = true;
+    sensor_app.next_bat_debug_ms = sensor_app.now_ms;
+    pk0 = n_got;
+    CHECK(say("info", "info", 200));
+    run(2000);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_DEBUG) != NULL);
+
+    // 9. OWS_CFG_RESET_ALL restores all fields to board defaults.
     const uint8_t rst_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_0, OWS_CFG_RESET_ALL)};
     const pkt_t *qr = queue_sensor_cmd(17, OWS_CMD_CFG_SET, 0, rst_buf, (uint8_t)sizeof rst_buf);
     CHECK(qr && qr->p[1] == GW_CCFG_OK);
