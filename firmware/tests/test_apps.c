@@ -2807,7 +2807,7 @@ static void test_ows_sensor_cfg(void)
     run(3000);
     const pkt_t *rl = find_cmd_rsp(pk0, 10, OWS_CMD_CFG_LIST);
     CHECK(rl && rl->p[19] == OWS_CMD_OK && rl->p[20] >= 9);
-    CHECK(rl->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE));
+    CHECK(rl && rl->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE));
 
     uint8_t start_id = OWS_CFG_HEARTBEAT_SEC;
     const pkt_t *ql2 = queue_sensor_cmd(11, OWS_CMD_CFG_LIST, 0, &start_id, 1);
@@ -2817,7 +2817,7 @@ static void test_ows_sensor_cfg(void)
     run(3000);
     const pkt_t *rl2 = find_cmd_rsp(pk0, 11, OWS_CMD_CFG_LIST);
     CHECK(rl2 && rl2->p[19] == OWS_CMD_OK && rl2->p[20] == 3);
-    CHECK(rl2->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC));
+    CHECK(rl2 && rl2->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC));
 
     // 2. CFG_SET packs DIY Leak (external 1M pull-up -> pull=none) + power/heartbeat/bat_debug in ONE 0xC6 frame!
     const uint8_t set_buf[] = {
@@ -2879,8 +2879,9 @@ static void test_ows_sensor_cfg(void)
     CHECK(rc && rc->p[19] == OWS_CMD_OK && rc->p[20] == 6);
     CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 2000);
     // Verify BE echo in 0xC7: 18000 = 0x4650, 2000 = 0x07D0
-    CHECK(rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 && rc->p[23] == 0x50);
-    CHECK(rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
+    CHECK(rc && rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 &&
+          rc->p[23] == 0x50);
+    CHECK(rc && rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
 
     // 5. CFG_GET reads back effective BE values + returns size_code=0 for unknown ID 61.
     const uint8_t get_ids[] = {OWS_CFG_TYPE, OWS_CFG_PULL, OWS_CFG_HEARTBEAT_SEC, 61};
@@ -2891,10 +2892,11 @@ static void test_ows_sensor_cfg(void)
     run(4000);
     const pkt_t *rg = find_cmd_rsp(pk0, 14, OWS_CMD_CFG_GET);
     CHECK(rg && rg->p[19] == OWS_CMD_OK && rg->p[20] == 8);
-    CHECK(rg->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE) && rg->p[22] == SENSOR_LEAK_V2);
-    CHECK(rg->p[23] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_PULL) && rg->p[24] == BOARD_PULL_NONE);
-    CHECK(rg->p[25] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rg->p[26] == 0x46 && rg->p[27] == 0x50);
-    CHECK(rg->p[28] == OWS_TLV_HDR(OWS_TLV_SZ_0, 61));
+    CHECK(rg && rg->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE) && rg->p[22] == SENSOR_LEAK_V2);
+    CHECK(rg && rg->p[23] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_PULL) && rg->p[24] == BOARD_PULL_NONE);
+    CHECK(rg && rg->p[25] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rg->p[26] == 0x46 &&
+          rg->p[27] == 0x50);
+    CHECK(rg && rg->p[28] == OWS_TLV_HDR(OWS_TLV_SZ_0, 61));
 
     // 6. Low battery refuses CFG_SET that modifies flash.
     sn->battery_mv = 1900;
