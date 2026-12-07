@@ -32,14 +32,15 @@ enum {
 
 // Generic downlink command opcodes (APP_OWS_CMD / OWS_SUB_SENSOR_CMD) and response statuses (docs/design/downlink.md).
 enum {
-    OWS_CMD_CANCEL = 0x00,    // Host -> GW only: purge all queued downlink commands for this sensor MAC
-    OWS_CMD_PING = 0x01,      // Echo data[0..min(len,19)] back in APP_OWS_CMD_ACK
-    OWS_CMD_REQ_INFO = 0x02,  // Trigger an immediate APP_OWS_INFO (0xC4) check-in
-    OWS_CMD_IDENTIFY = 0x03,  // Blink sensor LED for data[0] seconds (default 5, clamped 1..30)
-    OWS_CMD_REBOOT = 0x04,    // Soft-reset the sensor after APP_OWS_CMD_ACK is ACKed
-    OWS_CMD_CFG_GET = 0x05,   // Read runtime config parameters (1-byte param IDs -> compact BE TLV entries)
-    OWS_CMD_CFG_SET = 0x06,   // Set runtime config parameters (compact BE TLV entries -> echoed effective values)
-    OWS_CMD_CFG_LIST = 0x07,  // List supported config parameter TLV headers (optional start_id -> up to 19 headers)
+    OWS_CMD_CANCEL = 0x00,       // Host -> GW only: purge all queued downlink commands for this sensor MAC
+    OWS_CMD_PING = 0x01,         // Echo data[0..min(len,19)] back in APP_OWS_CMD_ACK
+    OWS_CMD_REQ_INFO = 0x02,     // Trigger an immediate APP_OWS_INFO (0xC4) check-in
+    OWS_CMD_IDENTIFY = 0x03,     // Blink sensor LED for data[0] seconds (default 5, clamped 1..30)
+    OWS_CMD_REBOOT = 0x04,       // Soft-reset the sensor after APP_OWS_CMD_ACK is ACKed
+    OWS_CMD_CFG_GET = 0x05,      // Read runtime config parameters (1-byte param IDs -> compact BE TLV entries)
+    OWS_CMD_CFG_SET = 0x06,      // Set runtime config parameters (compact BE TLV entries -> echoed effective values)
+    OWS_CMD_CFG_LIST = 0x07,     // List supported config parameter TLV headers (optional start_id -> up to 19 headers)
+    OWS_CMD_SET_NETWORK = 0x08,  // Migrate to (pan_be16, coord_be16, short_be16) after ACK with probation & rollback
 };
 
 // Compact 1-byte TLV header for OWS_CMD_CFG_* (big-endian values, issue #128):

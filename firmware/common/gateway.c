@@ -395,7 +395,13 @@ static gw_pending_t *next_pending(gateway_t *gw, uint64_t dst)
     expire_pending(gw);  // a stale frame is never delivered
     for (size_t i = 0; i < GW_MAX_PENDING; i++) {
         gw_pending_t *p = &gw->pending[i];
-        if (p->used && p->dst == dst && (!oldest || (int32_t)(p->order - oldest->order) < 0)) {
+        if (!p->used || p->dst != dst) {
+            continue;
+        }
+        // Protocol replies (SL_SESSION, SL_RESYNC, pairing) must go out before queued PEND_DOWNLINK commands.
+        bool p_dl = p->kind == PEND_DOWNLINK;
+        bool o_dl = oldest && oldest->kind == PEND_DOWNLINK;
+        if (!oldest || (!p_dl && o_dl) || (p_dl == o_dl && (int32_t)(p->order - oldest->order) < 0)) {
             oldest = p;
         }
     }

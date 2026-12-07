@@ -150,6 +150,12 @@ typedef struct {
         uint8_t last_seq, last_op, last_status, last_len;
         uint8_t last_data[OWS_CMD_ACK_MAX_DATA];
     } cmd;
+    struct {           // rollback-protected cross-PAN migration (OWS_CMD_SET_NETWORK 0x08)
+        bool armed;    // staged by handle_ows_cmd, activates in cmd_run_after_ack
+        bool pending;  // switched in RAM, awaiting first ACK (or SL_SESSION) on target PAN
+        uint16_t old_pan, old_coord, old_short;
+        uint16_t new_pan, new_coord, new_short;
+    } net_mig;
     struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + retriggerable clear (default 40 s, B0[9])
         bool active;
         bool pin_high;
