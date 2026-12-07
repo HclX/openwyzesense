@@ -417,8 +417,9 @@ bool gw_queue_downlink(gateway_t *gw, uint16_t short_addr, const uint8_t *pt, si
             continue;
         }
         n_downlink++;
-        if (!p && len >= 2 && pt[0] == APP_OWS_CMD && q->dst == short_addr && q->len >= 2 &&
-            q->data[0] == APP_OWS_CMD && q->data[1] == pt[1]) {
+        if (!p && len >= 2 && q->dst == short_addr && q->len >= 2 &&
+            ((pt[0] == APP_OWS_CMD && q->data[0] == APP_OWS_CMD && q->data[1] == pt[1]) ||
+             (pt[0] == APP_OURS && pt[1] == SL_KEY && q->data[0] == APP_OURS && q->data[1] == SL_KEY))) {
             p = q;
         }
     }
@@ -864,6 +865,10 @@ static void secure_hello(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t 
     if (!ps->secure) {  // saved once: a secured sensor says hello after each of its starts
         ps->secure = true;
         nv_save_sensor(gw, ps);
+        size_t idx = (size_t)(ps - gw->sensors);
+        if (idx < 64) {
+            gw->info_req_bits |= (1ull << idx);  // prompt an immediate 0xC4 (secured=1) check-in
+        }
     }
     queue_ours(gw, src, reply, sizeof reply);
 }
@@ -1424,6 +1429,9 @@ static void handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_
                 out[i] = (uint8_t)(t >> (56 - 8 * i));
             }
             memcpy(out + 8, pt, 22);
+            if (authed) {
+                out[8 + 10] |= (uint8_t)(1u << 5);  // mark secured even for pre-bit5 v0.2.15..v0.2.17 sensors
+            }
             out[30] = (uint8_t)rssi;
             ows_send(gw, OWS_SUB_SENSOR_INFO, out, sizeof out);
             break;
@@ -1579,8 +1587,16 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
         // always permits B0 so OWS v2 sensors can answer B0_REQ_INFO
         int type = m.src_mode == MAC_ADDR_SHORT ? type_of(gw, (uint16_t)m.src) : -1;
         bool info_req = short_src && has_info_req(gw, (uint16_t)m.src);
-        bool time_sync = !p && ((type >= 0 && type != SENSOR_CONTACT_V2 && type != SENSOR_MOTION_V2) || info_req) &&
+        // When provisioning SL_KEY to an unsecured sensor, send B0 (carrying A6_OURS_SECURE + FP=1) first so
+        // v0.2.15..v0.2.17 sensors latch A6_OURS_SECURE before polling SL_KEY 30 ms later in the same wakeup.
+        bool sl_key_pending =
+            p && p->kind == PEND_DOWNLINK && p->len >= 2 && p->data[0] == APP_OURS && p->data[1] == SL_KEY;
+        bool time_sync = (!p || (sl_key_pending && info_req)) &&
+                         ((type >= 0 && type != SENSOR_CONTACT_V2 && type != SENSOR_MOTION_V2) || info_req) &&
                          !joining(gw, (uint16_t)m.src) && !(short_src && ota_target_for(gw, (uint16_t)m.src, NULL));
+        if (time_sync && sl_key_pending) {
+            p = NULL;
+        }
         send_ack(gw, m.seq, p || time_sync);
         if (p) {
             send_pending(gw, p);
@@ -2093,6 +2109,25 @@ static void ows_command(gateway_t *gw, const host_pkt_t *h)
                 }
             }
             ows_send(gw, OWS_SUB_SENSOR_CMD, &st, 1);
+            break;
+        }
+        case OWS_SUB_PROVISION_KEY: {
+            uint8_t st = GW_CCFG_REFUSED;
+            if (sub_len == 8 && gw->have_net_key && (gw->flags & GW_FLAG_ANNOUNCE)) {
+                gw_sensor_t *s = sensor_by_mac(gw, sub);
+                if (s && !joining(gw, s->short_addr) && !s->secure) {
+                    uint8_t key[2 + 16] = {APP_OURS, SL_KEY};
+                    sl_sensor_key(gw->net_key, sub, key + 2);
+                    if (gw_queue_downlink(gw, s->short_addr, key, sizeof key)) {
+                        size_t idx = (size_t)(s - gw->sensors);
+                        if (idx < 64) {
+                            gw->info_req_bits |= (1ull << idx);  // send B0 (A6_OURS_SECURE + FP=1) right before SL_KEY
+                        }
+                        st = GW_CCFG_OK;
+                    }
+                }
+            }
+            ows_send(gw, OWS_SUB_PROVISION_KEY, &st, 1);
             break;
         }
         default:

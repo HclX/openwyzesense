@@ -67,6 +67,7 @@ enum {
     OWS_SUB_GW_BOOT = 0x27,           // gw -> host: [0x27, reset_source(1), radio_ok(1)]
     OWS_SUB_SENSOR_CMD = 0x28,        // host -> gw: [0x28, mac(8), seq, op, flags, len, data(len)] -> [0x28, status]
     OWS_SUB_SENSOR_CMD_RSP = 0x29,    // gw -> host: [0x29, time_be64(8), mac(8), seq, op, status, len, data(len), rssi]
+    OWS_SUB_PROVISION_KEY = 0x2A,     // host -> gw: [0x2A, mac(8)] -> [0x2A, status]: queue SL_KEY for plaintext sensor
 };
 
 enum {
