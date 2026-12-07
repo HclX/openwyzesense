@@ -20,7 +20,7 @@ Every uplink `MAC_DATA` frame from a sensor already waits for a `MAC_ACK`. IEEE 
    - `has_info_req(gw, src)` — `OWS_SUB_REQ_SENSOR_INFO (0x25)` is pending for `src` (with `GW_FLAG_ANNOUNCE` enabled).
 2. **Uplink `MAC_ACK` Signaling**: When replying to an uplink `MAC_DATA` from a sensor we own, the gateway sets `pending = gw_has_downlink(gw, src)`. When nothing is queued (99.99% of uplinks), `FP = 0` (`0x02`) — identical to stock.
 3. **Multi-Frame Drain (`send_data_fp`)**: When replying to a `DATA_REQ` with a downlink `MAC_DATA` (`PEND_DOWNLINK`, `PEND_KEYPAD_REPLY`, or `B0`), the gateway pops the sent entry first and sets `FP = 1` on the outgoing `MAC_DATA` header if `gw_has_downlink(gw, dst)` is still `true`.
-4. **Sleepy-Sensor Queue Persistence & Fair Headroom**: `PEND_DOWNLINK` entries use a 6-hour TTL (`GW_DOWNLINK_MS`), exceeding the 4-hour `HEARTBEAT_V1_MS` interval, and support multiple FIFO commands per sensor in `gw->pending[16]`. `PEND_DOWNLINK` occupancy is capped at `GW_MAX_PENDING - 4` (12 slots) so sleepy-sensor commands can never starve pairing handshakes or keypad replies (which keep the 30 s `GW_PENDING_MS` TTL).
+4. **Sleepy-Sensor Queue Persistence, Priority & Fair Headroom**: `PEND_DOWNLINK` entries use a 6-hour TTL (`GW_DOWNLINK_MS`), exceeding the 4-hour `HEARTBEAT_V1_MS` interval, and support multiple FIFO commands per sensor in `gw->pending[16]`. `PEND_DOWNLINK` occupancy is capped at `GW_MAX_PENDING - 4` (12 slots) so sleepy-sensor commands can never starve pairing handshakes or keypad replies (which keep the 30 s `GW_PENDING_MS` TTL). In `next_pending()`, protocol replies (`SL_SESSION`, `SL_RESYNC`, pairing, keypad) always take priority over queued `PEND_DOWNLINK` commands so a secured sensor waking up without a session completes `SL_SESSION` before receiving sealed downlinks.
 5. **OTA Concurrency Precedence**: While a sensor is actively fetching OTA blocks (`gw->ota.active_src == src && gw->ota.started`), `ota_poll()` takes precedence over `PEND_DOWNLINK` and `gw_has_downlink()` suppresses `FP=1` for `src`, so commands queued mid-OTA stay safely in `gw->pending[]` until the transfer finishes.
 6. **v2 Sensor `0x25` Support**: An explicit `info_req_bits` request permits `B0_REQ_INFO` delivery even for `SENSOR_CONTACT_V2` / `SENSOR_MOTION_V2` (which otherwise omit periodic `B0` time-sync per `FACTS.md §3`).
 
@@ -35,7 +35,7 @@ Every uplink `MAC_DATA` frame from a sensor already waits for a `MAC_ACK`. IEEE 
 
 ## 3. Application Layer: Generic Downlink Command Envelope (`0xC6` / `0xC7`)
 
-To avoid burning `B0` feature bits or adding gateway state machines for every new feature, OpenWyzeSense defines an extensible command/response pair inside the existing AES-128-ECB application channel (and compatible with future `#28` link-layer security).
+To avoid burning `B0` feature bits or adding gateway state machines for every new feature, OpenWyzeSense defines an extensible command/response pair inside the existing AES-128-ECB application channel (and sealed inside `SL_FRAME` when `#28` link-layer security is active; secured sensors reject unsealed `0xC6` frames).
 
 ### 3.1 Over-the-Air Frames (`firmware/common/wyze_app.h`)
 
@@ -83,13 +83,17 @@ Both fit comfortably under the CH554 USB-HID 56-byte payload ceiling:
 | `0x02` | `OWS_CMD_REQ_INFO` | empty | Replies `0xC7 (OK)` and schedules immediate `APP_OWS_INFO (0xC4)` |
 | `0x03` | `OWS_CMD_IDENTIFY` | optional `seconds` (`1..30`, default 5) | Blinks sensor LED at 2 Hz; replies `0xC7 (OK)` |
 | `0x04` | `OWS_CMD_REBOOT` | empty | Replies `0xC7 (OK)` first, then calls `chip_reset()` once `0xC7` receives its MAC ACK |
+| `0x05` | `OWS_CMD_CFG_GET` | 1-byte param IDs | Reads runtime config parameters; returns compact 1-byte header big-endian TLV entries |
+| `0x06` | `OWS_CMD_CFG_SET` | compact BE TLV entries | Applies and persists runtime config (`NV_CFG` `0x21`); echoes effective clamped values in `0xC7` |
+| `0x07` | `OWS_CMD_CFG_LIST` | optional `start_id` | Lists up to 19 supported config parameter TLV headers |
+| `0x08` | `OWS_CMD_SET_NETWORK` | `pan_be16`, `coord_be16`, `short_be16` (6 B) | Replies `0xC7 (OK)`, then switches network in RAM after ACK with probation & automatic rollback on failure (`net_mig_begin`/`commit`/`rollback`) |
 
 ### 3.4 Reliability & Safety Guarantees
 
 - **Retry Deduplication**: The sensor caches its last executed `(seq, op)` and result; wireless retries of the same `0xC6` resend the cached `0xC7` without re-running side effects (e.g. a retried `REBOOT` cannot reboot twice).
-- **Safe Disruptive Actions**: Commands that set `*after_ack = true` (like `OWS_CMD_REBOOT`) wait until `0xC7` is ACKed by the gateway (or exhausts MAC retries) before executing, matching OTA's `APP_OTA_DONE` reset pattern.
+- **Safe Disruptive Actions**: Commands that set `*after_ack = true` (`OWS_CMD_REBOOT`, `OWS_CMD_SET_NETWORK`) wait until `0xC7` is ACKed by the gateway (or exhausts MAC retries) before executing, matching OTA's `APP_OTA_DONE` reset pattern.
 - **No Breaking Changes**:
-  - Existing `0x25` (`B0_REQ_INFO`), `0x24` (`APP_OWS_INFO`), and `0xC0–0xC3` OTA are untouched.
+  - Existing `0x25` (`B0_REQ_INFO`), `0x24` (`APP_OWS_INFO`), and `4F 10`–`4F 13` OTA are untouched.
   - Older or stock sensors ignore `FP=1` on `A2` ACKs and ignore unknown `0xC6` frames (`default: return false`).
   - Older or stock gateways always send `FP=0` on `A2` ACKs; new sensors behave identically to before.
   - Gateways advertise `A6_OURS_CMD (1 << 3)` in `A6` / `B0` when `GW_FLAG_ANNOUNCE` is enabled.

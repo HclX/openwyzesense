@@ -63,6 +63,23 @@ The host's rule (wyzesense2mqtt-rs, #96): for a sensor it knows is secured, it t
 `OWS_SUB_OVERHEARD`, never the content: a non-owner does not hold the sensor in its table, cannot know it is secured,
 and passes on an unsealed (forged) report under its name.
 
+Already-paired plaintext sensors can be upgraded to Secured Link remotely without pressing any button via
+`OWS_SUB_PROVISION_KEY` (`0x53F0` sub-ID `0x2A`, #144; see [security.md](security.md)). In `next_pending()`,
+protocol replies (`SL_SESSION`, `SL_RESYNC`) always preempt queued `PEND_DOWNLINK` commands (#145).
+
+### Cross-PAN migration (`OWS_CMD_SET_NETWORK = 0x08`, #145)
+
+Existing OpenWyzeSense sensors on a secondary/non-roaming gateway can migrate remotely to the primary Roaming PAN
+without pressing their pairing button:
+1. The host picks an unused short address on the primary Roaming network and pre-registers the sensor on an online
+   primary gateway (`OWS_NV_ADD_SENSOR`).
+2. The host stages `OWS_CMD_SET_NETWORK (0x08)` (`[pan_be16, coord_be16, short_be16]`) on the old gateway (`0x28`).
+3. After `APP_OWS_CMD_ACK (0xC7)` is ACKed, the sensor switches `(pan, coord, short_addr)` **in RAM only** (keeping
+   `s->sl.key` intact and dropping `s->sl.session`), and immediately probes the target PAN.
+4. On the first MAC ACK (plaintext) or authenticated `SL_SESSION` (secured) from the target PAN, the sensor commits
+   to NV (`s->io.save`) and schedules `APP_OWS_INFO (0xC4)`. If the target PAN is unreachable or rejects `SL_HELLO`,
+   the sensor automatically rolls back to its previous `(pan, coord, short_addr)` without touching NV.
+
 New sensors: only one gateway pairs at a time, and each hands out addresses from its own range, so two gateways never
 give the same address to two sensors. The host sets the range right before it turns pairing on at a gateway:
 `[highest address in the combined table + 1, 0xFFFD]` (the user's decision, 2026-11-01, #96), so nothing per gateway

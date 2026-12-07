@@ -60,6 +60,8 @@ The data of each item is what it was in the stock format, so the apps did not ch
 | 5 | *n* | 24 | gateway | sensor *n*: PAN (2), short address (2), ASCII MAC (8), 12 bytes: byte 17 `01`, byte 18 bit 0 = secured (ours, #28), the rest `00` (as stock) |
 | 0x20 | 0 | 12 | sensor | its join: type, flags (bit 0: the gateway is ours), PAN (2), coordinator (2), short address (2), `00 00` (the message counter was here; RAM only since #38), the gateway's features (2) |
 | 0x21 | 0 | 8 | sensor | DIY pin/type profile (`NV_CFG`): `sensor_type` (`00` = board default, `01` v1 contact, `02` v1 motion, `03` v2 leak, `07` climate, `0E` v2 contact, `0F` v2 motion), `flags` (bit 0: `invert` `INPUT_EVENT` polarity), `pull` (`00` up, `01` none, `02` down, `FF` board default), `tx_power_dbm` (`0` = board default, `10`, `12`, `14`), `debounce_ms` (LE16, `0` = board default, `1..5000`), `event_pulse_ms` (LE16, `0` = always on, `500..60000`) |
+| 0x21 | 1 | 8 | sensor | extended runtime config (`NV_CFG` sub-ID 1): `heartbeat_sec` (LE16, `0` = default, `30..18000`), `low_bat_warn_mv` (LE16, `0` = default, `1900..3200`), `ota_min_mv` (LE16, `0` = default, floor..`3000`), `bat_debug_sec` (LE16, `0` = off, `30..3600`) |
+| 0x22 | 0 | 16 | sensor | Secured Link per-sensor key (`NV_SENSOR_KEY`, `K_sensor = AES-CMAC(K_net, MAC)`, #28 / #144) |
 
 ## JSON (`tools/nv_json.py`)
 
