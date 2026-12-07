@@ -234,6 +234,9 @@ static uint32_t eff_ota_min_mv(const sensor_app_t *a)
 
 static uint32_t eff_bat_debug_ms(const sensor_app_t *a)
 {
+    if (!a->sensor.gw_ours) {
+        return 0u;  // stock gateways silently drop 0xC5; don't wake or waste battery
+    }
     if (a->bat_debug_sec) {
         return a->sensor.low_battery ? 0u : (uint32_t)a->bat_debug_sec * 1000u;
     }
