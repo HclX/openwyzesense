@@ -2341,12 +2341,26 @@ static void test_ows_sensor_info(void)
         CHECK(brd != 0);
     }
 
-    // 3. Short-press / console "ota" emits OWS_SUB_SENSOR_INFO with ota_window bit (1 << 4)
+    // 3. Short-press / console "ota" emits OWS_SUB_SENSOR_INFO with ota_window bit (1 << 4), secured bit (1 << 5) = 0
     pk0 = n_got;
     CHECK(say("ota", "ok", 200));
     run(9000);
     const pkt_t *info2 = find_ows_event(pk0, OWS_SUB_SENSOR_INFO);
-    CHECK(info2 != NULL && info2->n == 32 && (info2->p[19] & (1u << 4)));
+    CHECK(info2 != NULL && info2->n == 32 && (info2->p[19] & (1u << 4)) && !(info2->p[19] & (1u << 5)));
+
+    // 4. Pair with a network key loaded -> APP_OWS_INFO reports secured bit (1 << 5) = 1
+    boot_ota_world(GW_FLAG_ANNOUNCE);
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair(false);
+    run(15000);
+    const pkt_t *rr2 = ows_call(OWS_SUB_REQ_SENSOR_INFO, sensor_app.sensor.cfg.mac, 8);
+    CHECK(rr2 && rr2->n >= 2 && rr2->p[1] == 0);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(5000);
+    const pkt_t *info3 = find_ows_event(pk0, OWS_SUB_SENSOR_INFO);
+    CHECK(info3 != NULL && info3->n == 32 && (info3->p[19] & (1u << 5)));
 }
 
 static void test_ack_frame_pending(void)
