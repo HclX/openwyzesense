@@ -35,7 +35,9 @@ padded with `0xFF` to `+0x100`): `0x00` magic (`"OWSI"`), `0x04` board ID (CRC-3
 `0x0C` size, `0x10` CRC-32 of the image, and a 6th word at `0x14` **`slot`** (`0` = Slot A, `1` = Slot B, `0xFFFFFFFF` =
 any, filled in after the link by `tools/slot_image.py`), followed by `0x18..0x3F` `reserved[10]`, then words left
 all-ones in the image and programmed to 0 later, never erased: `0x40` **confirmed**, and `0x44..0x4F` three
-**attempts**. The image itself starts at `+0x100` (its Cortex-M3 vector table). Both `boot_slot_valid()` and
+**attempts**. Bytes `0x50..0xD3` carry an optional per-page AES-128-MMO hash table (`slot_hash.h`: `'P','H'` marker +
+14×8 B page hashes + 16 B root hash) enabling **resumable / delta-skip OTA** across battery deferrals or resets (already-matching
+4 KB pages in the target slot are skipped without erasing). The image itself starts at `+0x100` (its Cortex-M3 vector table). Both `boot_slot_valid()` and
 `boot_written_ok()` verify the `slot` word and check that the vector table's reset handler falls strictly inside
 `[slot_base + 0x100, slot_base + SLOT_SIZE)`, so a Slot A build can never be booted or confirmed in Slot B. The **boot
 selector** (`firmware/boot/selector.c`, ~500 bytes) only reads:
@@ -79,23 +81,21 @@ on and only to the sensor its host names.
 2. The user gives each target (paired) sensor's button a short press: its 5-minute window opens and it **checks in**:
    an A1 (a stock message), then ten polls; in the window it also polls every 10 s, so an update staged after the press
    — or queued behind another sensor currently receiving blocks — is picked up automatically without pressing the
-   button again. Our gateway answers a poll of the active sensor with **C0**: board ID, version, size and CRC of each
+   button again. Our gateway answers a poll of the active sensor with **`4F 10`** (`APP_OTA_OFFER`): board ID, version, size and CRC of each
    build (and again after each A1 from it, so a sensor reset half-way gets it again on its next press).
-3. The sensor takes it if: in its window, a slot image, same board ID, newer version, battery >= 2.0 V (read under
-   load). Else it answers **C3** "refused" (for example, a different board type or already on that
-   version during a wildcard wave). It writes the build for its free slot.
-4. It asks for each block with **C1** (slot, offset); the gateway asks its host (`0x53F1` sub-ID `0x11`
-   `OWS_SUB_OTA_NEED`), collects the block in `<= 48`-byte pieces (`0x53F0` sub-ID `0x12` `OWS_SUB_OTA_DATA`, fitting
-   comfortably inside the dongle's 63-byte USB-HID reports), and sends it as **C2** (96 bytes) on the sensor's next poll
-   (60 ms later, then every 150 ms). The sensor re-checks battery >= 2.0 V before writing each block (and erasing each 4 KB page of the slot as
-   the data reaches it, aborting cleanly if voltage sags. A lost block comes again from the gateway's buffer; a lost
+3. The sensor takes it if: in its window (or over a secured link without a button press), a slot image, same board ID, newer version, battery >= 2.0 V (default `OTA_MIN_MV`, configurable via `OWS_CFG_OTA_MIN_MV`, read under
+   load). Else it answers **`4F 13`** (`APP_OTA_DONE`) with `"refused"` (or `OTA_DEFERRED_BATTERY = 5` plus optional `detail_be16` battery mV when low battery defers the transfer). It writes the build for its free slot, skipping any 4 KB pages whose flash contents already match the `0x50..0xD3` per-page AES-MMO hashes.
+4. It asks for each block with **`4F 11`** (`APP_OTA_REQUEST`: slot, offset); the gateway asks its host (`0x53F1` sub-ID `0x11`
+   `OWS_SUB_OTA_NEED`), collects the block in `<= 32`-byte pieces (`0x53F0` sub-ID `0x12` `OWS_SUB_OTA_DATA`, `OTA_HOST_CHUNK = 32`), and sends it as **`4F 12`** (`APP_OTA_BLOCK`, `OTA_BLOCK = 80` bytes so a sealed block fits in one frame) on the sensor's next poll
+   (60 ms later, then every 150 ms). The sensor re-checks battery >= `OTA_MIN_MV` before writing each block (and erasing each 4 KB page of the slot as
+   the data reaches it), aborting cleanly with `OTA_DEFERRED_BATTERY` if voltage sags. A lost block comes again from the gateway's buffer; a lost
    request is sent again by the MAC; 12 requests in a row without a block: it gives up.
 5. At the end: the slot's CRC, header (board, version, `slot` index), and vector-table slot address range are checked;
-   **C3** with the result (forwarded to the host as `0x53F1` sub-ID `0x13` `OWS_SUB_OTA_DONE`); good -> reset into the
+   **`4F 13`** with the result (forwarded to the host as `0x53F1` sub-ID `0x13` `OWS_SUB_OTA_DONE`, with optional 2-byte `detail_be16` on battery defer); good -> reset into the
    new image, on probation. It sends an A1 at start-up, and confirms itself once its gateway has ACKed a frame and it
    has run 60 s.
 
-The gateway keeps no image (the dongle has 20 KB of RAM): one 96-byte block buffer, one active stream at a time, while
+The gateway keeps no image (the dongle has 20 KB of RAM): one 80-byte block buffer, one active stream at a time, while
 up to 8 queued sensor MACs (`GW_MAX_OTA_TARGETS = 8`, or `"********"` fleet wildcard) wait in their 5-minute poll
 windows and automatically begin one after another.
 

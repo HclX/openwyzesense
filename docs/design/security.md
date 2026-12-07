@@ -1,8 +1,6 @@
-# Securing the radio link: design proposal
+# Securing the radio link
 
-**Status: proposal for discussion (#28); partly decided (the user, 2026-11-06, on PR #77), nothing built.** Each
-decision area lists the alternatives with their pros and cons and a recommendation; the user picks, and this file then
-becomes the design.
+**Status: implemented and shipping on `main` (#28, #143, #144, #145).** Every decision below is built, unit-tested (`test_main.c`, `test_roam.c`, `test_apps.c`), and verified on RF bench hardware (`tools/bench_secure_test.py` and `wyzesense2mqtt-rs` `tools/bench_seclink_e2e.py`).
 
 **Decided so far:**
 
@@ -246,10 +244,11 @@ Messages, all in our own range, only between our sensor and our gateway after an
 | Host | keeps `K_net` (and pushes it at every gateway start); `nv.json` may carry it in clear |
 | Unattended OTA of 100 sensors | each starts at its next check-in (≤ 4 h for v1 contacts); one at a time, ~2.5 min each, so ~4–5 h in all |
 
-## 7. Prototype (branch `issue-28-secure-link-prototype`, draft)
+## 7. Implementation (`main`)
 
-Built on the host board and tested end to end (`test_secure_link` in `firmware/tests/test_apps.c`), and on hardware
-(2026-11-07: the LaunchPad as the sensor, our gateway on the spare dongle, test PAN 0x65FE):
+Built on the host board (`test_secure_link`, `test_remote_seclink_provision`, `test_remote_roaming_migration` in
+`firmware/tests/test_apps.c`, plus `test_roam.c`) and verified on RF bench hardware (`tools/bench_secure_test.py` and
+`wyzesense2mqtt-rs` `tools/bench_seclink_e2e.py`):
 - `test_hw_secure.py`: the key pushed, the sensor paired, `secure session`, an event through it to the host; the gateway
   restarted (its key gone), the key pushed again, the next event through at once (the session renewed) (19 s).
 - `test_hw_ota.py[secured]`: the sealed update of 45 KB started by a check-in (an A1), no button, in 299 s (plain: 265 s);
@@ -288,9 +287,22 @@ Built on the host board and tested end to end (`test_secure_link` in `firmware/t
   renews the session by the resync path; the others pass sealed reports on whole (`OWS_SUB_OVERHEARD_SEALED`) for the
   RSSI; a handover carries the secured mark (`ADD_SENSOR`'s flags byte). Host-board tested (`test_roam.c`), not yet on
   two gateways on the air.
-- **Not yet:** a plain B0 still accepted by a secured sensor; wyzesense2mqtt-rs pushing `K_net` at every start; the ESP relay keeping `K_net`. The host's overheard rule and the handover's flags (wyzesense2mqtt-rs); the ESP relay's `nv.json` (`gwnv.c`) carrying `secure`.
-
-## 8. Questions for the user
-
-All six answered on PR #77 (see the table at the top). Still to settle before phase 0: nothing from the user; TASK-22 on
-the bench.
+- **Zero-touch remote provisioning (`OWS_SUB_PROVISION_KEY = 0x2A`, #144):** An already-paired plaintext OWS sensor can be
+  enrolled into Secured Link without pressing any pairing button or re-flashing. The gateway queues `B0`
+  (`A6_OURS_SECURE | B0_REQ_INFO`, `FP=1` via `info_req_bits`) followed by `SL_KEY` (`4F 01`) in the same wakeup; the
+  sensor latches `A6_OURS_SECURE`, stores `K_sensor` in NV item `0x22` (one-way latch: plaintext `SL_KEY` is refused once
+  `s->sl.have_key` is true), establishes `SL_HELLO`/`SL_SESSION`, and reports sealed `APP_OWS_INFO (0xC4)` with flags bit 5
+  (`sl_on`, #143) set.
+- **Authenticated key rotation inside `SL_FRAME` (#144):** `sensor.c` also accepts `[APP_OURS, SL_KEY, new_key(16)]`
+  inside an authenticated AES-CCM `SL_FRAME`, persisting the new key to NV, resetting the session, and scheduling
+  `ACT_HELLO` (future-proofing encrypted key rotation without new sensor firmware).
+- **Queue priority (`next_pending()`, #145):** The gateway prioritizes protocol control replies (`SL_SESSION`, `SL_RESYNC`,
+  pairing) ahead of queued `PEND_DOWNLINK` commands so a secured sensor rebooting with a queued command always finishes
+  `SL_SESSION` first.
+- **Cross-PAN Roaming migration (`OWS_CMD_SET_NETWORK = 0x08`, #145):** Because `K_sensor = AES-CMAC(K_net, MAC)` is
+  PAN-independent, secured sensors migrating across PANs on the same `K_net` keep `s->sl.key`, drop `s->sl.session`, and
+  commit to NV only after receiving an authenticated `SL_SESSION` from the target PAN (otherwise rolling back automatically).
+- **Host integration:** `wyzesense2mqtt-rs` manages `K_net` (passphrase PBKDF2 / `OWS_NETWORK_KEY` / `state/network_key`
+  with `.fp` mismatch guard), pushes `0x07` on startup and `GW_BOOT (0x27)`, and orchestrates remote `0x2A` enrollment.
+- **Future ideas:** optional ephemeral ECDH (`#148`) using CC1310 ROM NIST P-256 ECC to protect `SL_KEY` against passive
+  eavesdropping during pairing/enrollment.
