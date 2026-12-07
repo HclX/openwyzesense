@@ -1589,8 +1589,8 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
         bool info_req = short_src && has_info_req(gw, (uint16_t)m.src);
         // When provisioning SL_KEY to an unsecured sensor, send B0 (carrying A6_OURS_SECURE + FP=1) first so
         // v0.2.15..v0.2.17 sensors latch A6_OURS_SECURE before polling SL_KEY 30 ms later in the same wakeup.
-        bool sl_key_pending = p && p->kind == PEND_DOWNLINK && p->len >= 2 && p->data[0] == APP_OURS &&
-                              p->data[1] == SL_KEY;
+        bool sl_key_pending =
+            p && p->kind == PEND_DOWNLINK && p->len >= 2 && p->data[0] == APP_OURS && p->data[1] == SL_KEY;
         bool time_sync = (!p || (sl_key_pending && info_req)) &&
                          ((type >= 0 && type != SENSOR_CONTACT_V2 && type != SENSOR_MOTION_V2) || info_req) &&
                          !joining(gw, (uint16_t)m.src) && !(short_src && ota_target_for(gw, (uint16_t)m.src, NULL));
