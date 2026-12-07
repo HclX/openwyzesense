@@ -222,9 +222,26 @@ static void sl_hello(sensor_t *s, uint32_t now)
     send_message(s, pt, sizeof pt, now);
 }
 
+static void net_mig_rollback(sensor_t *s, uint32_t now)
+{
+    s->pan = s->net_mig.old_pan;
+    s->coord = s->net_mig.old_coord;
+    s->short_addr = s->net_mig.old_short;
+    s->net_mig.pending = false;
+    s->sl.session = s->sl.hello_sent = false;
+    s->sl.fails = 0;
+    s->sl.retry_at = now + REPORT_GAP_MS;
+    s->polls_left = 0;
+    schedule(s, s->n_queued ? ACT_REPORT : ACT_NONE, now + REPORT_GAP_MS);
+}
+
 // No answer (to a hello, or to a sealed report): keep the reports, no session, try again after the backoff
 static void sl_failed(sensor_t *s, uint32_t now)
 {
+    if (s->net_mig.pending) {
+        net_mig_rollback(s, now);
+        return;
+    }
     uint32_t wait = s->sl.fails < SL_BACKOFF_STEPS ? SL_BACKOFF_MS[s->sl.fails] : heartbeat_ms(s);
     if (s->sl.fails < 255) {
         s->sl.fails++;
@@ -448,6 +465,7 @@ void sensor_join(sensor_t *s, uint32_t now)
     memset(&s->ota, 0, sizeof s->ota);
     memset(&s->pir, 0, sizeof s->pir);
     memset(&s->sl, 0, sizeof s->sl);  // a new pairing: a new key comes with it
+    memset(&s->net_mig, 0, sizeof s->net_mig);
     s->check_in = false;
     s->join_tries = 0;
     s->join_deadline = now + JOIN_TIMEOUT_MS;
@@ -659,12 +677,48 @@ static void send_ows_cmd_ack(sensor_t *s, uint32_t now)
     send_report_msg(s, pt, (size_t)(13 + s->cmd.last_len), now);
 }
 
-static void cmd_run_after_ack(sensor_t *s)
+static void net_mig_begin(sensor_t *s, uint32_t now)
+{
+    s->net_mig.armed = false;
+    s->net_mig.old_pan = s->pan;
+    s->net_mig.old_coord = s->coord;
+    s->net_mig.old_short = s->short_addr;
+    s->pan = s->net_mig.new_pan;
+    s->coord = s->net_mig.new_coord;
+    s->short_addr = s->net_mig.new_short;
+    s->net_mig.pending = true;
+    s->sl.session = false;
+    s->sl.hello_sent = false;
+    s->sl.fails = 0;
+    s->sl.retry_at = now;
+    s->polls_left = 0;
+    if (!s->n_queued) {
+        queue_report(s, APP_STATUS, now);
+    }
+    schedule(s, ACT_REPORT, now + REPORT_GAP_MS);
+}
+
+static void net_mig_commit(sensor_t *s, uint32_t now)
+{
+    s->net_mig.pending = false;
+    if (s->io.save) {
+        s->io.save(s->io.ctx);
+    }
+    if (s->gw_ours) {
+        sensor_request_ows_info(s, 1500, now);
+    }
+}
+
+static void cmd_run_after_ack(sensor_t *s, uint32_t now)
 {
     if (!s->cmd.after_ack) {
         return;
     }
     s->cmd.after_ack = false;
+    if (s->net_mig.armed) {
+        net_mig_begin(s, now);
+        return;
+    }
     if (s->io.ows_cmd_after_ack) {
         s->io.ows_cmd_after_ack(s->io.ctx, s->cmd.last_op);
     }
@@ -698,6 +752,29 @@ static bool handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, bool sealed
                 sensor_request_ows_info(s, 250, now);
                 st = OWS_CMD_OK;
             }
+        } else if (op == OWS_CMD_SET_NETWORK) {
+            if (len != 6) {
+                st = OWS_CMD_BAD_ARG;
+            } else {
+                uint16_t new_pan = (uint16_t)((uint16_t)pt[5] << 8 | pt[6]);
+                uint16_t new_coord = (uint16_t)((uint16_t)pt[7] << 8 | pt[8]);
+                uint16_t new_short = (uint16_t)((uint16_t)pt[9] << 8 | pt[10]);
+                if (new_pan == 0x0000u || new_pan == 0xFFFFu || new_coord == 0x0000u || new_coord == 0xFFFFu ||
+                    new_short == 0x0000u || new_short == 0xFFFFu || new_short == new_coord) {
+                    st = OWS_CMD_BAD_ARG;
+                } else if (s->net_mig.pending || s->net_mig.armed) {
+                    st = OWS_CMD_REFUSED;
+                } else if (new_pan == s->pan && new_coord == s->coord && new_short == s->short_addr) {
+                    st = OWS_CMD_OK;
+                } else {
+                    s->net_mig.new_pan = new_pan;
+                    s->net_mig.new_coord = new_coord;
+                    s->net_mig.new_short = new_short;
+                    s->net_mig.armed = true;
+                    after_ack = true;
+                    st = OWS_CMD_OK;
+                }
+            }
         } else if (s->io.ows_cmd) {
             st = s->io.ows_cmd(s->io.ctx, op, pt + 5, len, sealed, out, &out_len, &after_ack);
             if (out_len > OWS_CMD_ACK_MAX_DATA) {
@@ -717,7 +794,7 @@ static bool handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, bool sealed
     s->polls_left = 0;
     if (flags & OWS_CMD_FLAG_NO_ACK) {
         if (s->cmd.after_ack) {
-            cmd_run_after_ack(s);
+            cmd_run_after_ack(s, now);
             return true;
         }
         next_step(s, now + REPORT_GAP_MS);
@@ -784,6 +861,9 @@ static void on_ack(sensor_t *s, const mac_frame_t *m, uint32_t now)
     }
     s->awaiting_ack = false;
     s->acks++;
+    if (s->net_mig.pending && !sl_on(s)) {
+        net_mig_commit(s, now);
+    }
     if (sent_type == MAC_CMD) {
         sent_cmd = s->out[s->out_len - (s->out[0] == 0x23 ? 2 : 1)];
     }
@@ -820,7 +900,7 @@ static void on_ack(sensor_t *s, const mac_frame_t *m, uint32_t now)
             schedule(s, ACT_POLL, now + OTA_POLL_MS);
         } else if (s->step == ACT_OWS_CMD_ACK) {
             if (s->cmd.after_ack) {
-                cmd_run_after_ack(s);
+                cmd_run_after_ack(s, now);
                 return;
             }
             if (m->pending && !s->n_queued && !s->ota.active) {
@@ -899,6 +979,9 @@ static bool sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             s->sl.hello_sent = false;
             s->sl.tx_ctr = s->sl.rx_ctr = 0;
             s->sl.fails = 0;
+            if (s->net_mig.pending) {
+                net_mig_commit(s, now);
+            }
             s->polls_left = 0;
             next_step(s, now + REPORT_GAP_MS);
             return true;
@@ -1310,13 +1393,17 @@ void sensor_tick(sensor_t *s, uint32_t now)
             join_done(s, false, now);
             return;
         }
+        if (s->net_mig.pending) {
+            net_mig_rollback(s, now);
+            return;
+        }
         if (s->step == ACT_OTA_DONE) {
             ota_ended(s, now);
             return;
         }
         if (s->step == ACT_OWS_CMD_ACK) {
             if (s->cmd.after_ack) {
-                cmd_run_after_ack(s);
+                cmd_run_after_ack(s, now);
                 return;
             }
             next_step(s, now + REPORT_GAP_MS);

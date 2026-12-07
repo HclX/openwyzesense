@@ -2807,7 +2807,7 @@ static void test_ows_sensor_cfg(void)
     run(3000);
     const pkt_t *rl = find_cmd_rsp(pk0, 10, OWS_CMD_CFG_LIST);
     CHECK(rl && rl->p[19] == OWS_CMD_OK && rl->p[20] >= 9);
-    CHECK(rl->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE));
+    CHECK(rl && rl->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE));
 
     uint8_t start_id = OWS_CFG_HEARTBEAT_SEC;
     const pkt_t *ql2 = queue_sensor_cmd(11, OWS_CMD_CFG_LIST, 0, &start_id, 1);
@@ -2817,7 +2817,7 @@ static void test_ows_sensor_cfg(void)
     run(3000);
     const pkt_t *rl2 = find_cmd_rsp(pk0, 11, OWS_CMD_CFG_LIST);
     CHECK(rl2 && rl2->p[19] == OWS_CMD_OK && rl2->p[20] == 3);
-    CHECK(rl2->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC));
+    CHECK(rl2 && rl2->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC));
 
     // 2. CFG_SET packs DIY Leak (external 1M pull-up -> pull=none) + power/heartbeat/bat_debug in ONE 0xC6 frame!
     const uint8_t set_buf[] = {
@@ -2879,8 +2879,9 @@ static void test_ows_sensor_cfg(void)
     CHECK(rc && rc->p[19] == OWS_CMD_OK && rc->p[20] == 6);
     CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 2000);
     // Verify BE echo in 0xC7: 18000 = 0x4650, 2000 = 0x07D0
-    CHECK(rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 && rc->p[23] == 0x50);
-    CHECK(rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
+    CHECK(rc && rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 &&
+          rc->p[23] == 0x50);
+    CHECK(rc && rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
 
     // 5. CFG_GET reads back effective BE values + returns size_code=0 for unknown ID 61.
     const uint8_t get_ids[] = {OWS_CFG_TYPE, OWS_CFG_PULL, OWS_CFG_HEARTBEAT_SEC, 61};
@@ -2891,10 +2892,11 @@ static void test_ows_sensor_cfg(void)
     run(4000);
     const pkt_t *rg = find_cmd_rsp(pk0, 14, OWS_CMD_CFG_GET);
     CHECK(rg && rg->p[19] == OWS_CMD_OK && rg->p[20] == 8);
-    CHECK(rg->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE) && rg->p[22] == SENSOR_LEAK_V2);
-    CHECK(rg->p[23] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_PULL) && rg->p[24] == BOARD_PULL_NONE);
-    CHECK(rg->p[25] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rg->p[26] == 0x46 && rg->p[27] == 0x50);
-    CHECK(rg->p[28] == OWS_TLV_HDR(OWS_TLV_SZ_0, 61));
+    CHECK(rg && rg->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TYPE) && rg->p[22] == SENSOR_LEAK_V2);
+    CHECK(rg && rg->p[23] == OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_PULL) && rg->p[24] == BOARD_PULL_NONE);
+    CHECK(rg && rg->p[25] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rg->p[26] == 0x46 &&
+          rg->p[27] == 0x50);
+    CHECK(rg && rg->p[28] == OWS_TLV_HDR(OWS_TLV_SZ_0, 61));
 
     // 6. Low battery refuses CFG_SET that modifies flash.
     sn->battery_mv = 1900;
@@ -2970,6 +2972,142 @@ static void test_remote_seclink_provision(void)
     CHECK(rp2 && rp2->n >= 2 && rp2->p[1] == GW_CCFG_REFUSED);
 }
 
+static void switch_gw_network(uint16_t pan, uint16_t coord, const uint8_t mac[8], uint16_t sensor_short, uint8_t type)
+{
+    const uint8_t clr = OWS_NV_CLEAR;
+    const pkt_t *rc = ows_call(OWS_SUB_NV_IMPORT, &clr, 1);
+    CHECK(rc && rc->n >= 3 && rc->p[2] == GW_CCFG_OK);
+    uint8_t net[12] = {
+        (uint8_t)pan,   (uint8_t)(pan >> 8),
+        (uint8_t)coord, (uint8_t)(coord >> 8),
+        0x11,           0x22,
+        0x33,           0x44,
+        0x55,           0x66,
+        0x77,           0x88,
+    };
+    const pkt_t *rn = ows_call(OWS_SUB_NETWORK, net, sizeof net);
+    CHECK(rn && rn->n >= 2 && rn->p[1] == GW_CCFG_OK);
+    // Re-add sensor at its new short address on the new PAN
+    uint8_t add[12] = {OWS_NV_ADD_SENSOR};
+    memcpy(add + 1, mac, 8);
+    add[9] = (uint8_t)sensor_short;
+    add[10] = (uint8_t)(sensor_short >> 8);
+    add[11] = type;
+    const pkt_t *ra = ows_call(OWS_SUB_NV_IMPORT, add, sizeof add);
+    CHECK(ra && ra->n >= 3 && ra->p[2] == GW_CCFG_OK);
+}
+
+static void test_remote_roaming_migration(void)
+{
+    // 1. Plaintext: bad args rejected, rollback on unreachable PAN, then successful migration + NV persistence
+    boot_ota_world(GW_FLAG_ANNOUNCE);
+    pair(false);
+    run(10000);
+    uint16_t orig_pan = sensor_app.sensor.pan;
+    uint16_t orig_coord = sensor_app.sensor.coord;
+    uint16_t orig_short = sensor_app.sensor.short_addr;
+
+    // 1a. Bad argument checks (short payload, PAN=0, short==coord)
+    const uint8_t bad_short[] = {0x12, 0x34};
+    CHECK(queue_sensor_cmd(1, OWS_CMD_SET_NETWORK, 0, bad_short, sizeof bad_short)->p[1] == GW_CCFG_OK);
+    size_t pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(4000);
+    const pkt_t *r1 = find_cmd_rsp(pk0, 1, OWS_CMD_SET_NETWORK);
+    CHECK(r1 && r1->p[19] == OWS_CMD_BAD_ARG);
+
+    const uint8_t bad_eq[] = {0xBE, 0xEF, 0x12, 0x34, 0x12, 0x34};
+    CHECK(queue_sensor_cmd(2, OWS_CMD_SET_NETWORK, 0, bad_eq, sizeof bad_eq)->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(4000);
+    const pkt_t *r2 = find_cmd_rsp(pk0, 2, OWS_CMD_SET_NETWORK);
+    CHECK(r2 && r2->p[19] == OWS_CMD_BAD_ARG);
+
+    // 1b. Unreachable target PAN -> automatic rollback without touching NV
+    const uint8_t unreach[] = {0x99, 0x99, 0x88, 0x88, 0x12, 0x34};
+    CHECK(queue_sensor_cmd(3, OWS_CMD_SET_NETWORK, 0, unreach, sizeof unreach)->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(10000);
+    const pkt_t *r3 = find_cmd_rsp(pk0, 3, OWS_CMD_SET_NETWORK);
+    CHECK(r3 && r3->p[19] == OWS_CMD_OK);
+    CHECK(!sensor_app.sensor.net_mig.pending);
+    CHECK(sensor_app.sensor.pan == orig_pan && sensor_app.sensor.coord == orig_coord &&
+          sensor_app.sensor.short_addr == orig_short);
+    host_boot(sn);
+    run(1000);
+    CHECK(sensor_app.sensor.pan == orig_pan && sensor_app.sensor.coord == orig_coord &&
+          sensor_app.sensor.short_addr == orig_short);
+
+    // 1c. Reachable target PAN -> commits to NV and reports on new PAN
+    const uint8_t mig_plain[] = {0xBE, 0xEF, 0xCA, 0xFE, 0x12, 0x34};
+    CHECK(queue_sensor_cmd(4, OWS_CMD_SET_NETWORK, 0, mig_plain, sizeof mig_plain)->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    for (int i = 0; i < 400 && !sensor_app.sensor.net_mig.pending; i++) {
+        run(10);
+    }
+    CHECK(sensor_app.sensor.net_mig.pending);
+    CHECK(find_cmd_rsp(pk0, 4, OWS_CMD_SET_NETWORK) != NULL);
+    // Switch gateway onto the target PAN with the sensor pre-registered at 0x1234
+    switch_gw_network(0xBEEF, 0xCAFE, sensor_app.sensor.cfg.mac, 0x1234, sensor_app.sensor.cfg.type);
+    pk0 = n_got;
+    run(10000);
+    CHECK(!sensor_app.sensor.net_mig.pending);
+    CHECK(sensor_app.sensor.pan == 0xBEEF && sensor_app.sensor.coord == 0xCAFE &&
+          sensor_app.sensor.short_addr == 0x1234);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) != NULL);
+    // Reboot preserves migrated network in NV
+    host_boot(sn);
+    run(1000);
+    CHECK(sensor_app.sensor.pan == 0xBEEF && sensor_app.sensor.coord == 0xCAFE &&
+          sensor_app.sensor.short_addr == 0x1234);
+
+    // 2. Secured sensor: migrates across PANs preserving SL_KEY, then rolls back if target PAN is unreachable
+    boot_ota_world(GW_FLAG_ANNOUNCE);
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair(false);
+    run(10000);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+
+    const uint8_t mig_sec[] = {0xBE, 0xEF, 0xCA, 0xFE, 0x23, 0x45};
+    CHECK(queue_sensor_cmd(5, OWS_CMD_SET_NETWORK, 0, mig_sec, sizeof mig_sec)->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    for (int i = 0; i < 400 && !sensor_app.sensor.net_mig.pending; i++) {
+        run(10);
+    }
+    CHECK(sensor_app.sensor.net_mig.pending);
+    CHECK(find_cmd_rsp(pk0, 5, OWS_CMD_SET_NETWORK) != NULL);
+    switch_gw_network(0xBEEF, 0xCAFE, sensor_app.sensor.cfg.mac, 0x2345, sensor_app.sensor.cfg.type);
+    pk0 = n_got;
+    run(10000);
+    CHECK(!sensor_app.sensor.net_mig.pending);
+    CHECK(sensor_app.sensor.pan == 0xBEEF && sensor_app.sensor.coord == 0xCAFE &&
+          sensor_app.sensor.short_addr == 0x2345);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_INFO) != NULL);
+    host_boot(sn);
+    run(1000);
+    CHECK(sensor_app.sensor.pan == 0xBEEF && sensor_app.sensor.coord == 0xCAFE &&
+          sensor_app.sensor.short_addr == 0x2345);
+    CHECK(sensor_app.sensor.sl.have_key);
+
+    // 2b. Secured rollback: target PAN unreachable -> returns to 0xBEEF and re-establishes SL_SESSION
+    const uint8_t mig_fail[] = {0xD0, 0x0D, 0xF0, 0x0D, 0x34, 0x56};
+    CHECK(queue_sensor_cmd(6, OWS_CMD_SET_NETWORK, 0, mig_fail, sizeof mig_fail)->p[1] == GW_CCFG_OK);
+    pk0 = n_got;
+    CHECK(say("status", "ok", 200));
+    run(12000);
+    CHECK(find_cmd_rsp(pk0, 6, OWS_CMD_SET_NETWORK) != NULL);
+    CHECK(!sensor_app.sensor.net_mig.pending);
+    CHECK(sensor_app.sensor.pan == 0xBEEF && sensor_app.sensor.coord == 0xCAFE &&
+          sensor_app.sensor.short_addr == 0x2345);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -3015,6 +3153,7 @@ int main(void)
     test_ows_sensor_cfg();
     test_secure_downlink_cmd();
     test_remote_seclink_provision();
+    test_remote_roaming_migration();
     test_leak_v2_app();
     test_climate_v2_app();
     printf("%d checks, %d failures\n", checks, failures);
