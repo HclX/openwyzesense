@@ -225,3 +225,127 @@ def test_two_gateways_one_network_hand_a_sensor_over(air):
     assert all(kind == 'alarm' for _, kind in a.reports(mac, na))
     assert all(kind == 'overheard' for _, kind in b.reports(mac, nb))
     assert sum(ln.startswith('joined ') for ln in s.out.lines) == joins  # no re-pairing
+
+
+def _overheard_sealed(gw, short_addr, n=0):
+    target = short_addr.to_bytes(2, 'little')
+    return [m['payload'] for m in gw.since(n) if m['cmd'] == host.OWS_RSP and m['payload'][:3] == b'\x21' + target]
+
+
+def test_secured_roaming_handover_over_udp_air(air):
+    gateway, sensor = air
+    a, b = gateway('a', '00124B00E2E0001A'), gateway('b', '00124B00E2E0001B')
+    flags_val = host.FLAG_ROAM | host.FLAG_DEDUP | host.FLAG_ANNOUNCE
+    net_key = bytes(range(16, 32))
+    for g in (a, b):
+        assert int.from_bytes(g.ows(host.OWS_SUB_FLAGS, flags_val.to_bytes(4, 'big'))[1:5], 'big') == flags_val
+        assert g.ows(0x07, net_key)[1] == 1  # OWS_SUB_NET_KEY
+
+    net = a.ows(host.OWS_SUB_NETWORK)
+    assert net[1] == 0 and b.ows(host.OWS_SUB_NETWORK, net[2:14])[1] == 0
+
+    s = sensor()
+    banner = wait(lambda: [ln for ln in s.out.lines if ' MAC ' in ln], 5, 'sensor banner')[0]
+    mac = banner.split('MAC ')[1][:8].encode()
+    b.send(host.SET_SCAN, b'\x01')
+    say(s, '!input button 1')
+    time.sleep(5.5)
+    say(s, '!input button 0')
+    wait(lambda: any(ln.startswith('joined ') for ln in s.out.lines), 20, 'sensor joined')
+    b.send(host.SET_SCAN, b'\x00')
+    joins = sum(ln.startswith('joined ') for ln in s.out.lines)
+
+    rec = b.ows(host.OWS_SUB_NV_IMPORT, bytes([host.OWS_NV_GET_SENSOR, 0, 1]))
+    assert rec[2] == 0 and rec[7:15] == mac
+    addr = int.from_bytes(rec[15:17], 'little')
+
+    # Wait for initial sealed report on b and verify a overhears it as OWS_SUB_OVERHEARD_SEALED (0x21).
+    na, nb = len(a.got), len(b.got)
+    say(s, '!input event 1')
+    wait(lambda: (0xA2, 'alarm') in b.reports(mac, nb), 12, 'b reports sealed event')
+    wait(lambda: _overheard_sealed(a, addr, na), 12, 'a overhears sealed event (0x21)')
+
+    # Hand over secured sensor from b to a (carrying secure flag bit 0).
+    b.send(host.DELETE_SENSOR, mac)
+    wait(lambda: any(m['cmd'] == host.DELETE_SENSOR + 1 for m in b.since(nb)), 3, 'b dropped secured sensor')
+    add = bytes([host.OWS_NV_ADD_SENSOR]) + mac + addr.to_bytes(2, 'little') + rec[17:18] + b'\x00\x00\x01'
+    assert a.ows(host.OWS_SUB_NV_IMPORT, add)[2] == 0
+
+    na, nb = len(a.got), len(b.got)
+    say(s, '!input event 0')
+    wait(lambda: (0xA2, 'alarm') in a.reports(mac, na), 15, 'a reports sealed event after SL_RESYNC')
+    wait(lambda: _overheard_sealed(b, addr, nb), 15, 'b overhears sealed event (0x21)')
+    assert sum(ln.startswith('joined ') for ln in s.out.lines) == joins
+
+
+def test_cross_pan_roaming_migration_and_rollback_over_udp_air(air):
+    gateway, sensor = air
+    a, b = gateway('a', '00124B00E2E0002A'), gateway('b', '00124B00E2E0002B')
+    flags_val = host.FLAG_ANNOUNCE | host.FLAG_DEDUP
+    net_key = bytes(range(32, 48))
+    for g in (a, b):
+        assert int.from_bytes(g.ows(host.OWS_SUB_FLAGS, flags_val.to_bytes(4, 'big'))[1:5], 'big') == flags_val
+        assert g.ows(0x07, net_key)[1] == 1  # shared K_net across both PANs
+
+    # Keep a on its own primary PAN; put b on a distinct secondary PAN 0x5A5A / coord 0x1111.
+    net_a = a.ows(host.OWS_SUB_NETWORK)
+    assert net_a[1] == 0
+    pan_a = int.from_bytes(net_a[2:4], 'little')
+    coord_a = int.from_bytes(net_a[4:6], 'little')
+    sec_net = (0x5A5A).to_bytes(2, 'little') + (0x1111).to_bytes(2, 'little') + bytes(range(1, 9))
+    assert b.ows(host.OWS_SUB_NETWORK, sec_net)[1] == 0
+
+    # Pair secured sensor onto secondary gateway b.
+    s = sensor()
+    banner = wait(lambda: [ln for ln in s.out.lines if ' MAC ' in ln], 5, 'sensor banner')[0]
+    mac = banner.split('MAC ')[1][:8].encode()
+    b.send(host.SET_SCAN, b'\x01')
+    say(s, '!input button 1')
+    time.sleep(5.5)
+    say(s, '!input button 0')
+    wait(lambda: any(ln.startswith('joined ') for ln in s.out.lines), 20, 'sensor joined secondary PAN')
+    b.send(host.SET_SCAN, b'\x00')
+    rec = b.ows(host.OWS_SUB_NV_IMPORT, bytes([host.OWS_NV_GET_SENSOR, 0]))
+    assert rec[2] == 0 and rec[7:15] == mac
+    stype = rec[17]
+
+    # Wait for initial check-in / session on b.
+    nb = len(b.got)
+    say(s, 'status')
+    wait(lambda: (0xA1, 'alarm') in b.reports(mac, nb), 12, 'initial status on b')
+
+    # 1. Unreachable target PAN 0x5B5B -> sensor probes, fails, and automatically rolls back to b.
+    bad_payload = (0x5B5B).to_bytes(2, 'big') + (0x2222).to_bytes(2, 'big') + (0x0042).to_bytes(2, 'big')
+    assert b.ows(0x28, mac + bytes([1, 0x08, 0, len(bad_payload)]) + bad_payload)[1] == 0
+    nb = len(b.got)
+    say(s, 'status')
+    wait(
+        lambda: any(
+            m['cmd'] == host.OWS_RSP and m['payload'][0] == 0x29 and m['payload'][17] == 1 for m in b.since(nb)
+        ),
+        12,
+        'CMD_RSP for rollback test',
+    )
+    # After rollback (~4 s of probe retries on unreachable PAN 0x5B5B), sensor re-establishes
+    # session with b and delivers an event (0xA2 advances counter, bypassing GW_FLAG_DEDUP).
+    nb2 = len(b.got)
+    time.sleep(3.0)
+    say(s, '!input event 1')
+    wait(lambda: (0xA2, 'alarm') in b.reports(mac, nb2), 15, 'sensor rolled back and reports on b')
+
+    # 2. Reachable target PAN (gateway a): pre-register on a at short 0x0042, stage 0x08 on b.
+    add_a = bytes([host.OWS_NV_ADD_SENSOR]) + mac + (0x0042).to_bytes(2, 'little') + bytes([stype])
+    assert a.ows(host.OWS_SUB_NV_IMPORT, add_a)[2] == 0
+    mig_payload = pan_a.to_bytes(2, 'big') + coord_a.to_bytes(2, 'big') + (0x0042).to_bytes(2, 'big')
+    assert b.ows(0x28, mac + bytes([2, 0x08, 0, len(mig_payload)]) + mig_payload)[1] == 0
+
+    na = len(a.got)
+    say(s, 'status')
+    wait(lambda: (0xA1, 'alarm') in a.reports(mac, na), 15, 'migrated sensor reports on primary gateway a')
+    wait(
+        lambda: any(
+            m['cmd'] == host.OWS_RSP and m['payload'][0] == 0x24 and (m['payload'][19] & (1 << 5)) for m in a.since(na)
+        ),
+        15,
+        'migrated sensor sends secured 0xC4 (bit 5 = sl_on) on primary gateway a',
+    )
