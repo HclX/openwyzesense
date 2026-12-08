@@ -113,7 +113,7 @@ size_t host_alarm_payload(uint8_t *out, const uint8_t *pt, size_t pt_len, uint64
         return 0;
     }
     n = pt[0] == 0xAB ? 23 : 16 + (size_t)pt[13];  // 13: the data length (12: the low-battery flag, FACTS.md)
-    if (n > pt_len) {
+    if (n > pt_len || 9 + n > HOST_MAX_PACKET) {
         return 0;
     }
     for (int i = 0; i < 8; i++) {

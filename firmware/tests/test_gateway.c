@@ -1445,6 +1445,54 @@ static void test_beacon_delay(void)
     CHECK(n_tx == 1);
 }
 
+static void test_session_lru_eviction(void)
+{
+    gateway_t gw;
+    gw_init(&gw, 0x845B, 0x3366, 0x00124B001E9FF933ull, (const uint8_t *)"778B5F63", &io);
+    static const uint8_t net_key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    uint8_t cmd[1 + 16] = {OWS_SUB_NET_KEY};
+    memcpy(cmd + 1, net_key, 16);
+    host_pkt_t rsp;
+    call_ows(&gw, cmd, sizeof cmd, &rsp);
+    CHECK(gw.have_net_key);
+
+    // Pair GW_MAX_SESSIONS + 2 sensors and establish sessions in increasing time order
+    uint8_t mac[8] = {'7', '7', 'L', 'R', 'U', '0', '0', '0'};
+    for (int i = 0; i < GW_MAX_SESSIONS + 2; i++) {
+        mac[6] = (uint8_t)('0' + (i / 10));
+        mac[7] = (uint8_t)('0' + (i % 10));
+        uint16_t addr = (uint16_t)(0x0100 + i);
+        CHECK(gw_add_sensor(&gw, mac, addr));
+        gw_tick(&gw, (uint32_t)(1000 + i * 100));
+
+        uint8_t skey[16], snonce[SL_NONCE] = {(uint8_t)i}, pt[SL_HELLO_LEN] = {APP_OURS, SL_HELLO};
+        sl_sensor_key(net_key, mac, skey);
+        memcpy(pt + 2, mac, 8);
+        memcpy(pt + 10, snonce, SL_NONCE);
+        sl_hello_tag(skey, mac, snonce, pt + 18);
+        uint8_t ct[APP_MAX_PAYLOAD], frame[9 + APP_MAX_PAYLOAD];
+        size_t clen = app_encrypt(pt, sizeof pt, ct);
+        size_t flen = mac_build_data(frame, (uint8_t)(i + 1), gw.pan, gw.short_addr, addr, ct, clen, true);
+        gw_rx(&gw, frame, flen, -50);
+    }
+
+    // Oldest two (0x0100, 0x0101) must have been evicted; newest (0x0110, 0x0111) must be present
+    bool has_0 = false, has_1 = false, has_last = false;
+    for (int i = 0; i < GW_MAX_SESSIONS; i++) {
+        if (!gw.sessions[i].used) {
+            continue;
+        }
+        if (gw.sessions[i].short_addr == 0x0100) {
+            has_0 = true;
+        } else if (gw.sessions[i].short_addr == 0x0101) {
+            has_1 = true;
+        } else if (gw.sessions[i].short_addr == (uint16_t)(0x0100 + GW_MAX_SESSIONS + 1)) {
+            has_last = true;
+        }
+    }
+    CHECK(!has_0 && !has_1 && has_last);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -1473,6 +1521,7 @@ int main(int argc, char **argv)
     test_keypad_reply();
     test_ota_queue_and_wildcard();
     test_beacon_delay();
+    test_session_lru_eviction();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

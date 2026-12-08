@@ -3124,6 +3124,75 @@ static void test_remote_roaming_migration(void)
     CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
 }
 
+// Additional coverage for key rotation inside SL_FRAME, NO_ACK / dropped-ACK command paths,
+// remote CFG_SET for txpower/pulse, and console bat fake.
+static void test_coverage_gaps(void)
+{
+    boot_world();
+    handshake();
+    push_net_key();
+    pair(false);
+    run(10000);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+
+    // 1. Console `bat fake <mv>` and `bat fake off`
+    CHECK(say("bat fake 2400", "ok", 100));
+    CHECK(sensor_app.fake_bat_mv == 2400);
+    CHECK(say("bat", "fake", 100));
+    CHECK(say("bat fake 100", "error", 100));
+    CHECK(say("bat fake off", "ok", 100));
+    CHECK(sensor_app.fake_bat_mv == 0);
+
+    // 2. OWS_CMD_FLAG_NO_ACK: command executes without sending APP_OWS_CMD_ACK (0xC7)
+    size_t pk0 = n_got;
+    const pkt_t *st = queue_sensor_cmd(41, OWS_CMD_PING, OWS_CMD_FLAG_NO_ACK, "noack", 5);
+    CHECK(st && st->p[1] == GW_CCFG_OK);
+    CHECK(say("event 1", "ok", 100));
+    run(4000);
+    CHECK(find_cmd_rsp(pk0, 41, OWS_CMD_PING) == NULL);
+
+    // 3. Remote CFG_SET for OWS_CFG_TX_POWER_DBM (1) and OWS_CFG_PULSE_MS (5)
+    const uint8_t cfg_tlv[] = {
+        OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_TX_POWER_DBM), 12, OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_PULSE_MS), 0x00, 0x05,
+    };
+    pk0 = n_got;
+    st = queue_sensor_cmd(42, OWS_CMD_CFG_SET, 0, cfg_tlv, sizeof cfg_tlv);
+    CHECK(st && st->p[1] == GW_CCFG_OK);
+    CHECK(say("event 0", "ok", 100));
+    run(4000);
+    const pkt_t *rsp = find_cmd_rsp(pk0, 42, OWS_CMD_CFG_SET);
+    CHECK(rsp && rsp->p[19] == OWS_CMD_OK);
+    CHECK(sensor_app.tx_power_dbm == 12);
+    // Reset txpower back to default via CFG_SET sz=0
+    const uint8_t cfg_rst[] = {OWS_TLV_HDR(OWS_TLV_SZ_0, OWS_CFG_TX_POWER_DBM)};
+    pk0 = n_got;
+    st = queue_sensor_cmd(43, OWS_CMD_CFG_SET, 0, cfg_rst, sizeof cfg_rst);
+    CHECK(st && st->p[1] == GW_CCFG_OK);
+    CHECK(say("event 1", "ok", 100));
+    run(4000);
+    CHECK(find_cmd_rsp(pk0, 43, OWS_CMD_CFG_SET) != NULL);
+    CHECK(sensor_app.tx_power_dbm == 0);
+
+    // 4. Authenticated SL_KEY rotation inside SL_FRAME: sensor rotates key, drops session, and schedules ACT_HELLO
+    uint8_t new_key[16];
+    for (int i = 0; i < 16; i++) {
+        new_key[i] = (uint8_t)(0xA0 + i);
+    }
+    uint8_t inner[18] = {APP_OURS, SL_KEY};
+    memcpy(inner + 2, new_key, 16);
+    uint8_t sealed[APP_MAX_PAYLOAD], ct[APP_MAX_PAYLOAD], frame[9 + APP_MAX_PAYLOAD];
+    size_t slen =
+        sl_seal(sensor_app.sensor.sl.sess, SL_DOWN, sensor_app.sensor.sl.rx_ctr + 1, inner, sizeof inner, sealed);
+    CHECK(slen > 0);
+    size_t clen = app_encrypt(sealed, slen, ct);
+    size_t flen = mac_build_data(frame, 0x77, sensor_app.sensor.pan, sensor_app.sensor.short_addr,
+                                 sensor_app.sensor.coord, ct, clen, false);
+    sensor_rx(&sensor_app.sensor, frame, flen, sensor_app.now_ms);
+    CHECK(sensor_app.sensor.sl.have_key);
+    CHECK(memcmp(sensor_app.sensor.sl.key, new_key, 16) == 0);
+    CHECK(!sensor_app.sensor.sl.session);
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -3170,6 +3239,7 @@ int main(void)
     test_secure_downlink_cmd();
     test_remote_seclink_provision();
     test_remote_roaming_migration();
+    test_coverage_gaps();
     test_leak_v2_app();
     test_climate_v2_app();
     printf("%d checks, %d failures\n", checks, failures);
