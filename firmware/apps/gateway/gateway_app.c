@@ -175,7 +175,7 @@ uint32_t gateway_app_step(gateway_app_t *a)
         }
         if (OWS_DEBUG && pkt.cmd == HOST_DEBUG_INJECT && pkt.len > 1) {
             uint8_t frame[RADIO_MAX_FRAME];
-            size_t n = pkt.len - 1 < sizeof frame ? pkt.len - 1 : sizeof frame;
+            size_t n = (size_t)(pkt.len - 1) < sizeof frame ? (size_t)(pkt.len - 1) : sizeof frame;
             int8_t rssi = (int8_t)pkt.payload[0];
             memcpy(frame, pkt.payload + 1, n);  // pkt points into host_rx, which gw_rx may not touch
             gw_rx(&a->gw, frame, n, rssi);

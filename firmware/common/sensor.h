@@ -95,7 +95,7 @@ typedef struct {
 
     // MAC: one frame awaiting its ACK (9-byte MAC header + up to APP_MAX_PAYLOAD encrypted bytes)
     uint8_t out[9 + APP_MAX_PAYLOAD];
-    size_t out_len;
+    uint8_t out_len;
     bool awaiting_ack;
     bool awaiting_frame;  // an ACK said frame-pending: the frame is coming
     uint8_t tries;

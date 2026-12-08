@@ -14,6 +14,7 @@ target_include_directories(ows_common PUBLIC common)
 target_compile_options(ows_common PRIVATE -Wall -Wextra -Werror)
 
 if(NOT CMAKE_CROSSCOMPILING)
+    target_compile_options(ows_common PRIVATE -fsanitize=address,undefined)
     enable_testing()
     add_executable(test_common tests/test_main.c tests/aes_ref.c)
     target_link_libraries(test_common ows_common)
