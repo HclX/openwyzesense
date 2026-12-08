@@ -91,7 +91,7 @@ typedef struct {
     bool to_host;
     uint16_t acked;  // for HOST_ACK: the acknowledged command
     const uint8_t *payload;
-    size_t len;
+    uint16_t len;
 } host_pkt_t;
 
 size_t host_build(uint8_t *out, uint16_t cmd, const uint8_t *payload, size_t n, bool to_host);
@@ -103,7 +103,7 @@ bool host_parse(const uint8_t *p, size_t n, host_pkt_t *out);
 // Byte-stream reassembly: feed bytes; returns true when *out holds a complete packet (valid until the next call).
 typedef struct {
     uint8_t buf[HOST_MAX_PACKET];
-    size_t n;
+    uint16_t n;
 } host_rx_t;
 
 void host_rx_init(host_rx_t *rx);

@@ -135,6 +135,9 @@ static uint32_t retry_jitter_ms(const sensor_t *s)
 
 static void send(sensor_t *s, const uint8_t *f, size_t len, bool ack, uint32_t now)
 {
+    if (len > sizeof s->out) {
+        return;
+    }
     s->io.tx(s->io.ctx, f, len, 0);
     if (!ack) {
         return;
