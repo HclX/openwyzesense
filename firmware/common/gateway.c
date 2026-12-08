@@ -821,11 +821,6 @@ static gw_session_t *new_session(gateway_t *gw, uint16_t short_addr)
             x = &gw->sessions[i];
         }
     }
-    for (size_t i = 0; i < GW_MAX_SESSIONS && !x; i++) {
-        if (!x || (int32_t)(gw->sessions[i].last_ms - x->last_ms) < 0) {
-            x = &gw->sessions[i];
-        }
-    }
     if (!x) {
         x = &gw->sessions[0];
         for (size_t i = 1; i < GW_MAX_SESSIONS; i++) {

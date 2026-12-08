@@ -1,0 +1,69 @@
+name: fuzz-corpus
+
+on:
+  schedule:
+    # Weekly deep fuzzing (Sunday 09:00 UTC) to discover new edges and refresh the minimized seed corpus.
+    - cron: "0 9 * * 0"
+  workflow_dispatch:
+    inputs:
+      seconds_per_target:
+        description: "libFuzzer runtime per target in seconds"
+        required: false
+        default: "180"
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh-corpus:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Build libFuzzer targets
+        run: |
+          cmake -S firmware -B build/fuzz -DCMAKE_C_COMPILER=clang -DOWS_LIBFUZZER=ON
+          cmake --build build/fuzz --target fuzz_parsers fuzz_host_proto fuzz_gateway fuzz_sensor
+
+      - name: Run libFuzzer and minimize corpus
+        env:
+          SECS: ${{ inputs.seconds_per_target || '180' }}
+        run: |
+          for ft in parsers host_proto gateway sensor; do
+            echo "=== fuzz_${ft} (${SECS}s) ==="
+            mkdir -p "work-corpus/fuzz_${ft}" "min-corpus/fuzz_${ft}"
+            if [ -d "firmware/tests/fuzz/corpus/fuzz_${ft}" ]; then
+              cp -a "firmware/tests/fuzz/corpus/fuzz_${ft}/." "work-corpus/fuzz_${ft}/"
+            fi
+            build/fuzz/fuzz_${ft} "work-corpus/fuzz_${ft}" -max_total_time="${SECS}" -max_len=256 -print_final_stats=1
+            build/fuzz/fuzz_${ft} -merge=1 "min-corpus/fuzz_${ft}" "work-corpus/fuzz_${ft}"
+            rm -rf "firmware/tests/fuzz/corpus/fuzz_${ft}"
+            mkdir -p "firmware/tests/fuzz/corpus/fuzz_${ft}"
+            cp -a "min-corpus/fuzz_${ft}/." "firmware/tests/fuzz/corpus/fuzz_${ft}/"
+          done
+
+      - name: Open or update corpus refresh PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$(git status --porcelain firmware/tests/fuzz/corpus)" ]; then
+            echo "No new corpus entries discovered."
+            exit 0
+          fi
+          branch="chore/fuzz-corpus-update"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add firmware/tests/fuzz/corpus
+          counts="$(for ft in parsers host_proto gateway sensor; do printf '%s=%d ' "$ft" "$(ls -1 "firmware/tests/fuzz/corpus/fuzz_${ft}" | wc -l)"; done)"
+          git commit -m "chore(fuzz): refresh minimized seed corpus (${counts% })"
+          git push --force origin "$branch"
+          if ! gh pr view "$branch" >/dev/null 2>&1; then
+            gh pr create --base main --head "$branch" \
+              --title "chore(fuzz): refresh minimized seed corpus" \
+              --body "Automated libFuzzer corpus refresh (${counts% })."
+          fi

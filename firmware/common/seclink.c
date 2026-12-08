@@ -167,7 +167,8 @@ size_t sl_seal(const uint8_t key[16], uint8_t dir, uint32_t ctr, const uint8_t *
 bool sl_open(const uint8_t key[16], uint8_t dir, const uint8_t *in, size_t n, uint8_t *pt, size_t *len, uint32_t *ctr)
 {
     uint8_t tag[SL_TAG];
-    if (n < SL_OVERHEAD || in[0] != APP_OURS || in[1] != SL_FRAME || in[2] > n - SL_OVERHEAD) {
+    if (n < SL_OVERHEAD || in[0] != APP_OURS || in[1] != SL_FRAME || in[2] > n - SL_OVERHEAD ||
+        in[2] > APP_MAX_PAYLOAD - SL_OVERHEAD) {
         return false;
     }
     size_t m = in[2];
