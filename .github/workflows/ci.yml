@@ -201,9 +201,19 @@ jobs:
           cmake -S firmware -B build/fuzz -DCMAKE_C_COMPILER=clang -DOWS_LIBFUZZER=ON
           cmake --build build/fuzz --target fuzz_parsers fuzz_host_proto fuzz_gateway fuzz_sensor
 
-      - name: Run libFuzzer (30 s per target)
+      - name: Run libFuzzer (30 s per target) and minimize corpus
         run: |
           for ft in parsers host_proto gateway sensor; do
             echo "=== fuzz_${ft} ==="
-            build/fuzz/fuzz_${ft} -max_total_time=30 -max_len=256 -print_final_stats=1
+            mkdir -p "work-corpus/fuzz_${ft}" "min-corpus/fuzz_${ft}"
+            if [ -d "firmware/tests/fuzz/corpus/fuzz_${ft}" ]; then
+              cp -a "firmware/tests/fuzz/corpus/fuzz_${ft}/." "work-corpus/fuzz_${ft}/"
+            fi
+            build/fuzz/fuzz_${ft} "work-corpus/fuzz_${ft}" -max_total_time=30 -max_len=256 -print_final_stats=1
+            build/fuzz/fuzz_${ft} -merge=1 "min-corpus/fuzz_${ft}" "work-corpus/fuzz_${ft}"
           done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-corpus
+          path: min-corpus
