@@ -17,8 +17,8 @@ typedef struct {
     uint16_t dst_pan, src_pan;
     uint64_t dst, src;  // short or extended address; an extended one as read little-endian
     const uint8_t *payload;
-    size_t payload_len;
-    int cmd;  // MAC command id for command frames, else -1
+    uint8_t payload_len;
+    int16_t cmd;  // MAC command id for command frames, else -1
 } mac_frame_t;
 
 // CRC-32 (IEEE 802.3 / zlib)

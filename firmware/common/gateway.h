@@ -108,12 +108,12 @@ typedef struct {
     uint64_t chip_ieee;        // the IEEE address gw_init was given (the chip's): OWS_SUB_CCFG is bound to it
     uint64_t clock_ms;         // Unix ms, set by the host (0x5333)
     uint64_t last_history_ms;  // 0xAD -> 0x5319 monotonic tiebreaker when consecutive records share a timestamp
-    size_t n_sensors;
-    size_t n_types;
-    size_t list_cursor, list_limit;
+    uint16_t n_sensors;
+    uint16_t n_types;
+    uint16_t list_cursor, list_limit;
     nvstore_t *nv;           // the sensor table's flash page, or NULL
     const void *build_info;  // OWS_SUB_BUILD_INFO's answer: the image's block (common/build_info.h), or NULL
-    size_t build_info_len;
+    uint16_t build_info_len;
     gw_io_t io;
     struct {  // GW_FLAG_OTA: update wave staged by the host (up to GW_MAX_OTA_TARGETS MACs or wildcard "********")
         uint64_t wildcard_done;     // bit i: gw->sensors[i] completed (OTA_DONE_OK) in this wildcard wave
@@ -136,7 +136,7 @@ typedef struct {
         uint8_t block[OTA_BLOCK];
     } ota;
     struct {  // async packets sent to the host, resent until it ACKs them
-        size_t len;
+        uint8_t len;
         uint32_t order;
         uint32_t next_ms;
         bool used;

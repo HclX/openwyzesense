@@ -31,7 +31,7 @@ typedef struct {
     uint16_t dbg_tx_min_mv, dbg_tx_post_mv, dbg_tx_count;
     uint32_t next_bat_debug_ms;
     char line[64];
-    size_t n_line;
+    uint8_t n_line;
     sensor_input_t in[INPUT_COUNT];
     bool halted;          // the radio failed
     bool confirmed;       // a slot image that has run well (docs/design/ota.md): no longer on probation

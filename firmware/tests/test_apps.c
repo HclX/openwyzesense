@@ -3124,6 +3124,41 @@ static void test_remote_roaming_migration(void)
     CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
 }
 
+// Regression (#155): secured frames > 48 bytes (e.g. 57-byte APP_OWS_DEBUG / APP_OWS_INFO / APP_OWS_CMD_ACK)
+// must fit in sensor_t.out[] without overflowing into awaiting_frame or corrupting retries from s->out.
+static void test_secure_large_frame_retry(void)
+{
+    boot_world();
+    handshake();
+    push_net_key();
+    pair(false);
+    run(10000);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+    CHECK(sizeof sensor_app.sensor.out >= 9 + APP_MAX_PAYLOAD);
+
+    // Drop the initial 57-byte secured APP_OWS_DEBUG (0xC5) transmission so the gateway only receives
+    // the retry from sensor_t.out[]. With out[48], bytes 48..56 were overwritten by out_len/tries/retry_at
+    // and awaiting_frame was clobbered on 32-bit targets.
+    size_t pk0 = n_got;
+    unsigned tx0 = sn->tx_frames;
+    gw->miss_frames = 1;
+    CHECK(say("debug", "ok", 100));
+    run(5000);
+    CHECK(sn->tx_frames - tx0 >= 2);
+    CHECK(sensor_app.sensor.out_len == 57);
+    CHECK(!sensor_app.sensor.awaiting_frame);
+    CHECK(!sensor_listening(&sensor_app.sensor));
+
+    bool got_dbg = false;
+    for (size_t i = pk0; i < n_got; i++) {
+        if (got[i].cmd == HOST_OWS_RSP && got[i].n >= 20 && got[i].p[0] == OWS_SUB_SENSOR_DEBUG) {
+            got_dbg = true;
+            break;
+        }
+    }
+    CHECK(got_dbg);
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -3168,6 +3203,7 @@ int main(void)
     test_ows_sensor_cmd();
     test_ows_sensor_cfg();
     test_secure_downlink_cmd();
+    test_secure_large_frame_retry();
     test_remote_seclink_provision();
     test_remote_roaming_migration();
     test_leak_v2_app();
