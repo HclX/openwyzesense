@@ -1,7 +1,7 @@
 {
   "format": "openwyzesense-ota-catalog",
   "schema": 1,
-  "generated_at": "2026-12-08T02:58:46Z",
+  "generated_at": "2026-12-08T14:16:05Z",
   "releases": {
     "openwyzesense": [
       {
