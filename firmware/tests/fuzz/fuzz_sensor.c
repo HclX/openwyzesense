@@ -100,28 +100,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     return 0;
 }
 
+#include "fuzz_main.h"
 #ifndef OWS_LIBFUZZER
-static uint32_t xorshift32(uint32_t *s)
+int main(int argc, char **argv)
 {
-    uint32_t x = *s;
-    x ^= x << 13;
-    x ^= x >> 17;
-    x ^= x << 5;
-    *s = x;
-    return x;
-}
-
-int main(void)
-{
-    uint32_t seed = 0x456789ABu;
-    uint8_t buf[256] = {0};
-    for (int i = 0; i < 4000; i++) {
-        size_t n = xorshift32(&seed) % sizeof buf;
-        for (size_t j = 0; j < n; j++) {
-            buf[j] = (uint8_t)xorshift32(&seed);
-        }
-        LLVMFuzzerTestOneInput(buf, n);
-    }
-    return 0;
+    return fuzz_run_standalone(argc, argv, 0x456789ABu, 4000, 256);
 }
 #endif
