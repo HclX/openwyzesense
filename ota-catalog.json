@@ -1,7 +1,7 @@
 {
   "format": "openwyzesense-ota-catalog",
   "schema": 1,
-  "generated_at": "2026-12-08T02:54:45Z",
+  "generated_at": "2026-12-08T02:58:46Z",
   "releases": {
     "openwyzesense": [
       {
@@ -2180,7 +2180,92 @@
         ]
       }
     ],
-    "wyzesenserelay": []
+    "wyzesenserelay": [
+      {
+        "version": "v0.1.1",
+        "version_u32": 65792,
+        "channel": "stable",
+        "published_at": "2026-12-08T02:55:22Z",
+        "release_url": "https://github.com/HclX/wyzesenserelay/releases/tag/v0.1.1",
+        "summary": "The ESP32 / ESP32-S3 / ESP8266 IP relay for a Wyze v1 contact board as a Wi-Fi gateway. Step by step:",
+        "base_url": "https://github.com/HclX/wyzesenserelay/releases/download/v0.1.1",
+        "manifest_url": "https://github.com/HclX/wyzesenserelay/releases/download/v0.1.1/manifest.json",
+        "files": [
+          {
+            "file": "ows-relay-esp32s3-full-v0.1.1.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1176944,
+            "sha256": "851a7fe541cbfb67041cc2976c760a38e4cb131eea3675b66e0078e0a5a74471"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.1.1.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 1045872,
+            "sha256": "97a7d463aca03d6133d262565ba5c7c55bd300045ae01c62fa853746fcbe6e19"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.1.1.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1188128,
+            "sha256": "4b1845b5beae59df5d9946f6a140eab5420aae41f253567c5430bf5a21aad86c"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.1.1.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 1057056,
+            "sha256": "6629fdb9751e15e9f7682e6515dca043f593e81563db6dc7816076187c5f8ce4"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.1.1.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 476032,
+            "sha256": "c3700c2fcfb3ee66483f8a59bbcc649e9e0ad12d4070dc3b7dcbc2536cc4b805"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "flash.sh",
+            "device": "Linux / macOS",
+            "what": "first-flash helper (auto-detects chip & image)",
+            "board": null,
+            "product": "flash-script",
+            "size": 1747,
+            "sha256": "a897cae4ac44acf639b25ec2850b94f8529166d221171da09c0434a21702b276"
+          },
+          {
+            "file": "flash.bat",
+            "device": "Windows",
+            "what": "first-flash helper (auto-detects chip & image)",
+            "board": null,
+            "product": "flash-script",
+            "size": 1600,
+            "sha256": "1f368648c3bf1b761656e2377004c20fa5139b71808dfe19940082693647c51f"
+          }
+        ]
+      }
+    ]
   },
   "rules": [
     {
