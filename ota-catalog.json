@@ -1,9 +1,111 @@
 {
   "format": "openwyzesense-ota-catalog",
   "schema": 1,
-  "generated_at": "2026-12-08T14:16:05Z",
+  "generated_at": "2026-12-08T22:16:03Z",
   "releases": {
     "openwyzesense": [
+      {
+        "version": "v0.2.19",
+        "version_u32": 135936,
+        "channel": "stable",
+        "published_at": "2026-12-08T22:15:43Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.19",
+        "summary": "Firmware for Wyze Sense v1/v2 hardware (the ESP32/ESP8266 IP relay: HclX/wyzesenserelay), and the",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.19",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.19/manifest.json",
+        "files": [
+          {
+            "file": "ows-flash-bundle-v0.2.19.zip",
+            "device": "All supported hardware",
+            "what": "flash bundle: all initial-flash images, ows-flash, udev rules",
+            "board": null,
+            "product": "flash-bundle",
+            "size": 743528,
+            "sha256": "c6d4af0496d197b6c8703d9a05d881cfee126ad0208cefd84f6b3d5256dcefc3"
+          },
+          {
+            "file": "ows-ota-gateway-dongle-v0.2.19.bin",
+            "device": "Wyze USB dongle",
+            "what": "OTA: gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 45688,
+            "sha256": "58b77d519749c9644d82b782b00f7be322089c0f29587752c527a476054a03bc"
+          },
+          {
+            "file": "ows-ota-sensor-contact-v1-slot-a-v0.2.19.img",
+            "device": "Wyze v1 contact",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 47264,
+            "sha256": "9084ec8c9f3c2711c6b91ee1a0327db466c6dbd0f51bb9c7b803db75299d4389"
+          },
+          {
+            "file": "ows-ota-sensor-contact-v1-slot-b-v0.2.19.img",
+            "device": "Wyze v1 contact",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 47264,
+            "sha256": "0ba9d32fde864024880fc51ac77959a66339b33c3a68e067066a54755e353651"
+          },
+          {
+            "file": "ows-ota-sensor-motion-v1-slot-a-v0.2.19.img",
+            "device": "Wyze v1 motion",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 47268,
+            "sha256": "1b458137003795c0584510b157c2dc356b516bb206988f75b910526b7692b9cf"
+          },
+          {
+            "file": "ows-ota-sensor-motion-v1-slot-b-v0.2.19.img",
+            "device": "Wyze v1 motion",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 47268,
+            "sha256": "9bd683ebd0320a0cd5cb8c8a9e56a30fdb713bfdbc88f20cc04498aa43d62dfd"
+          },
+          {
+            "file": "ows-ota-sensor-leak-v2-slot-a-v0.2.19.img",
+            "device": "Wyze v2 leak",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_leak",
+            "product": "sensor-leak-v2",
+            "size": 48188,
+            "sha256": "1dcb75ce11ba70b4e5432001d144a6ce594dd8b924794569d86cc8c50068365a"
+          },
+          {
+            "file": "ows-ota-sensor-leak-v2-slot-b-v0.2.19.img",
+            "device": "Wyze v2 leak",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_leak",
+            "product": "sensor-leak-v2",
+            "size": 48188,
+            "sha256": "22ddc7d1b23186cc4c3b22c42a17a4332e3117ced9efab8873e1e90ce6fd1ffa"
+          },
+          {
+            "file": "ows-ota-sensor-climate-v2-slot-a-v0.2.19.img",
+            "device": "Wyze v2 climate",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_climate",
+            "product": "sensor-climate-v2",
+            "size": 48600,
+            "sha256": "08cd93f2cd117764848102496e0a99d51b0499f73c4d5f77a53e8cea167f5123"
+          },
+          {
+            "file": "ows-ota-sensor-climate-v2-slot-b-v0.2.19.img",
+            "device": "Wyze v2 climate",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_climate",
+            "product": "sensor-climate-v2",
+            "size": 48600,
+            "sha256": "033f1da7a69394c93787077fdc9c908011c7aba9d42b0dbe7b4807b59a28b263"
+          }
+        ]
+      },
       {
         "version": "v0.2.18",
         "version_u32": 135680,
