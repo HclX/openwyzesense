@@ -36,6 +36,13 @@ OTA_FIRMWARE = [
         'wyzesense2mqtt-rs Firmware Manager (or `ows-flash flash` from the flash bundle)',
     ),
     (
+        'gateway-contact-v1-app.bin',
+        'ows-ota-gateway-contact-v1-{v}.bin',
+        'Wyze v1 contact (IP relay gateway)',
+        'OTA: bridged CC1310 gateway',
+        'wyzesense2mqtt-rs Firmware Manager (streams over Wi-Fi via relay `POST /contact/flash?keep=1`)',
+    ),
+    (
         'sensor-contact-v1-slot-a.img',
         'ows-ota-sensor-contact-v1-slot-a-{v}.img',
         'Wyze v1 contact',
