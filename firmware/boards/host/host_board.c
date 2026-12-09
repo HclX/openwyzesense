@@ -907,7 +907,7 @@ void chip_watchdog_feed(void)
 
 uint8_t chip_reset_source(void)
 {
-    return 0;
+    return cur->reset_source;
 }
 
 uint32_t radio_tx_stuck(void)

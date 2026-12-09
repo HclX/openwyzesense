@@ -97,7 +97,8 @@ typedef struct {
     uint8_t out[9 + APP_MAX_PAYLOAD];
     uint8_t out_len;
     bool awaiting_ack;
-    bool awaiting_frame;  // an ACK said frame-pending: the frame is coming
+    bool awaiting_frame;      // an ACK said frame-pending: the frame is coming
+    uint32_t frame_deadline;  // hard RX ceiling for awaiting_frame (#159)
     uint8_t tries;
     uint32_t retry_at;
 

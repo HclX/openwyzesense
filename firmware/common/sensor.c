@@ -875,6 +875,7 @@ static void on_ack(sensor_t *s, const mac_frame_t *m, uint32_t now)
     } else if (sent_cmd == MAC_CMD_DATA_REQ) {
         if (m->pending) {
             s->awaiting_frame = true;
+            s->frame_deadline = now + WAIT_FRAME_MS;
             schedule(s, s->step, now + WAIT_FRAME_MS);  // the frame comes; poll again if it does not
         } else if (s->state == SENSOR_HANDSHAKE && s->step == ACT_PRE_A3) {
             schedule(s, ACT_A3, now + A3_MS);
@@ -1315,7 +1316,7 @@ static void act(sensor_t *s, uint32_t now)
 bool sensor_listening(const sensor_t *s)
 {
     return s->state == SENSOR_SCANNING || s->state == SENSOR_ASSOCIATING || s->state == SENSOR_HANDSHAKE ||
-           s->awaiting_ack || s->awaiting_frame;
+           s->awaiting_ack || (s->awaiting_frame && s->step_armed);
 }
 
 uint32_t sensor_next_event(const sensor_t *s, uint32_t now)
@@ -1326,6 +1327,12 @@ uint32_t sensor_next_event(const sensor_t *s, uint32_t now)
     }
     if (s->awaiting_ack && (int32_t)(s->retry_at - next) < 0) {
         next = s->retry_at;
+    }
+    if (s->awaiting_frame) {
+        uint32_t at = s->step_armed ? s->frame_deadline : now;
+        if ((int32_t)(at - next) < 0) {
+            next = at;
+        }
     }
     if (s->step_armed && (int32_t)(s->step_at - next) < 0) {
         next = s->step_at;
@@ -1431,6 +1438,9 @@ void sensor_tick(sensor_t *s, uint32_t now)
         }
         next_step(s, now + REPORT_GAP_MS);
         return;
+    }
+    if (s->awaiting_frame && (!s->step_armed || (int32_t)(now - s->frame_deadline) >= 0)) {
+        s->awaiting_frame = false;
     }
     if (s->state == SENSOR_JOINED && s->info_pending && !s->awaiting_ack && !s->awaiting_frame && !s->step_armed &&
         !s->n_queued && !s->ota.active && (int32_t)(now - s->info_at) >= 0) {
