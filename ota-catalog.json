@@ -1,9 +1,111 @@
 {
   "format": "openwyzesense-ota-catalog",
   "schema": 1,
-  "generated_at": "2026-12-08T22:16:03Z",
+  "generated_at": "2026-12-09T02:28:44Z",
   "releases": {
     "openwyzesense": [
+      {
+        "version": "v0.2.20",
+        "version_u32": 136192,
+        "channel": "stable",
+        "published_at": "2026-12-09T02:28:19Z",
+        "release_url": "https://github.com/HclX/openwyzesense/releases/tag/v0.2.20",
+        "summary": "Firmware for Wyze Sense v1/v2 hardware (the ESP32/ESP8266 IP relay: HclX/wyzesenserelay), and the",
+        "base_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.20",
+        "manifest_url": "https://github.com/HclX/openwyzesense/releases/download/v0.2.20/manifest.json",
+        "files": [
+          {
+            "file": "ows-flash-bundle-v0.2.20.zip",
+            "device": "All supported hardware",
+            "what": "flash bundle: all initial-flash images, ows-flash, udev rules",
+            "board": null,
+            "product": "flash-bundle",
+            "size": 743988,
+            "sha256": "a118d086e538615f1c36839febfed6e71930fd3c533d84ea3855f1061ec33467"
+          },
+          {
+            "file": "ows-ota-gateway-dongle-v0.2.20.bin",
+            "device": "Wyze USB dongle",
+            "what": "OTA: gateway",
+            "board": "wyze_dongle",
+            "product": "gateway-dongle",
+            "size": 45688,
+            "sha256": "beec464878f3f8e81fa37a280bf844e6870f5dfc4a29b79f7c21c03db817233f"
+          },
+          {
+            "file": "ows-ota-sensor-contact-v1-slot-a-v0.2.20.img",
+            "device": "Wyze v1 contact",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 47440,
+            "sha256": "72730d4692f21b1a7cf6dfebc37702172dd054ae29dc096e84f8aa6cafb74c0d"
+          },
+          {
+            "file": "ows-ota-sensor-contact-v1-slot-b-v0.2.20.img",
+            "device": "Wyze v1 contact",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_contact_v1",
+            "product": "sensor-contact-v1",
+            "size": 47440,
+            "sha256": "0ff743c11ca866f7e86b55504f780aa7064fd116e69e56594f8702b2693c42a2"
+          },
+          {
+            "file": "ows-ota-sensor-motion-v1-slot-a-v0.2.20.img",
+            "device": "Wyze v1 motion",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 47444,
+            "sha256": "fd651bf8a2be5a4150449b7e274f5b35002dc75c1fd58556d7a48b7b543a60f4"
+          },
+          {
+            "file": "ows-ota-sensor-motion-v1-slot-b-v0.2.20.img",
+            "device": "Wyze v1 motion",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_motion_v1",
+            "product": "sensor-motion-v1",
+            "size": 47444,
+            "sha256": "f2283990c43491bbe3f5a36f6e6855c70367cdc4e6289ea4e7598fc2a8884884"
+          },
+          {
+            "file": "ows-ota-sensor-leak-v2-slot-a-v0.2.20.img",
+            "device": "Wyze v2 leak",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_leak",
+            "product": "sensor-leak-v2",
+            "size": 48364,
+            "sha256": "663c4c1b868ae527c70ebd4bd4ca068da59b37ae6612a26dfe0eca9aa68b230f"
+          },
+          {
+            "file": "ows-ota-sensor-leak-v2-slot-b-v0.2.20.img",
+            "device": "Wyze v2 leak",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_leak",
+            "product": "sensor-leak-v2",
+            "size": 48364,
+            "sha256": "ce6de34beb566263afa4383e4259c1b1a0b4f6c71c473338be8d0951e16bd21e"
+          },
+          {
+            "file": "ows-ota-sensor-climate-v2-slot-a-v0.2.20.img",
+            "device": "Wyze v2 climate",
+            "what": "OTA: sensor slot A",
+            "board": "wyze_climate",
+            "product": "sensor-climate-v2",
+            "size": 48776,
+            "sha256": "febb97225fbfaad9cf65b848de2279baff99f605c9588dbd14eedd469e9d4755"
+          },
+          {
+            "file": "ows-ota-sensor-climate-v2-slot-b-v0.2.20.img",
+            "device": "Wyze v2 climate",
+            "what": "OTA: sensor slot B",
+            "board": "wyze_climate",
+            "product": "sensor-climate-v2",
+            "size": 48776,
+            "sha256": "6452342837dfb955cc3cbcd91f55c7e2dabf4b5b48d1f145b1eaaeb2b82545d2"
+          }
+        ]
+      },
       {
         "version": "v0.2.19",
         "version_u32": 135936,
@@ -2283,6 +2385,90 @@
       }
     ],
     "wyzesenserelay": [
+      {
+        "version": "v0.1.2",
+        "version_u32": 66048,
+        "channel": "stable",
+        "published_at": "2026-12-09T01:55:40Z",
+        "release_url": "https://github.com/HclX/wyzesenserelay/releases/tag/v0.1.2",
+        "summary": "The ESP32 / ESP32-S3 / ESP8266 IP relay for a Wyze v1 contact board as a Wi-Fi gateway. Step by step:",
+        "base_url": "https://github.com/HclX/wyzesenserelay/releases/download/v0.1.2",
+        "manifest_url": "https://github.com/HclX/wyzesenserelay/releases/download/v0.1.2/manifest.json",
+        "files": [
+          {
+            "file": "ows-relay-esp32s3-full-v0.1.2.bin",
+            "device": "ESP32-S3",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32s3-full",
+            "size": 1356336,
+            "sha256": "fa289ff499c7fb7f5a148197104813b0151e531380917acd42dad6ff70bb9f28"
+          },
+          {
+            "file": "ows-relay-esp32s3-ota-v0.1.2.bin",
+            "device": "ESP32-S3",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32s3-ota",
+            "size": 1225264,
+            "sha256": "ec2b3da7de41c2c41b0ffdd37e3d7ff5441283d09dbaca4f8293e6f888a30d56"
+          },
+          {
+            "file": "ows-relay-esp32-full-v0.1.2.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: first flash",
+            "board": null,
+            "product": "relay-esp32-full",
+            "size": 1363248,
+            "sha256": "002c915520c61cc4aa1453c15c46f3b67bb129739988943b77fcd4deeb814dec"
+          },
+          {
+            "file": "ows-relay-esp32-ota-v0.1.2.bin",
+            "device": "classic ESP32 (LOLIN32)",
+            "what": "relay: update",
+            "board": null,
+            "product": "relay-esp32-ota",
+            "size": 1232176,
+            "sha256": "363537e6d154f2a4c317d48d5dd219f866426b34d8dc0da694b313ccbfde90b1"
+          },
+          {
+            "file": "ows-relay-esp8266-v0.1.2.bin",
+            "device": "ESP8266 (D1 mini, NodeMCU)",
+            "what": "relay: first flash and update",
+            "board": null,
+            "product": "relay-esp8266",
+            "size": 480192,
+            "sha256": "f2d09f23055690bda3bb8aea1642316115abda9bd8b5e392c70f38003b9760c9"
+          },
+          {
+            "file": "72-esp-usb-serial.rules",
+            "device": "ESP32 / ESP8266 USB serial",
+            "what": "Linux udev rule: access without root",
+            "board": null,
+            "product": "udev",
+            "size": 912,
+            "sha256": "a452af0c3db96a90a06edd24859b41863856d49dbd2798f69a1e34baf6a9addf"
+          },
+          {
+            "file": "flash.sh",
+            "device": "Linux / macOS",
+            "what": "first-flash helper (auto-detects chip & image)",
+            "board": null,
+            "product": "flash-script",
+            "size": 1747,
+            "sha256": "a897cae4ac44acf639b25ec2850b94f8529166d221171da09c0434a21702b276"
+          },
+          {
+            "file": "flash.bat",
+            "device": "Windows",
+            "what": "first-flash helper (auto-detects chip & image)",
+            "board": null,
+            "product": "flash-script",
+            "size": 1600,
+            "sha256": "1f368648c3bf1b761656e2377004c20fa5139b71808dfe19940082693647c51f"
+          }
+        ]
+      },
       {
         "version": "v0.1.1",
         "version_u32": 65792,
