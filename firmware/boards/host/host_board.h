@@ -60,6 +60,7 @@ typedef struct {
     uint32_t flash_sag_mv;  // the same under a flash erase / program (chip_flash_mv)
     uint32_t flash_mv, flash_min_mv;  // what chip_flash_mv() / chip_flash_min_mv() return
     bool radio_broken;                // radio_init() fails
+    uint8_t reset_source;             // chip_reset_source() (CHIP_RESET_*, default 0 = PWR_ON)
     bool no_input[INPUT_COUNT];       // the board lacks the input (host_input() sets the others)
     int8_t rssi;                      // what receivers measure for this device's frames
     unsigned miss_frames;             // the next this many frames it would receive are lost (e.g. an ACK)

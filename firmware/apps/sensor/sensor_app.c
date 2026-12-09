@@ -1974,8 +1974,18 @@ void sensor_app_init(sensor_app_t *a)
         return;
     }
     a->confirmed = boot_running_confirmed();
+    bool brownout = board_battery() && chip_reset_is_brownout(chip_reset_source());
+    if (brownout) {
+        uint32_t bat_dbg_ms = eff_bat_debug_ms(a);
+        if (bat_dbg_ms) {
+            a->next_bat_debug_ms = a->now_ms + bat_dbg_ms;
+        }
+    }
     if (board_battery()) {
-        if (chip_battery_mv() <= BOOT_LOW_BAT_MV || (board_expects_mac() && !got_mac)) {
+        if (brownout) {
+            // Supply brownout (#159): do not blink the ~3.5 mA LED or immediately TX, or a weak cell
+            // will collapse below BOD again and loop forever blinking red.
+        } else if (chip_battery_mv() <= BOOT_LOW_BAT_MV || (board_expects_mac() && !got_mac)) {
             led_blink(a, 200, 5);
         } else if (!a->confirmed) {
             led_blink(a, 250, 3);
@@ -1987,7 +1997,7 @@ void sensor_app_init(sensor_app_t *a)
     }
     if (!a->confirmed && a->joined_at_boot) {
         sensor_status(&a->sensor, a->now_ms);  // an ACK to confirm on
-    } else if (a->confirmed && a->joined_at_boot && a->sensor.gw_ours) {
+    } else if (a->confirmed && a->joined_at_boot && a->sensor.gw_ours && !brownout) {
         sensor_request_ows_info(&a->sensor, 2000, a->now_ms);
     }
 }

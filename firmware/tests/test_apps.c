@@ -9,6 +9,7 @@
 #include "build_info.h"
 #include "boot_slot.h"
 #include "ccfg_check.h"
+#include "chip.h"
 #include "gateway.h"
 #include "gateway_app.h"
 #include "host_board.h"
@@ -3228,6 +3229,54 @@ static void test_coverage_gaps(void)
     CHECK(!sensor_app.sensor.sl.session);
 }
 
+// Safeguard (#159): on a battery board waking from a supply brownout (VDDS/VDD/VDDR), skip the boot
+// LED blink and immediate boot TXs (0xC4 info at 2 s, bat_debug at 5 s) so a weak cell does not
+// enter an endless red-LED brownout boot loop. Cold power-on (PWR_ON) keeps the low-battery blink.
+static void test_brownout_boot_suppression(void)
+{
+    CHECK(!chip_reset_is_brownout(CHIP_RESET_PWR_ON));
+    CHECK(!chip_reset_is_brownout(CHIP_RESET_PIN));
+    CHECK(chip_reset_is_brownout(CHIP_RESET_VDDS));
+    CHECK(chip_reset_is_brownout(CHIP_RESET_VDD));
+    CHECK(chip_reset_is_brownout(CHIP_RESET_VDDR));
+    CHECK(!chip_reset_is_brownout(CHIP_RESET_SYSRESET));
+
+    boot_world();
+    handshake();
+    pair(false);
+    run(4000);
+
+    // Enable bat_debug (60 s) so we can verify its boot-time deferral on brownout.
+    const uint8_t cfg_tlv[] = {OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_BAT_DEBUG_SEC), 0x00, 0x3C};
+    const pkt_t *st = queue_sensor_cmd(50, OWS_CMD_CFG_SET, 0, cfg_tlv, sizeof cfg_tlv);
+    CHECK(st && st->p[1] == GW_CCFG_OK);
+    CHECK(say("event 1", "ok", 100));
+    run(4000);
+    CHECK(sensor_app.bat_debug_sec == 60);
+
+    // 1. Cold power-on with low battery: 5-blink red LED, boot 0xC4 scheduled, bat_debug in 5 s.
+    sn->battery = true;
+    sn->battery_mv = 2400;
+    sn->reset_source = CHIP_RESET_PWR_ON;
+    host_boot(sn);
+    CHECK(sensor_app.led_edges > 0);
+    CHECK(sn->led[BOARD_LED_OK]);
+    CHECK(sensor_app.sensor.info_pending);
+    CHECK(sensor_app.next_bat_debug_ms == sensor_app.now_ms + 5000u);
+
+    // 2. Brownout reset (VDDS) with low battery: no LED, no boot 0xC4, bat_debug deferred by 60 s, zero TX for 10 s.
+    sn->reset_source = CHIP_RESET_VDDS;
+    host_boot(sn);
+    CHECK(sensor_app.led_edges == 0);
+    CHECK(!sn->led[BOARD_LED_OK]);
+    CHECK(!sensor_app.sensor.info_pending);
+    CHECK(sensor_app.next_bat_debug_ms == sensor_app.now_ms + 60000u);
+    unsigned tx0 = sn->tx_frames;
+    run(10000);
+    CHECK(sn->tx_frames == tx0);
+    CHECK(!sn->rx_on);
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -3276,6 +3325,7 @@ int main(void)
     test_remote_seclink_provision();
     test_remote_roaming_migration();
     test_coverage_gaps();
+    test_brownout_boot_suppression();
     test_leak_v2_app();
     test_climate_v2_app();
     printf("%d checks, %d failures\n", checks, failures);

@@ -722,6 +722,35 @@ static void test_shtc3_codec(void)
     CHECK(!shtc3_decode_rh_first(raw, &cc, &hum));
 }
 
+// Failsafe (#159): awaiting_frame must never latch RX on when step_armed is false or past frame_deadline.
+static void test_awaiting_frame_failsafe(void)
+{
+    sensor_t s;
+    sensor_config_t cfg = {SENSOR_LEAK_V2, "77TEST01", 0, {0}, 0, 0, 0};
+    sensor_io_t io = {0};
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x1234, 0x1111, 0x2222, 1, 1000);
+
+    // Case 1: awaiting_frame set without step_armed must not keep RX on and clears on tick.
+    s.awaiting_frame = true;
+    s.step_armed = false;
+    CHECK(!sensor_listening(&s));
+    CHECK(sensor_next_event(&s, 2000) == 2000);
+    sensor_tick(&s, 2000);
+    CHECK(!s.awaiting_frame);
+
+    // Case 2: awaiting_frame with a distant step_at still wakes and clears at frame_deadline.
+    s.awaiting_frame = true;
+    s.step_armed = true;
+    s.step_at = 62000;
+    s.frame_deadline = 2500;
+    CHECK(sensor_listening(&s));
+    CHECK(sensor_next_event(&s, 2000) == 2500);
+    sensor_tick(&s, 2500);
+    CHECK(!s.awaiting_frame);
+    CHECK(!sensor_listening(&s));
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -752,6 +781,7 @@ int main(int argc, char **argv)
     test_motion_v1_pir();
     test_leak_v2();
     test_shtc3_codec();
+    test_awaiting_frame_failsafe();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {
