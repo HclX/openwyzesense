@@ -1495,10 +1495,18 @@ static void overheard(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, 
     static const uint8_t zero[8];
     uint8_t buf[OWS_MAX_PAYLOAD], pkt[HOST_MAX_PACKET];
     size_t len;
-    if (n >= SL_FRAME_HDR && pt[0] == APP_OURS && pt[1] == SL_FRAME) {
-        // a secured sensor's report: sealed under its session with its owner, so passed on whole, for the signal
-        // strength (and for a host that knows the session key). Hellos and the rest are the owner's business.
-        len = SL_OVERHEAD + (size_t)pt[2];
+    if (n >= 2 && pt[0] == APP_OURS && (pt[1] == SL_FRAME || pt[1] == SL_HELLO)) {
+        // A secured sensor's sealed report (SL_FRAME) or session hello (SL_HELLO) from a sensor another gateway owns:
+        // passed on whole via OWS_SUB_OVERHEARD_SEALED (0x21) for signal strength and NotAcked/OwnerMissing handover
+        // tracking (after an owner loses power, the sensor drops its session after 8 tries and retries SL_HELLO; #164).
+        if (pt[1] == SL_FRAME) {
+            if (n < SL_FRAME_HDR) {
+                return;
+            }
+            len = SL_OVERHEAD + (size_t)pt[2];
+        } else {
+            len = SL_HELLO_LEN;
+        }
         if (len > n || 4 + len > sizeof buf || ((gw->flags & GW_FLAG_DEDUP) && seen_lately(gw, src, pt, len))) {
             return;
         }

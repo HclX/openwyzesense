@@ -15,7 +15,7 @@ With the flag on (`OWS_SUB_FLAGS`; like every flag, not kept across a reset):
 
 | Frame from a sensor | Owner (in its table, or joining it) | Any other gateway |
 |---|---|---|
-| Report (data frame, ACK requested) | ACKs it, forwards it as `0x5319` (as now) | **no ACK**; forwards A1 / A2 / E8 / AB as `OWS_SUB_OVERHEARD`, a sealed one (#28) as `OWS_SUB_OVERHEARD_SEALED` |
+| Report (data frame, ACK requested) | ACKs it, forwards it as `0x5319` (as now) | **no ACK**; forwards A1 / A2 / E8 / AB as `OWS_SUB_OVERHEARD`, a sealed report or `SL_HELLO` (#28, #164) as `OWS_SUB_OVERHEARD_SEALED` |
 | Data request (poll) | ACKs it, sends what is pending (or the B0 time) | **silent** |
 | Association request | the gateway that is pairing (`0x531C` on) ACKs and answers it | **silent** |
 | Beacon request | every gateway answers (after its random delay, #84) | (same) |
@@ -54,10 +54,11 @@ per gateway: after a handover the new owner has none with the sensor, does not A
 for a new session (`SL_RESYNC`); the sensor says hello, gets a session and sends the report again (one extra round
 trip, nothing lost; `test_roam.c` `test_secured`). The other gateways cannot open a sealed report (no session with
 that sensor), so they pass it on whole as `OWS_SUB_OVERHEARD_SEALED` (`0x53F1` sub-ID `0x21`, gateway → host):
-`[0x21, short_le16, RSSI as -dBm, the SL_FRAME 4F 04 len ctr ct tag]`, sent once like `OWS_SUB_OVERHEARD`, deduplicated
-with `GW_FLAG_DEDUP`. The host needs only the RSSI from it for handover decisions; a host that learns the session's
-nonces could also open it (not done: the owner would have to tell it, a later step). Hellos and session frames are
-the owner's business and are not passed on.
+`[0x21, short_le16, RSSI as -dBm, SL_FRAME (4F 04 ...) or SL_HELLO (4F 02 ...)]`, sent once like `OWS_SUB_OVERHEARD`,
+deduplicated with `GW_FLAG_DEDUP`. Forwarding `SL_HELLO` as well (#164) ensures that when an owner loses power (the
+sensor clears its session after 8 unacked `SL_FRAME` tries and retries `SL_HELLO` with a fresh `snonce`), the host still
+receives retry bursts from hearing gateways to trigger `NotAcked` / `OwnerMissing` handover. Other session control frames
+(`SL_SESSION`, `SL_RESYNC`, `SL_KEY`) are not passed on.
 
 The host's rule (wyzesense2mqtt-rs, #96): for a sensor it knows is secured, it takes only the RSSI from
 `OWS_SUB_OVERHEARD`, never the content: a non-owner does not hold the sensor in its table, cannot know it is secured,

@@ -49,9 +49,11 @@ static struct {
     int overheard[256];           // OWS_SUB_OVERHEARD by message type
     uint16_t overheard_short;     // the last one's
     uint8_t overheard_rssi;       // ... and its RSSI byte
-    int sealed;                   // OWS_SUB_OVERHEARD_SEALED
+    int sealed;                   // OWS_SUB_OVERHEARD_SEALED (SL_FRAME)
+    int sealed_hello;             // OWS_SUB_OVERHEARD_SEALED (SL_HELLO)
     uint16_t sealed_short;
     uint8_t sealed_rssi, sealed_len;
+    uint8_t last_hello_snonce[SL_NONCE];
     uint8_t last_rsp[64], last_len;  // the last 0x53F1 that was not OVERHEARD
 } st[N_GW];
 
@@ -135,12 +137,18 @@ static void host_reply(int g, const host_pkt_t *h)
         st[g].overheard_short = (uint16_t)(h->payload[1] | h->payload[2] << 8);
         st[g].overheard_rssi = h->payload[h->len - 1];
     } else if (h->cmd == HOST_OWS_RSP && h->len >= 4 + SL_OVERHEAD && h->payload[0] == OWS_SUB_OVERHEARD_SEALED) {
-        st[g].sealed++;
         st[g].sealed_short = (uint16_t)(h->payload[1] | h->payload[2] << 8);
         st[g].sealed_rssi = h->payload[3];
         st[g].sealed_len = (uint8_t)h->len;
-        CHECK(h->payload[4] == APP_OURS && h->payload[5] == SL_FRAME &&
-              h->len == 4 + SL_OVERHEAD + (size_t)h->payload[6]);
+        if (h->payload[4] == APP_OURS && h->payload[5] == SL_HELLO) {
+            st[g].sealed_hello++;
+            CHECK(h->len == 4 + SL_HELLO_LEN);
+            memcpy(st[g].last_hello_snonce, h->payload + 4 + 2 + 8, SL_NONCE);
+        } else {
+            st[g].sealed++;
+            CHECK(h->payload[4] == APP_OURS && h->payload[5] == SL_FRAME &&
+                  h->len == 4 + SL_OVERHEAD + (size_t)h->payload[6]);
+        }
     } else if (h->cmd == HOST_OWS_RSP && h->len <= sizeof st[g].last_rsp) {
         memcpy(st[g].last_rsp, h->payload, h->len);
         st[g].last_len = (uint8_t)h->len;
@@ -461,8 +469,8 @@ static void test_secured(void)
     run(&now, 5000);
     CHECK(sns[0].sl.session && total(0, APP_EVENT) == 1 && collisions == 0);
     CHECK(st[1].acks == 0 && st[1].other_tx == 0 && total(1, APP_EVENT) == 0 && st[1].overheard[APP_EVENT] == 0);
-    CHECK(st[1].sealed == 1 && st[1].sealed_short == 0x0003 && st[1].sealed_rssi == 60);  // the event, not the hello
-    CHECK(st[0].sealed == 0);
+    CHECK(st[1].sealed == 1 && st[1].sealed_hello == 1 && st[1].sealed_short == 0x0003 && st[1].sealed_rssi == 60);
+    CHECK(st[0].sealed == 0 && st[0].sealed_hello == 0);
 
     // the host reads the mark at the old owner (GET_SENSOR with flags) and carries it over
     const uint8_t get[3] = {OWS_NV_GET_SENSOR, 0, 1};
@@ -475,7 +483,53 @@ static void test_secured(void)
     sensor_event(&sns[0], false, now);
     run(&now, 10000);
     CHECK(total(1, APP_EVENT) == 1 && sns[0].sl.session && sns[0].n_queued == 0 && collisions == 0);
-    CHECK(st[0].sealed >= 1 && total(0, APP_EVENT) == 1);  // gateway 0 now only overhears it
+    CHECK(st[0].sealed >= 1 && st[0].sealed_hello >= 1 && total(0, APP_EVENT) == 1);  // gateway 0 now only overhears it
+}
+
+// A secured sensor whose owner loses power / goes out of range (#164):
+// 1. First unacked event retries SL_FRAME 8 times -> non-owner forwards 8x OWS_SUB_OVERHEARD_SEALED (SL_FRAME).
+// 2. Sensor clears session and retries SL_HELLO (and backs off) -> non-owner forwards SL_HELLO bursts too so the host
+//    can still reach NotAcked / OwnerMissing handover.
+static void test_secured_owner_out_of_range(void)
+{
+    static const uint8_t net_key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    uint32_t now;
+    world(2, GW_FLAG_ROAM, &now);
+    for (int g = 0; g < 2; g++) {
+        ows(g, OWS_SUB_NET_KEY, net_key, 16);
+        CHECK(st[g].last_len == 2 && st[g].last_rsp[1] == 1);
+    }
+    add_sensor_flags(0, MACS[0], 0x0003, OWS_NV_SENSOR_SECURE);
+    sns[0].gw_ours = true;
+    sns[0].gw_features = A6_OURS_SECURE;
+    sl_sensor_key(net_key, (const uint8_t *)MACS[0], sns[0].sl.key);
+    sns[0].sl.have_key = true;
+
+    // Establish an active session with owner gateway 0 first.
+    sensor_event(&sns[0], true, now);
+    run(&now, 5000);
+    CHECK(sns[0].sl.session && total(0, APP_EVENT) == 1);
+    st[0].acks = 0;
+    st[1].acks = 0;
+    st[1].sealed = 0;
+    st[1].sealed_hello = 0;
+
+    // Owner gateway 0 goes out of range / loses power.
+    st[0].hears[0] = false;
+    sensor_event(&sns[0], false, now);
+    // Run long enough for 8x SL_FRAME retries + immediate SL_HELLO (0 ms backoff, 8x retries).
+    run(&now, 10000);
+    CHECK(!sns[0].sl.session);
+    CHECK(st[0].acks == 0 && st[1].acks == 0);
+    CHECK(st[1].sealed == 8);
+    CHECK(st[1].sealed_hello == 8);
+    uint8_t first_snonce[SL_NONCE];
+    memcpy(first_snonce, st[1].last_hello_snonce, SL_NONCE);
+
+    // Advance past the 60 s SL_BACKOFF_MS step so the sensor retries SL_HELLO with a fresh snonce.
+    run(&now, 65000);
+    CHECK(st[1].sealed_hello == 16);
+    CHECK(memcmp(first_snonce, st[1].last_hello_snonce, SL_NONCE) != 0);
 }
 
 int main(void)
@@ -489,6 +543,7 @@ int main(void)
     test_pairing_with_ranges();
     test_addr_range_command();
     test_secured();
+    test_secured_owner_out_of_range();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }
