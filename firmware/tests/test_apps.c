@@ -1082,10 +1082,10 @@ static void test_ota_battery(void)
 {
     boot_ota_world(GW_FLAG_OTA);
     pair(false);
-    sn->battery_mv = 1900;
+    sn->battery_mv = 1750;
     stage_and_press();
     CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
-    CHECK(last_ota_detail == 1900);
+    CHECK(last_ota_detail == 1750);
     CHECK(strstr(sn_text, "bytes: battery low") && sn->flash_erases == 0);
 
     boot_ota_world(GW_FLAG_OTA);
@@ -1096,9 +1096,9 @@ static void test_ota_battery(void)
     }
     uint32_t erases_before = sn->flash_erases;
     CHECK(erases_before == 1);  // only page 0 of slot B erased so far (30 * 80 = 2400 B < 4096 B)
-    sn->battery_mv = 1900;
+    sn->battery_mv = 1750;
     CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
-    CHECK(last_ota_detail == 1900);
+    CHECK(last_ota_detail == 1750);
     run(2000);
     CHECK(sn->flash_erases == erases_before);  // subsequent 4 KB pages were never erased
     CHECK(slot_holds(0, img_old, SLOT_IMAGE_OFFSET + 8000));
@@ -1115,14 +1115,14 @@ static void test_ota_resumable(void)
     while (host_ota.needs < 60) {  // 60 * 80 = 4800 B -> page 0 complete, page 1 started
         run(200);
     }
+    sn->battery_mv = 1750;
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1750);
+    // Hysteresis: 1900 mV >= OTA_MIN_MV (1800) but < OTA_MIN_MV + 150 (1950) -> still deferred!
     sn->battery_mv = 1900;
-    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1900);
-    // Hysteresis: 2100 mV >= OTA_MIN_MV (2000) but < OTA_MIN_MV + 150 (2150) -> still deferred!
-    sn->battery_mv = 2100;
     stage_and_press();
-    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 2100);
-    // Recover above 2150 mV: resumes from page 1 (offset 4096), skipping page 0 (0 erases for page 0)
-    sn->battery_mv = 2200;
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1900);
+    // Recover above 1950 mV: resumes from page 1 (offset 4096), skipping page 0 (0 erases for page 0)
+    sn->battery_mv = 2000;
     uint32_t erases_before = sn->flash_erases;
     int needs_before = host_ota.needs;
     stage_and_press();
@@ -1693,7 +1693,7 @@ static void test_battery_led(void)
     run(350);
     pair(false);
     run(15000);
-    sn->battery_mv = 1900;
+    sn->battery_mv = 1750;
     CHECK(stage() == 0);
     line_t refused = {"battery low", sn_len};
     short_press();

@@ -144,7 +144,7 @@
        DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO) | DIO_BIT(BOARD_CLIMATE_PWR_DIO)))
 #endif
 #ifndef OTA_MIN_MV
-#define OTA_MIN_MV 2000  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
+#define OTA_MIN_MV 1800  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
 #endif
 #define OTA_BAT_HYSTERESIS_MV 150u  // after a battery defer, require OTA_MIN_MV + 150 mV before resuming (#134)
 // The battery under load (#75, docs/design/low-battery.md): an old coin cell reads ~2.9 V at rest and sags hundreds of mV
