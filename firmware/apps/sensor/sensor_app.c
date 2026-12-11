@@ -132,10 +132,6 @@
 #define CONFIRM_MS           60000  // an OTA image that runs this long confirms itself (docs/design/ota.md)
 #define OTA_WINDOW_MS        (5u * 60 * 1000)
 #define OTA_POLL_EVERY_MS    10000  // in the window: an update staged after the press is still found within this
-#ifndef BOARD_BOOT_LOW_BAT_MV
-#define BOARD_BOOT_LOW_BAT_MV 2590  // stock 0x53 (83/32 V = 2.59 V): 5 x 200 ms low-battery blink at boot
-#endif
-#define BOOT_LOW_BAT_MV BOARD_BOOT_LOW_BAT_MV
 #if OWS_SENSOR_CONSOLE
 #define DIO_BIT(d) ((d) >= 0 && (d) < 32 ? (1u << ((d) & 31)) : 0u)
 #define WATCH_DIOS                                                                                                  \
@@ -1336,7 +1332,9 @@ static void report_leak_state(sensor_app_t *a)
 {
     sync_leak_fields(a);
     if (a->sensor.state == SENSOR_JOINED) {
-        led_blink(a, 100, 1);
+        if (!a->sensor.low_battery) {
+            led_blink(a, 100, 1);
+        }
         sensor_leak(&a->sensor, a->sensor.leak[0] != 0, a->sensor.leak[1] != 0, a->sensor.leak[2] != 0, a->now_ms);
     }
 }
@@ -1388,7 +1386,11 @@ static void on_input(sensor_app_t *a, int input, bool level)
         a->button_down_ms = a->in[INPUT_BUTTON].since;
         a->long_press_done = false;
     } else if (!a->long_press_done && a->in[INPUT_BUTTON].since - a->button_down_ms <= SHORT_PRESS_MAX_MS) {
-        led_blink(a, 100, 1);
+        if (a->sensor.low_battery || chip_battery_mv() < eff_ota_min_mv(a)) {
+            led_blink(a, 50, 3);
+        } else {
+            led_blink(a, 100, 1);
+        }
 #if OWS_SENSOR_CONSOLE
         uart_puts("button short\r\n");
 #endif
@@ -1983,14 +1985,28 @@ void sensor_app_init(sensor_app_t *a)
         }
     }
     if (board_battery()) {
+        uint8_t rst = chip_reset_source();
+        bool cold_boot = (rst == CHIP_RESET_PWR_ON || rst == CHIP_RESET_PIN);
+        uint32_t boot_mv = chip_battery_mv();
         if (brownout) {
             // Supply brownout (#159): do not blink the ~3.5 mA LED or immediately TX, or a weak cell
             // will collapse below BOD again and loop forever blinking red.
-        } else if (chip_battery_mv() <= BOOT_LOW_BAT_MV || (board_expects_mac() && !got_mac)) {
+        } else if (board_expects_mac() && !got_mac) {
             led_blink(a, 200, 5);
+        } else if (boot_mv < eff_ota_min_mv(a)) {
+            // Below absolute operating floor (default 1800 mV): only give a brief low-energy
+            // 5 x 50 ms warning on cold power-on (human inserted a dead cell); stay dark on
+            // unattended software/OTA/watchdog resets so the LED never drains the battery.
+            if (cold_boot) {
+                led_blink(a, 50, 5);
+            }
         } else if (!a->confirmed) {
-            led_blink(a, 250, 3);
-        } else {
+            // OTA first boot: skip the 3-blink LED if below low_bat_warn_mv so the rail
+            // does not sag right before the confirmation RF TX.
+            if (boot_mv >= eff_low_bat_warn_mv(a)) {
+                led_blink(a, 250, 3);
+            }
+        } else if (cold_boot) {
             led_blink(a, 250, 1);
         }
     } else {

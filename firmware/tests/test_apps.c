@@ -1602,11 +1602,16 @@ static void test_battery_led(void)
     check_blinks(sn, 250, 1);
     CHECK(gw->led[0]);
 
-    // 2. Low-battery boot (<= 2.59 V) and missing-CCFG-MAC boot: 5 x 200 ms error blink.
+    // 2. 2500 mV is above the 1800 mV floor -> normal single boot blink (no 5-flash drain);
+    //    below 1800 mV on cold boot -> brief 5 x 50 ms dead-battery warning; missing CCFG MAC -> 5 x 200 ms.
     sn->battery_mv = 2500;
     host_boot(sn);
     run(80);
-    check_blinks(sn, 200, 5);
+    check_blinks(sn, 250, 1);
+    sn->battery_mv = 1750;
+    host_boot(sn);
+    run(20);
+    check_blinks(sn, 50, 5);
     sn->battery_mv = 3000;
     sn->has_mac = true;
     memset(sn->mac, 0xFF, 8);
@@ -3254,17 +3259,33 @@ static void test_brownout_boot_suppression(void)
     run(4000);
     CHECK(sensor_app.bat_debug_sec == 60);
 
-    // 1. Cold power-on with low battery: 5-blink red LED, boot 0xC4 scheduled, bat_debug in 5 s.
+    // 1. Cold power-on at 2400 mV (>= 1800 mV operating floor): single normal boot blink (NOT 5-flash),
+    //    boot 0xC4 scheduled, bat_debug in 5 s.
     sn->battery = true;
     sn->battery_mv = 2400;
     sn->reset_source = CHIP_RESET_PWR_ON;
     host_boot(sn);
-    CHECK(sensor_app.led_edges > 0);
+    CHECK(sensor_app.led_edges == 1);
     CHECK(sn->led[BOARD_LED_OK]);
     CHECK(sensor_app.sensor.info_pending);
     CHECK(sensor_app.next_bat_debug_ms == sensor_app.now_ms + 5000u);
 
+    // 1b. Cold power-on below 1800 mV floor (dead cell inserted by user): brief 5 x 50 ms warning.
+    sn->battery_mv = 1750;
+    sn->reset_source = CHIP_RESET_PWR_ON;
+    host_boot(sn);
+    CHECK(sensor_app.led_edges == 9);
+    CHECK(sensor_app.led_half_ms == 50);
+    CHECK(sn->led[BOARD_LED_OK]);
+
+    // 1c. Unattended SYSRESET (e.g. OTA reboot) below 1800 mV floor or low battery: stay dark (0 blinks).
+    sn->reset_source = CHIP_RESET_SYSRESET;
+    host_boot(sn);
+    CHECK(sensor_app.led_edges == 0);
+    CHECK(!sn->led[BOARD_LED_OK]);
+
     // 2. Brownout reset (VDDS) with low battery: no LED, no boot 0xC4, bat_debug deferred by 60 s, zero TX for 10 s.
+    sn->battery_mv = 2400;
     sn->reset_source = CHIP_RESET_VDDS;
     host_boot(sn);
     CHECK(sensor_app.led_edges == 0);
