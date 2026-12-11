@@ -1588,7 +1588,7 @@ static void check_blinks(host_dev_t *d, uint32_t half_ms, int count)
 
 static void test_battery_led(void)
 {
-    // 1. Normal boot on battery sensor: 1 x 250 ms blink; mains gateway keeps OK LED steadily on.
+    // 1. Normal boot on battery sensor: 1 x 100 ms blink; mains gateway keeps OK LED steadily on.
     host_reset();
     n_got = sn_len = 0;
     host_rx_init(&host_rx);
@@ -1597,27 +1597,29 @@ static void test_battery_led(void)
     sn->battery = true;
     host_boot(gw);
     host_boot(sn);
-    run(100);
+    run(40);
     CHECK(gw->led[0]);
-    check_blinks(sn, 250, 1);
+    check_blinks(sn, 100, 1);
     CHECK(gw->led[0]);
 
-    // 2. 2500 mV is above the 1800 mV floor -> normal single boot blink (no 5-flash drain);
-    //    below 1800 mV on cold boot -> brief 5 x 50 ms dead-battery warning; missing CCFG MAC -> 5 x 200 ms.
+    // 2. Standardized 100 ms blink codes on cold boot:
+    //    2500 mV (>= 1800 mV floor) -> 1 x 100 ms normal boot;
+    //    1750 mV (< 1800 mV floor) -> 2 x 100 ms low-battery warning;
+    //    missing CCFG MAC -> 5 x 100 ms hardware fault.
     sn->battery_mv = 2500;
     host_boot(sn);
-    run(80);
-    check_blinks(sn, 250, 1);
+    run(40);
+    check_blinks(sn, 100, 1);
     sn->battery_mv = 1750;
     host_boot(sn);
-    run(20);
-    check_blinks(sn, 50, 5);
+    run(40);
+    check_blinks(sn, 100, 2);
     sn->battery_mv = 3000;
     sn->has_mac = true;
     memset(sn->mac, 0xFF, 8);
     host_boot(sn);
-    run(80);
-    check_blinks(sn, 200, 5);
+    run(40);
+    check_blinks(sn, 100, 5);
     sn->has_mac = false;
     host_boot(sn);
     run(350);
@@ -1643,18 +1645,18 @@ static void test_battery_led(void)
     CHECK(!sn->led[0] && sensor_app.sensor.state == SENSOR_IDLE);
     CHECK(!strstr(sn_text + mid_from, "button short") && !strstr(sn_text + mid_from, "button long"));
 
-    // 5. While-held 3.04 s pairing trigger (without releasing button!) + 3 x 100 ms blink on join failure.
+    // 5. While-held 3.04 s pairing trigger (3 x 100 ms) + 4 x 100 ms blink on join failure.
     host_input(sn, INPUT_BUTTON, true);
     run(2900);
     CHECK(!sn->led[0] && sensor_app.sensor.state == SENSOR_IDLE);
     run(200);  // t = 3100 ms from press, button STILL held down
     CHECK(sensor_app.sensor.state != SENSOR_IDLE);
-    check_blinks(sn, 400, 3);
+    check_blinks(sn, 100, 3);
     host_input(sn, INPUT_BUTTON, false);
     line_t failed = {"join failed", mid_from};
     CHECK(host_run_until(sensor_said, &failed, 15000));
     run(30);
-    check_blinks(sn, 100, 3);
+    check_blinks(sn, 100, 4);
 
     // 6. Gateway scan-mode LED (300 ms toggle while HOST_SET_SCAN = 1, steady ON when scan ends).
     handshake();
@@ -1690,8 +1692,8 @@ static void test_battery_led(void)
     run(600000);
     CHECK(!sn->led[0]);
 
-    // 8. OTA blink patterns on battery sensor: 5 x 200 ms on low-battery refusal, 2 x 100 ms on accept,
-    //    and 3 x 250 ms on unconfirmed probation boot after OTA reset.
+    // 8. OTA blink patterns on battery sensor (standardized 100 ms): no extra LED drain on low-battery
+    //    deferral, 3 x 100 ms on accept, and 3 x 100 ms on unconfirmed probation boot (healthy battery).
     boot_ota_world(GW_FLAG_OTA);
     sn->battery = true;
     host_boot(sn);
@@ -1703,19 +1705,19 @@ static void test_battery_led(void)
     line_t refused = {"battery low", sn_len};
     short_press();
     CHECK(host_run_until(sensor_said, &refused, 5000));
-    run(50);
-    check_blinks(sn, 200, 5);
+    run(500);
+    CHECK(!sn->led[0] && sensor_app.led_edges == 0);
 
     sn->battery_mv = 3000;
     CHECK(stage() == 0);
     line_t taken = {"taken", sn_len};
     short_press();
     CHECK(host_run_until(sensor_said, &taken, 5000));
-    CHECK(sn->led[0]);  // 2 x 100 ms accept blink started
+    CHECK(sn->led[0]);  // 3 x 100 ms accept blink started
     CHECK(ota_result(120000) == OTA_DONE_OK);
-    run(100);  // booted into unconfirmed slot B: 3 x 250 ms blink
+    run(40);  // booted into unconfirmed slot B: 3 x 100 ms blink
     CHECK(sn->slot == 1 && !sensor_app.confirmed);
-    check_blinks(sn, 250, 3);
+    check_blinks(sn, 100, 3);
 }
 
 static void test_sniffer_max_frame(void)
@@ -3270,12 +3272,12 @@ static void test_brownout_boot_suppression(void)
     CHECK(sensor_app.sensor.info_pending);
     CHECK(sensor_app.next_bat_debug_ms == sensor_app.now_ms + 5000u);
 
-    // 1b. Cold power-on below 1800 mV floor (dead cell inserted by user): brief 5 x 50 ms warning.
+    // 1b. Cold power-on below 1800 mV floor (dead cell inserted by user): brief 2 x 100 ms warning.
     sn->battery_mv = 1750;
     sn->reset_source = CHIP_RESET_PWR_ON;
     host_boot(sn);
-    CHECK(sensor_app.led_edges == 9);
-    CHECK(sensor_app.led_half_ms == 50);
+    CHECK(sensor_app.led_edges == 3);
+    CHECK(sensor_app.led_half_ms == 100);
     CHECK(sn->led[BOARD_LED_OK]);
 
     // 1c. Unattended SYSRESET (e.g. OTA reboot) below 1800 mV floor or low battery: stay dark (0 blinks).
