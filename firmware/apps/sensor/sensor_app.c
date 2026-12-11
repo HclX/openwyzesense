@@ -121,8 +121,9 @@
 #define LEAK_PULSE_SETTLE_MS 10u     // settle delay after raising DIO7 before sampling leak/probe pins
 #define MIN_HEARTBEAT_SEC    30u     // minimum runtime heartbeat override (30 s)
 #define MAX_HEARTBEAT_SEC    18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
-#define MIN_LOW_BAT_WARN_MV  1900u
+#define MIN_LOW_BAT_WARN_MV  1800u
 #define MAX_LOW_BAT_WARN_MV  3200u
+#define MIN_OTA_MIN_MV       1800u
 #define MAX_OTA_MIN_MV       3000u
 #define MIN_BAT_DEBUG_SEC    30u
 #define MAX_BAT_DEBUG_SEC    3600u
@@ -229,7 +230,7 @@ static uint32_t eff_low_bat_clear_mv(const sensor_app_t *a)
 
 static uint32_t eff_ota_min_mv(const sensor_app_t *a)
 {
-    return a->ota_min_mv > OTA_MIN_MV ? (uint32_t)a->ota_min_mv : (uint32_t)OTA_MIN_MV;
+    return a->ota_min_mv ? (uint32_t)a->ota_min_mv : (uint32_t)OTA_MIN_MV;
 }
 
 static uint32_t eff_bat_debug_ms(const sensor_app_t *a)
@@ -387,7 +388,7 @@ static void restore_cfg(sensor_app_t *a)
         uint16_t bd = (uint16_t)(e[6] | ((uint16_t)e[7] << 8));
         a->heartbeat_sec = (hb >= MIN_HEARTBEAT_SEC && hb <= MAX_HEARTBEAT_SEC) ? hb : 0;
         a->low_bat_warn_mv = (lb >= MIN_LOW_BAT_WARN_MV && lb <= MAX_LOW_BAT_WARN_MV) ? lb : 0;
-        a->ota_min_mv = (om >= OTA_MIN_MV && om <= MAX_OTA_MIN_MV) ? om : 0;
+        a->ota_min_mv = (om >= MIN_OTA_MIN_MV && om <= MAX_OTA_MIN_MV) ? om : 0;
         a->bat_debug_sec = (bd >= MIN_BAT_DEBUG_SEC && bd <= MAX_BAT_DEBUG_SEC) ? bd : 0;
         a->sensor.cfg.heartbeat_ms = a->heartbeat_sec ? (uint32_t)a->heartbeat_sec * 1000u : 0u;
     }
@@ -1131,7 +1132,7 @@ static uint8_t cfg_set_cmd(sensor_app_t *a, const uint8_t *data, uint8_t len, bo
                 if (sz != OWS_TLV_SZ_0 && sz != OWS_TLV_SZ_2) {
                     return OWS_CMD_BAD_ARG;
                 }
-                st.ota_min_mv = sz == OWS_TLV_SZ_0 ? 0u : clamp_u16(get_be16(val), OTA_MIN_MV, MAX_OTA_MIN_MV);
+                st.ota_min_mv = sz == OWS_TLV_SZ_0 ? 0u : clamp_u16(get_be16(val), MIN_OTA_MIN_MV, MAX_OTA_MIN_MV);
                 break;
             case OWS_CFG_HEARTBEAT_SEC:
                 if (sz != OWS_TLV_SZ_0 && sz != OWS_TLV_SZ_2) {

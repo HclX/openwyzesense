@@ -2866,7 +2866,7 @@ static void test_ows_sensor_cfg(void)
     CHECK(sensor_app.heartbeat_sec == 300 && sensor_app.low_bat_warn_mv == 2100 && sensor_app.ota_min_mv == 2600 &&
           sensor_app.bat_debug_sec == 60);
 
-    // 4. Clamping: heartbeat_sec=60000 -> 18000 (5 h < 6 h TTL), ota_min_mv=1500 -> OTA_MIN_MV (never below floor).
+    // 4. Clamping: heartbeat_sec=60000 -> 18000 (5 h < 6 h TTL), ota_min_mv=1500 -> MIN_OTA_MIN_MV (1800 mV floor).
     const uint8_t clamp_buf[] = {
         OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC), 0xEA, 0x60,  // 60000 s
         OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV),    0x05, 0xDC,  // 1500 mV
@@ -2878,11 +2878,11 @@ static void test_ows_sensor_cfg(void)
     run(4000);
     const pkt_t *rc = find_cmd_rsp(pk0, 13, OWS_CMD_CFG_SET);
     CHECK(rc && rc->p[19] == OWS_CMD_OK && rc->p[20] == 6);
-    CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 2000);
-    // Verify BE echo in 0xC7: 18000 = 0x4650, 2000 = 0x07D0
+    CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 1800);
+    // Verify BE echo in 0xC7: 18000 = 0x4650, 1800 = 0x0708
     CHECK(rc && rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 &&
           rc->p[23] == 0x50);
-    CHECK(rc && rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
+    CHECK(rc && rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0x08);
 
     // 5. CFG_GET reads back effective BE values + returns size_code=0 for unknown ID 61.
     const uint8_t get_ids[] = {OWS_CFG_TYPE, OWS_CFG_PULL, OWS_CFG_HEARTBEAT_SEC, 61};
@@ -2899,8 +2899,8 @@ static void test_ows_sensor_cfg(void)
           rg->p[27] == 0x50);
     CHECK(rg && rg->p[28] == OWS_TLV_HDR(OWS_TLV_SZ_0, 61));
 
-    // 6. Low battery refuses CFG_SET that modifies flash.
-    sn->battery_mv = 1900;
+    // 6. Low battery refuses CFG_SET that modifies flash (below current eff_ota_min_mv = 1800 mV).
+    sn->battery_mv = 1750;
     const uint8_t lb_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_INVERT), 0};
     const pkt_t *qlb = queue_sensor_cmd(15, OWS_CMD_CFG_SET, 0, lb_buf, (uint8_t)sizeof lb_buf);
     CHECK(qlb && qlb->p[1] == GW_CCFG_OK);
