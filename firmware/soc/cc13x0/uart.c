@@ -26,6 +26,7 @@ static volatile uint32_t rx_head, rx_tail;
 static HwiP_Struct uart_hwi;
 static volatile bool uart_on;
 static bool tx_stalled;
+static int uart_rx_dio = -1, uart_tx_dio = -1;
 
 static void uart_isr(uintptr_t arg)
 {
@@ -49,6 +50,8 @@ void uart_init(int rx_dio, int tx_dio)
     rx_head = 0;
     rx_tail = 0;
     tx_stalled = false;
+    uart_rx_dio = rx_dio;
+    uart_tx_dio = tx_dio;
     uart_on = true;
     Power_setDependency(PowerCC26XX_PERIPH_UART0);
     // Whatever a CPU-only reset (a debugger's, chip_reset) left in the UART: once it was enabled with a baud divisor
@@ -129,6 +132,15 @@ void uart_sleep(void)
         rx_head = 0;
         rx_tail = 0;
         tx_stalled = false;
+        // Park UART pads Hi-Z so an unpowered USB-UART adapter or floating pad cannot sink/leak current in standby.
+        uint32_t park = IOC_CURRENT_2MA | IOC_STRENGTH_AUTO | IOC_NO_IOPULL | IOC_SLEW_DISABLE | IOC_HYST_DISABLE |
+                        IOC_NO_EDGE | IOC_INT_DISABLE | IOC_IOMODE_NORMAL | IOC_NO_WAKE_UP | IOC_INPUT_DISABLE;
+        if (uart_rx_dio >= 0) {
+            IOCPortConfigureSet((uint32_t)uart_rx_dio, IOC_PORT_GPIO, park);
+        }
+        if (uart_tx_dio >= 0) {
+            IOCPortConfigureSet((uint32_t)uart_tx_dio, IOC_PORT_GPIO, park);
+        }
         Power_releaseDependency(PowerCC26XX_PERIPH_UART0);
     }
     HwiP_restore(key);

@@ -70,3 +70,12 @@ bool nv_page_open(nvstore_t *nv)
     nv->ctx = NULL;
     return nv_open(nv);
 }
+
+bool nv_page_open_ro(nvstore_t *nv)
+{
+    nv->page = (const uint8_t *)NV_FLASH_ADDR;
+    nv->program = program;
+    nv->erase = erase;
+    nv->ctx = NULL;
+    return nv_open_readonly(nv);
+}

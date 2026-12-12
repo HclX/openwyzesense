@@ -726,7 +726,7 @@ static void test_shtc3_codec(void)
 static void test_awaiting_frame_failsafe(void)
 {
     sensor_t s;
-    sensor_config_t cfg = {SENSOR_LEAK_V2, "77TEST01", 0, {0}, 0, 0, 0};
+    sensor_config_t cfg = {SENSOR_LEAK_V2, MAC8("77TEST01"), 0, {0}, 0, 0, 0};
     sensor_io_t io = {0};
     sensor_init(&s, &cfg, &io);
     sensor_restore(&s, 0x1234, 0x1111, 0x2222, 1, 1000);
@@ -749,6 +749,63 @@ static void test_awaiting_frame_failsafe(void)
     sensor_tick(&s, 2500);
     CHECK(!s.awaiting_frame);
     CHECK(!sensor_listening(&s));
+
+    // Case 3: sensor_abort_rx() immediately drops any wedged listening state (ACK wait, frame wait, or scan).
+    s.awaiting_ack = true;
+    s.retry_at = 999999;
+    CHECK(sensor_listening(&s));
+    sensor_abort_rx(&s, 3000);
+    CHECK(!sensor_listening(&s) && !s.awaiting_ack && !s.awaiting_frame);
+
+    s.state = SENSOR_SCANNING;
+    CHECK(sensor_listening(&s));
+    sensor_abort_rx(&s, 3100);
+    CHECK(!sensor_listening(&s) && s.state == SENSOR_IDLE);
+}
+
+// Battery reliability: overdue info_pending / debug_pending must not force sensor_next_event() == now (100% CPU spin)
+// while sensor_tick() cannot dispatch them (active OTA, ACK wait, pending step, or queued report).
+static void test_aux_pending_no_busy_spin(void)
+{
+    static const sensor_io_t io = {.tx = on_tx};
+    sensor_config_t cfg = {SENSOR_CONTACT_V1, MAC8("77SPIN01"), 0, {0}, 0, 0, 0};
+    sensor_t s;
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x1234, 0x1111, 0x2222, 1, 1000);
+
+    s.info_pending = true;
+    s.info_at = 2000;
+    s.debug_pending = true;
+    s.debug_at = 2000;
+
+    // 1. Active OTA with next step at 2150: must sleep until 2150, not spin at 2050.
+    s.ota.active = true;
+    s.step_armed = true;
+    s.step_at = 2150;
+    CHECK(sensor_next_event(&s, 2050) == 2150);
+    s.ota.active = false;
+    s.step_armed = false;
+
+    // 2. Awaiting ACK with retry at 2300: must sleep until 2300, not spin at 2050.
+    s.awaiting_ack = true;
+    s.retry_at = 2300;
+    CHECK(sensor_next_event(&s, 2050) == 2300);
+    s.awaiting_ack = false;
+
+    // 3. Queued report waiting for step at 2180: must sleep until 2180, not spin at 2050.
+    s.n_queued = 1;
+    s.step_armed = true;
+    s.step_at = 2180;
+    CHECK(sensor_next_event(&s, 2050) == 2180);
+    s.n_queued = 0;
+    s.step_armed = false;
+
+    // 4. Once idle, sensor_next_event() wakes immediately at 2050 and sensor_tick() dispatches debug_pending.
+    s.info_pending = false;
+    CHECK(sensor_next_event(&s, 2050) == 2050);
+    n_sent = 0;
+    sensor_tick(&s, 2050);
+    CHECK(!s.debug_pending && n_sent == 1);
 }
 
 int main(int argc, char **argv)
@@ -782,6 +839,7 @@ int main(int argc, char **argv)
     test_leak_v2();
     test_shtc3_codec();
     test_awaiting_frame_failsafe();
+    test_aux_pending_no_busy_spin();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {

@@ -29,6 +29,11 @@ typedef struct {
 // Finds the end of the records (formats the page if it is not in our OWNV format).
 bool nv_open(nvstore_t *nv);
 
+// Opens an existing OWNV page without erasing or compacting (safe on brownout / low-battery boots).
+// Returns false if the page is not in OWNV format. A dirty tail sets nv->end = NV_PAGE_SIZE so compaction is deferred
+// until a later write.
+bool nv_open_readonly(nvstore_t *nv);
+
 // The valid record (item, sub): its data and length; NULL if none.
 const uint8_t *nv_find(const nvstore_t *nv, uint16_t item, uint16_t sub, uint16_t *len);
 

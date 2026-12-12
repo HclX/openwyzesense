@@ -1220,7 +1220,18 @@ static void secure_frame(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t 
     uint32_t ctr;
     gw_session_t *x = session_of(gw, src);
     if (!x) {
-        queue_ours(gw, src, resync, sizeof resync);
+        if (gw->have_net_key) {
+            bool has_ours = false;
+            for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+                if (gw->pending[i].used && gw->pending[i].dst == src && gw->pending[i].kind == PEND_OURS) {
+                    has_ours = true;
+                    break;
+                }
+            }
+            if (!has_ours) {
+                queue_ours(gw, src, resync, sizeof resync);
+            }
+        }
         return;
     }
     if (!sl_open(x->key, SL_UP, pt, n, inner, &len, &ctr) || ctr <= x->rx_ctr || !len ||

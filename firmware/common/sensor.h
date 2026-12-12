@@ -220,5 +220,8 @@ void sensor_tick(sensor_t *s, uint32_t now_ms);
 // an ACK, and while awaiting an announced frame; the radio can sleep the rest of the time.
 bool sensor_listening(const sensor_t *s);
 
+// Hard failsafe: abandons any stuck RX/handshake wait so sensor_listening(s) immediately becomes false.
+void sensor_abort_rx(sensor_t *s, uint32_t now_ms);
+
 // When sensor_tick has something to do next (ms; now_ms + 0xFFFFFFFF/2 if nothing): the time to wake up.
 uint32_t sensor_next_event(const sensor_t *s, uint32_t now_ms);
