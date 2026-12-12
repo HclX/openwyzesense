@@ -89,6 +89,7 @@ void host_boot(host_dev_t *d)
     d->radio_ready = d->rx_on = false;
     d->rx_head = d->rx_tail = 0;
     d->in_head = d->in_tail = 0;
+    d->zero_waits = d->max_zero_waits = 0;
     d->reset_pending = false;
     d->in_sbl = false;
     d->event_invert = false;
@@ -208,6 +209,13 @@ static void step(host_dev_t *d)
     }
     if (!d->booted) {
         return;
+    }
+    if (wait == 0) {
+        if (++d->zero_waits > d->max_zero_waits) {
+            d->max_zero_waits = d->zero_waits;
+        }
+    } else {
+        d->zero_waits = 0;
     }
     if (wait > MAX_WAIT_MS) {
         wait = MAX_WAIT_MS;
@@ -569,6 +577,12 @@ bool nv_page_open(nvstore_t *nv)
 {
     host_nv(cur, nv);
     return nv_open(nv);
+}
+
+bool nv_page_open_ro(nvstore_t *nv)
+{
+    host_nv(cur, nv);
+    return nv_open_readonly(nv);
 }
 
 // --- radio ---

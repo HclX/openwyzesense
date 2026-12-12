@@ -129,7 +129,12 @@ bool radio_init(void)
     if (!rf) {
         return false;
     }
-    return fs_run_ok();
+    if (!fs_run_ok()) {
+        RF_close(rf);
+        rf = NULL;
+        return false;
+    }
+    return true;
 }
 
 // Close and reopen the RF handle so PRCM_DOMAIN_RFCORE powers down and reloads CMD_PROP_RADIO_DIV_SETUP + patches
@@ -146,6 +151,9 @@ static bool radio_reopen(void)
 bool radio_rx_start(void)
 {
     rx_wanted = true;
+    if (!rf) {
+        return false;
+    }
     if (rx_on && !rx_ended) {
         return true;
     }
@@ -183,7 +191,8 @@ static bool rx_wait_ended(uint32_t max_us)
 // before escalating to hard CMD_ABORT (which can wedge the sl_longrange demodulator if it lands mid-FCS).
 static bool rx_stop_ended(void)
 {
-    if (!rx_on) {
+    if (!rf || !rx_on) {
+        rx_on = false;
         return true;
     }
     RF_cancelCmd(rf, rx_cmd, 1);  // 1: stop gracefully
@@ -200,7 +209,12 @@ static bool rx_stop_ended(void)
 void radio_rx_stop(void)
 {
     rx_wanted = false;
-    (void)rx_stop_ended();
+    if (!rx_stop_ended() || rx_aborted || rf_error) {
+        // A wedged RX command or aborted RF core must never remain powered in continuous RX (~6 mA coin-cell drain).
+        if (!radio_reopen()) {
+            chip_reset();
+        }
+    }
 }
 
 // #85 / #104: verify the receiver is alive without disrupting an actively receiving radio. When quiet, run a graceful
@@ -284,7 +298,7 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     static uint8_t tx_buf[2 + RADIO_MAX_FRAME];
     uint16_t phr = (uint16_t)(1u << 11 | (len + 4));
     bool ok;
-    if (len > RADIO_MAX_FRAME) {
+    if (!rf || len > RADIO_MAX_FRAME) {
         return false;
     }
     tx_buf[0] = (uint8_t)phr;
@@ -349,7 +363,9 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
         ok = false;
     }
     if (rx_aborted || rf_error) {
-        (void)radio_reopen();
+        if (!radio_reopen()) {
+            chip_reset();
+        }
     }
     return radio_rx_start() && ok;
 }

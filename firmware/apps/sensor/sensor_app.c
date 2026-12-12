@@ -113,24 +113,26 @@
 #ifndef BOARD_HAS_PULSE
 #define BOARD_HAS_PULSE BOARD_HAS_PROBE
 #endif
-#define CLIMATE_SAMPLE_MS    27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
-#define PIR_TX_BLANK_MS      2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX (0x2a78 -> 0x12e70)
-#define MAX_DEBOUNCE_MS      5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
-#define MIN_PULSE_MS         500u    // minimum periodic front-end enable (DIO7) sampling period
-#define MAX_PULSE_MS         60000u
-#define LEAK_PULSE_SETTLE_MS 10u     // settle delay after raising DIO7 before sampling leak/probe pins
-#define MIN_HEARTBEAT_SEC    30u     // minimum runtime heartbeat override (30 s)
-#define MAX_HEARTBEAT_SEC    18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
-#define MIN_LOW_BAT_WARN_MV  1900u
-#define MAX_LOW_BAT_WARN_MV  3200u
-#define MAX_OTA_MIN_MV       3000u
-#define MIN_BAT_DEBUG_SEC    30u
-#define MAX_BAT_DEBUG_SEC    3600u
-#define SHORT_PRESS_MAX_MS   1000   // short press (40..1000 ms): check-in + 5-min OTA window
-#define LONG_PRESS_MS        3040   // stock Ssf_buttonClockCb: 40 ms debounce + 300 x 10 ms ticks while held
-#define CONFIRM_MS           60000  // an OTA image that runs this long confirms itself (docs/design/ota.md)
-#define OTA_WINDOW_MS        (5u * 60 * 1000)
-#define OTA_POLL_EVERY_MS    10000  // in the window: an update staged after the press is still found within this
+#define CLIMATE_SAMPLE_MS     27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
+#define PIR_TX_BLANK_MS       2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX (0x2a78 -> 0x12e70)
+#define MAX_DEBOUNCE_MS       5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
+#define MIN_PULSE_MS          500u    // minimum periodic front-end enable (DIO7) sampling period
+#define MAX_PULSE_MS          60000u
+#define LEAK_PULSE_SETTLE_MS  10u     // settle delay after raising DIO7 before sampling leak/probe pins
+#define MIN_HEARTBEAT_SEC     30u     // minimum runtime heartbeat override (30 s)
+#define MAX_HEARTBEAT_SEC     18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
+#define MIN_LOW_BAT_WARN_MV   1900u
+#define MAX_LOW_BAT_WARN_MV   3200u
+#define MAX_OTA_MIN_MV        3000u
+#define MIN_BAT_DEBUG_SEC     30u
+#define MAX_BAT_DEBUG_SEC     3600u
+#define MAX_BAT_DEBUG_BACK_MS 3600000u  // max offline backoff (1 h) for unsecured 0xC5 bat_debug
+#define MAX_RX_ON_MS          45000u    // hard battery safety ceiling on continuous RX (> 30 s JOIN_TIMEOUT_MS)
+#define SHORT_PRESS_MAX_MS    1000      // short press (40..1000 ms): check-in + 5-min OTA window
+#define LONG_PRESS_MS         3040      // stock Ssf_buttonClockCb: 40 ms debounce + 300 x 10 ms ticks while held
+#define CONFIRM_MS            60000     // an OTA image that runs this long confirms itself (docs/design/ota.md)
+#define OTA_WINDOW_MS         (5u * 60 * 1000)
+#define OTA_POLL_EVERY_MS     10000  // in the window: an update staged after the press is still found within this
 #ifndef BOARD_BOOT_LOW_BAT_MV
 #define BOARD_BOOT_LOW_BAT_MV 2590  // stock 0x53 (83/32 V = 2.59 V): 5 x 200 ms low-battery blink at boot
 #endif
@@ -548,6 +550,11 @@ static void pulse_prepare(sensor_app_t *a)
             a->event_pulse_at = a->now_ms + LEAK_PULSE_SETTLE_MS;
             a->event_powered = true;
             input_set_event_power(true);
+#if BOARD_HAS_PROBE
+            if (input_present(INPUT_PROBE_PRESENT) && input_present(INPUT_PROBE_EVENT)) {
+                input_set_probe_enabled(a->in[INPUT_PROBE_PRESENT].level);
+            }
+#endif
         }
     } else if (a->event_pulse_active && !a->event_pulse_settled && (int32_t)(a->now_ms - a->event_pulse_at) >= 0) {
         a->event_pulse_settled = true;
@@ -685,8 +692,14 @@ static void on_joined(void *ctx, bool ok)
 #if OWS_SENSOR_CONSOLE
     uart_puts(m);
 #endif
-    if (!ok && a->was.active) {  // a re-pairing nobody answered: the network it had
+    if (!ok && a->was.active) {  // a re-pairing nobody answered: the network and secured key it had
         sensor_restore(s, a->was.pan, a->was.coord, a->was.short_addr, a->was.counter, a->now_ms);
+        s->gw_ours = a->was.gw_ours;
+        s->gw_features = a->was.gw_features;
+        if (a->was.sl_have_key) {
+            memcpy(s->sl.key, a->was.sl_key, sizeof s->sl.key);
+            s->sl.have_key = true;
+        }
         save(a);
 #if OWS_SENSOR_CONSOLE
         uart_puts("back on the network it had\r\n");
@@ -1323,6 +1336,12 @@ static void join(sensor_app_t *a)
         a->was.coord = s->coord;
         a->was.short_addr = s->short_addr;
         a->was.counter = s->counter;
+        a->was.gw_ours = s->gw_ours;
+        a->was.gw_features = s->gw_features;
+        a->was.sl_have_key = s->sl.have_key;
+        if (s->sl.have_key) {
+            memcpy(a->was.sl_key, s->sl.key, sizeof a->was.sl_key);
+        }
     } else if (s->state == SENSOR_IDLE) {
         a->was.active = false;
     }
@@ -1921,6 +1940,17 @@ void sensor_app_init(sensor_app_t *a)
 
     memset(a, 0, sizeof *a);
     a->event_pull = INPUT_PULL_DEFAULT;
+    bool brownout = board_battery() && chip_reset_is_brownout(chip_reset_source());
+    if (brownout) {
+        // Supply brownout (#159): drop the 10 s console/UART window at once so the chip enters standby immediately.
+        board_console_sleep();
+    }
+#if !OWS_SENSOR_CONSOLE
+    else if (board_battery()) {
+        // Production battery images compile out the UART console: do not hold DISALLOW_STANDBY / UART0 for 10 s.
+        board_console_sleep();
+    }
+#endif
     boot_running_take_attempt();  // a new OTA image on probation: one of its boots used up
     a->now_ms = clock_now_ms();
     a->next_bat_debug_ms = a->now_ms + 5000u;
@@ -1935,7 +1965,9 @@ void sensor_app_init(sensor_app_t *a)
     sensor_init(&a->sensor, &cfg, &io);
     set_type(&a->sensor, OWS_SENSOR_TYPE);
     read_batmon(a);
-    a->nv_ok = nv_page_open(&a->nv);
+    // Avoid a boot-time 4 KB flash erase (nv_open compaction/format) on a brownout reset or weak coin cell.
+    bool nv_ro = brownout || (board_battery() && a->idle_mv < OTA_MIN_MV);
+    a->nv_ok = nv_ro ? nv_page_open_ro(&a->nv) : nv_page_open(&a->nv);
     if (a->nv_ok) {
         restore_cfg(a);
         restore(a);
@@ -1969,12 +2001,14 @@ void sensor_app_init(sensor_app_t *a)
 #if OWS_SENSOR_CONSOLE
         uart_puts("radio init FAILED\r\n");
 #endif
+        if (board_battery()) {
+            board_console_sleep();
+        }
         board_led(BOARD_LED_ERROR, 1);
         a->halted = true;
         return;
     }
     a->confirmed = boot_running_confirmed();
-    bool brownout = board_battery() && chip_reset_is_brownout(chip_reset_source());
     if (brownout) {
         uint32_t bat_dbg_ms = eff_bat_debug_ms(a);
         if (bat_dbg_ms) {
@@ -1999,6 +2033,14 @@ void sensor_app_init(sensor_app_t *a)
         sensor_status(&a->sensor, a->now_ms);  // an ACK to confirm on
     } else if (a->confirmed && a->joined_at_boot && a->sensor.gw_ours && !brownout) {
         sensor_request_ows_info(&a->sensor, 2000, a->now_ms);
+    }
+}
+
+static void wake_min(uint32_t *wait, uint32_t now, uint32_t target)
+{
+    uint32_t rem = (int32_t)(target - now) > 0 ? target - now : 0;
+    if (rem < *wait) {
+        *wait = rem;
     }
 }
 
@@ -2072,6 +2114,9 @@ uint32_t sensor_app_step(sensor_app_t *a)
             bool v = input_level(INPUT_EVENT);
             a->in[INPUT_EVENT].level = a->in[INPUT_EVENT].seen = v;
             a->in[INPUT_EVENT].since = a->now_ms;
+            if (a->sensor.cfg.type == SENSOR_MOTION_V1 && !v) {
+                sensor_pir(&a->sensor, false, a->now_ms);
+            }
         }
     }
     pulse_prepare(a);
@@ -2090,13 +2135,27 @@ uint32_t sensor_app_step(sensor_app_t *a)
 #if BOARD_HAS_CLIMATE
     climate_step(a);
 #endif
-    sensor_tick(s, a->now_ms);
-    pulse_finish(a);
     uint32_t bat_dbg_ms = eff_bat_debug_ms(a);
     if (bat_dbg_ms && s->state == SENSOR_JOINED && (int32_t)(a->now_ms - a->next_bat_debug_ms) >= 0) {
-        a->next_bat_debug_ms = a->now_ms + bat_dbg_ms;
+        uint32_t next_delay = bat_dbg_ms;
+        if (!a->dbg_sent || s->acks != a->dbg_last_acks) {
+            a->dbg_no_ack_streak = 0;
+            a->dbg_last_acks = s->acks;
+        } else {
+            if (a->dbg_no_ack_streak < 5u) {
+                a->dbg_no_ack_streak++;
+            }
+            uint32_t shifted = bat_dbg_ms << a->dbg_no_ack_streak;
+            next_delay = (shifted < bat_dbg_ms || shifted > MAX_BAT_DEBUG_BACK_MS) ? MAX_BAT_DEBUG_BACK_MS : shifted;
+        }
+        a->dbg_sent = true;
+        a->next_bat_debug_ms = a->now_ms + next_delay;
         send_bat_debug(a, 0);
     }
+    sensor_tick(s, a->now_ms);
+    pulse_finish(a);
+    // Refresh now_ms after blocking radio_tx()/flash ops so sleep calculations and RX ceilings stay accurate.
+    a->now_ms = clock_now_ms();
     // confirmed once it has run a while and, if it was on a network, talked to its gateway (an ACK)
     if (!a->confirmed && a->now_ms >= CONFIRM_MS && (!a->joined_at_boot || s->acks)) {
         a->confirmed = boot_running_confirm();
@@ -2107,6 +2166,18 @@ uint32_t sensor_app_step(sensor_app_t *a)
             sensor_request_ows_info(s, 1500, a->now_ms);
         }
     }
+    // Hard battery failsafe: never allow continuous RX longer than MAX_RX_ON_MS even if a state-machine bug occurs.
+    if (sensor_listening(s)) {
+        if (!a->rx_active) {
+            a->rx_active = true;
+            a->rx_on_since_ms = a->now_ms;
+        } else if (board_battery() && (uint32_t)(a->now_ms - a->rx_on_since_ms) >= MAX_RX_ON_MS) {
+            sensor_abort_rx(s, a->now_ms);
+            a->rx_active = false;
+        }
+    } else {
+        a->rx_active = false;
+    }
     // The receiver only while the sensor expects something (sensor_listening), then sleep until its next event:
     // a frame or a console byte wakes it earlier. A battery board (BOARD_LOW_POWER) is in standby meanwhile.
     if (sensor_listening(s)) {
@@ -2115,46 +2186,34 @@ uint32_t sensor_app_step(sensor_app_t *a)
         radio_rx_stop();
     }
     uint32_t wait = sensor_next_event(s, a->now_ms) - a->now_ms;
-    if (!a->confirmed && a->now_ms < CONFIRM_MS && CONFIRM_MS - a->now_ms < wait) {
-        wait = CONFIRM_MS - a->now_ms;
+    if (a->rx_active && board_battery()) {
+        wake_min(&wait, a->now_ms, a->rx_on_since_ms + MAX_RX_ON_MS);
     }
-    if (a->ota_window && a->ota_window_until - a->now_ms < wait) {
-        wait = a->ota_window_until - a->now_ms;
+    if (!a->confirmed && a->now_ms < CONFIRM_MS) {
+        wake_min(&wait, a->now_ms, CONFIRM_MS);
     }
-    if (a->ota_window && a->next_ota_poll - a->now_ms < wait) {
-        wait = a->next_ota_poll - a->now_ms;
+    if (a->ota_window) {
+        wake_min(&wait, a->now_ms, a->ota_window_until);
+        wake_min(&wait, a->now_ms, a->next_ota_poll);
     }
-    if (a->led_edges && a->led_at - a->now_ms < wait) {
-        wait = a->led_at - a->now_ms;
+    if (a->led_edges) {
+        wake_min(&wait, a->now_ms, a->led_at);
     }
     if (a->event_blanked) {
-        uint32_t rem = (int32_t)(a->event_blank_until - a->now_ms) > 0 ? a->event_blank_until - a->now_ms : 0;
-        if (rem < wait) {
-            wait = rem;
-        }
+        wake_min(&wait, a->now_ms, a->event_blank_until);
     }
 #if BOARD_HAS_PULSE
     if (pulse_mode_can_sleep(a) && (!a->event_powered || (a->event_pulse_active && !a->event_pulse_settled))) {
-        uint32_t rem = (int32_t)(a->event_pulse_at - a->now_ms) > 0 ? a->event_pulse_at - a->now_ms : 0;
-        if (rem < wait) {
-            wait = rem;
-        }
+        wake_min(&wait, a->now_ms, a->event_pulse_at);
     }
 #endif
 #if BOARD_HAS_CLIMATE
     if (a->climate_sampling || climate_want_sample(a)) {
-        uint32_t rem = (int32_t)(a->climate_at - a->now_ms) > 0 ? a->climate_at - a->now_ms : 0;
-        if (rem < wait) {
-            wait = rem;
-        }
+        wake_min(&wait, a->now_ms, a->climate_at);
     }
 #endif
     if (bat_dbg_ms && s->state == SENSOR_JOINED) {
-        if ((int32_t)(a->next_bat_debug_ms - a->now_ms) > 0 && a->next_bat_debug_ms - a->now_ms < wait) {
-            wait = a->next_bat_debug_ms - a->now_ms;
-        } else if ((int32_t)(a->next_bat_debug_ms - a->now_ms) <= 0) {
-            wait = 0;
-        }
+        wake_min(&wait, a->now_ms, a->next_bat_debug_ms);
     }
     return input_wait < wait ? input_wait : wait;
 }

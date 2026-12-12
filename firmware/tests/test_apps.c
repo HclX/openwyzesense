@@ -3264,9 +3264,17 @@ static void test_brownout_boot_suppression(void)
     CHECK(sensor_app.sensor.info_pending);
     CHECK(sensor_app.next_bat_debug_ms == sensor_app.now_ms + 5000u);
 
-    // 2. Brownout reset (VDDS) with low battery: no LED, no boot 0xC4, bat_debug deferred by 60 s, zero TX for 10 s.
+    // 2. Brownout reset (VDDS) with low battery + dirty NV tail:
+    //    - closes 10 s console/UART window immediately (!host_console_awake),
+    //    - performs ZERO flash erases/writes while still restoring joined network & NV_CFG,
+    //    - skips LED blink and boot 0xC4, defers bat_debug by 60 s, and stays silent with RX off.
+    sn->page[HOST_PAGE_SIZE - 1] = 0x55;  // simulate interrupted NV write tail before brownout
+    sn->nv_dirty = false;
     sn->reset_source = CHIP_RESET_VDDS;
     host_boot(sn);
+    CHECK(!host_console_awake(sn));
+    CHECK(!sn->nv_dirty);
+    CHECK(sensor_app.sensor.state == SENSOR_JOINED && sensor_app.bat_debug_sec == 60);
     CHECK(sensor_app.led_edges == 0);
     CHECK(!sn->led[BOARD_LED_OK]);
     CHECK(!sensor_app.sensor.info_pending);
@@ -3275,6 +3283,123 @@ static void test_brownout_boot_suppression(void)
     run(10000);
     CHECK(sn->tx_frames == tx0);
     CHECK(!sn->rx_on);
+    CHECK(sn->max_zero_waits <= 2);
+}
+
+// Battery reliability regressions:
+// 1. Short (< 2 s) PIR pulse during PIR_TX_BLANK_MS clears cleanly instead of sticking active forever.
+// 2. Short-press OTA does not spin the CPU (wait == 0) while info_pending waits behind active OTA.
+// 3. Failed re-pair preserves NV_SENSOR_KEY (sl.have_key) and secured reporting.
+// 4. Battery RX ceiling (MAX_RX_ON_MS) force-recovers a synthetic wedged RX state.
+// 5. Unsecured bat_debug backs off exponentially when the gateway is offline and recovers when ACKed.
+static void test_battery_reliability(void)
+{
+    // 1. Short PIR pulse during 2 s TX blanking must clear after 40 s (no stuck-active 0xAB storm).
+    boot_world();
+    sn->battery = true;
+    host_boot(sn);
+    handshake();
+    CHECK(say("type motion", "ok", 100));
+    pair_as(false, SENSOR_MOTION_V1);
+    run(6000);  // let post-join A1/B0/0xC4 and their 2 s PIR_TX_BLANK_MS finish
+    CHECK(sensor_app.sensor.cfg.type == SENSOR_MOTION_V1 && !sensor_app.sensor.pir.active && !sensor_app.event_blanked);
+
+    size_t pk0 = n_got;
+    host_input(sn, INPUT_EVENT, true);
+    run(100);  // debounce (40 ms) + TX A2(1) -> triggers 2 s PIR_TX_BLANK_MS
+    CHECK(sensor_app.sensor.pir.active && sensor_app.event_blanked);
+    host_input(sn, INPUT_EVENT, false);  // PIR drops LOW while blanked (< 2 s pulse)
+    run(2500);                           // blanking expires: must sync pin_high = false
+    CHECK(!sensor_app.event_blanked && !sensor_app.sensor.pir.pin_high);
+    CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_EVENT, 45000) != NULL);  // A2(0) clear after 40 s
+    run(500);  // finish MAC ACK to A2(0) before sampling idle RX baseline
+    CHECK(!sensor_app.sensor.pir.active && !sensor_app.sensor.pir.pin_high && !sn->rx_on);
+    CHECK(event_alarms(pk0, 1) >= 1 && event_alarms(pk0, 0) >= 1);
+    unsigned tx_after_clear = sn->tx_frames;
+    uint64_t rx_after_clear = host_rx_on_us(sn);
+    run(300000);  // 5 minutes idle: zero 0xAB summaries, zero RX drain
+    CHECK(sn->tx_frames == tx_after_clear);
+    CHECK(host_rx_on_us(sn) == rx_after_clear);
+    CHECK(sn->max_zero_waits <= 2);
+
+    // 2. Short-press OTA on a battery sensor must not busy-spin while info_pending waits behind active OTA.
+    boot_ota_world(GW_FLAG_OTA | GW_FLAG_ANNOUNCE);
+    sn->battery = true;
+    host_boot(sn);
+    pair(false);
+    run(3000);
+    sn->zero_waits = sn->max_zero_waits = 0;
+    stage_and_press();  // opens OTA window + schedules info_pending at +2000 ms
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(sn->max_zero_waits <= 2);
+
+    // 3. Failed re-pair on a secured sensor must preserve NV_SENSOR_KEY and secured reporting.
+    boot_ota_world(GW_FLAG_ANNOUNCE);
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair(false);
+    run(5000);
+    CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+    uint8_t saved_key[16];
+    memcpy(saved_key, sensor_app.sensor.sl.key, sizeof saved_key);
+    // Start a re-pair while gateway permit is OFF -> fails after 3 scans and restores prior network + key.
+    CHECK(say("join", "ok", 100));
+    run(5000);
+    CHECK(sensor_app.sensor.state == SENSOR_JOINED);
+    CHECK(sensor_app.sensor.sl.have_key && memcmp(sensor_app.sensor.sl.key, saved_key, sizeof saved_key) == 0);
+    CHECK(sensor_app.sensor.gw_ours && (sensor_app.sensor.gw_features & A6_OURS_SECURE));
+    uint16_t klen = 0;
+    const uint8_t *nv_k = nv_find(&sensor_app.nv, 0x22, 0, &klen);
+    CHECK(nv_k && klen == 16 && memcmp(nv_k, saved_key, 16) == 0);
+    // Report still arrives sealed and accepted by the secured gateway after failed re-pair.
+    pk0 = n_got;
+    CHECK(say("event 1", "ok", 100));
+    CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_EVENT, 5000) != NULL);
+
+    // 4. Hard battery RX ceiling (MAX_RX_ON_MS = 45 s) force-recovers a wedged RX state.
+    sn->battery = true;
+    host_boot(sn);
+    run(500);
+    sensor_app.sensor.awaiting_ack = true;
+    sensor_app.sensor.retry_at = sensor_app.now_ms + 300000u;  // artificially stuck far in future
+    sn->woken = true;
+    run(1000);
+    CHECK(sn->rx_on && sensor_app.rx_active);
+    run(46000);
+    CHECK(!sn->rx_on && !sensor_listening(&sensor_app.sensor) && !sensor_app.rx_active);
+
+    // 5. Unsecured bat_debug backs off exponentially when gateway is offline and resets once ACKed.
+    boot_ota_world(GW_FLAG_ANNOUNCE);
+    sn->battery = true;
+    host_boot(sn);
+    pair(false);
+    run(12000);  // finish all post-join v2 contact A1 polls and initial 0xC4 info
+    CHECK(sensor_app.sensor.gw_ours && !sensor_app.sensor.info_pending && !sensor_listening(&sensor_app.sensor));
+    sensor_app.bat_debug_sec = 30;
+    sensor_app.next_bat_debug_ms = sensor_app.now_ms;
+    sn->woken = true;
+    run(2000);  // first 0xC5 succeeds while gateway is online
+    CHECK(sensor_app.dbg_sent && sensor_app.dbg_no_ack_streak == 0);
+    // Take gateway offline for 10 minutes: without backoff 20 bursts x 8 tries = 160 TX; with backoff 5 bursts (40 TX).
+    gw->radio_broken = true;
+    gw->radio_ready = false;
+    gw->rx_on = false;
+    unsigned tx_off0 = sn->tx_frames;
+    run(600000);
+    unsigned tx_offline = sn->tx_frames - tx_off0;
+    CHECK(sensor_app.dbg_no_ack_streak >= 3);
+    CHECK(tx_offline > 0 && tx_offline <= 48);
+    // Bring gateway back: once an event report is ACKed, the next bat_debug resets streak to 0.
+    gw->radio_broken = false;
+    gw->radio_ready = true;
+    gw->rx_on = true;
+    gw->rx_since_us = host_now_us();
+    host_input(sn, INPUT_EVENT, true);
+    run(2000);
+    sensor_app.next_bat_debug_ms = sensor_app.now_ms;
+    sn->woken = true;
+    run(2000);
+    CHECK(sensor_app.dbg_no_ack_streak == 0);
 }
 
 int main(void)
@@ -3326,6 +3451,7 @@ int main(void)
     test_remote_roaming_migration();
     test_coverage_gaps();
     test_brownout_boot_suppression();
+    test_battery_reliability();
     test_leak_v2_app();
     test_climate_v2_app();
     printf("%d checks, %d failures\n", checks, failures);

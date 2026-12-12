@@ -89,6 +89,7 @@ typedef struct {
     uint64_t tx_free_us;             // its transmitter is busy until then
     uint64_t last_start_us;          // start of its previous frame (radio_tx's gap_us)
     unsigned tx_frames;
+    unsigned zero_waits, max_zero_waits;  // consecutive wait == 0 steps (catches CPU busy-spin bugs)
     radio_frame_t rxq[16];
     unsigned rx_head, rx_tail;
     uint32_t overruns;

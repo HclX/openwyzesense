@@ -82,7 +82,7 @@ typedef struct {
 
 // The secured link (seclink.h, docs/design/security.md): sessions in RAM, the oldest replaced when full (that sensor
 // is then asked for a new one: SL_RESYNC)
-#define GW_MAX_SESSIONS 16
+#define GW_MAX_SESSIONS 32
 typedef struct {
     bool used;
     uint16_t short_addr;
