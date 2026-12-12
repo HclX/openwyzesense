@@ -1313,10 +1313,34 @@ static void act(sensor_t *s, uint32_t now)
     }
 }
 
+static bool aux_ready(const sensor_t *s)
+{
+    return s->state == SENSOR_JOINED && !s->awaiting_ack && !s->awaiting_frame && !s->step_armed && !s->n_queued &&
+           !s->ota.active;
+}
+
 bool sensor_listening(const sensor_t *s)
 {
     return s->state == SENSOR_SCANNING || s->state == SENSOR_ASSOCIATING || s->state == SENSOR_HANDSHAKE ||
            s->awaiting_ack || (s->awaiting_frame && s->step_armed);
+}
+
+void sensor_abort_rx(sensor_t *s, uint32_t now)
+{
+    if (is_joining(s)) {
+        join_done(s, false, now);
+        return;
+    }
+    s->awaiting_ack = false;
+    s->awaiting_frame = false;
+    s->polls_left = 0;
+    if (s->sl.hello_sent) {
+        sl_failed(s, now);
+    } else if (s->ota.active) {
+        ota_finish(s, OTA_DONE_GAVE_UP, now);
+    } else if (s->state == SENSOR_JOINED) {
+        next_step(s, now + REPORT_GAP_MS);
+    }
 }
 
 uint32_t sensor_next_event(const sensor_t *s, uint32_t now)
@@ -1340,7 +1364,7 @@ uint32_t sensor_next_event(const sensor_t *s, uint32_t now)
     if (s->state == SENSOR_JOINED && (int32_t)(s->next_heartbeat - next) < 0) {
         next = s->next_heartbeat;
     }
-    if (s->state == SENSOR_JOINED && s->info_pending) {
+    if (aux_ready(s) && s->info_pending) {
         uint32_t at = s->info_at;
         if (sl_on(s) && !s->sl.session && (int32_t)(s->sl.retry_at - at) > 0) {
             at = s->sl.retry_at;
@@ -1349,7 +1373,7 @@ uint32_t sensor_next_event(const sensor_t *s, uint32_t now)
             next = at;
         }
     }
-    if (s->state == SENSOR_JOINED && s->debug_pending) {
+    if (aux_ready(s) && s->debug_pending) {
         uint32_t at = s->debug_at;
         if (sl_on(s) && !s->sl.session && (int32_t)(s->sl.retry_at - at) > 0) {
             at = s->sl.retry_at;
@@ -1442,8 +1466,7 @@ void sensor_tick(sensor_t *s, uint32_t now)
     if (s->awaiting_frame && (!s->step_armed || (int32_t)(now - s->frame_deadline) >= 0)) {
         s->awaiting_frame = false;
     }
-    if (s->state == SENSOR_JOINED && s->info_pending && !s->awaiting_ack && !s->awaiting_frame && !s->step_armed &&
-        !s->n_queued && !s->ota.active && (int32_t)(now - s->info_at) >= 0) {
+    if (aux_ready(s) && s->info_pending && (int32_t)(now - s->info_at) >= 0) {
         if (sl_on(s) && !s->sl.session) {
             if ((int32_t)(now - s->sl.retry_at) >= 0) {
                 sl_hello(s, now);
@@ -1453,8 +1476,7 @@ void sensor_tick(sensor_t *s, uint32_t now)
             schedule(s, ACT_OWS_INFO, now);
         }
     }
-    if (s->state == SENSOR_JOINED && s->debug_pending && !s->awaiting_ack && !s->awaiting_frame && !s->step_armed &&
-        !s->n_queued && !s->ota.active && (int32_t)(now - s->debug_at) >= 0) {
+    if (aux_ready(s) && s->debug_pending && (int32_t)(now - s->debug_at) >= 0) {
         if (sl_on(s) && !s->sl.session) {
             if ((int32_t)(now - s->sl.retry_at) >= 0) {
                 sl_hello(s, now);

@@ -30,6 +30,11 @@ typedef struct {
     uint8_t low_streak;    // loaded readings in a row below LOW_BAT_WARN_MV
     uint16_t dbg_tx_min_mv, dbg_tx_post_mv, dbg_tx_count;
     uint32_t next_bat_debug_ms;
+    uint32_t dbg_last_acks;
+    uint8_t dbg_no_ack_streak;
+    bool dbg_sent;
+    bool rx_active;  // battery safety net: tracks continuous sensor_listening() duration
+    uint32_t rx_on_since_ms;
     char line[64];
     uint8_t n_line;
     sensor_input_t in[INPUT_COUNT];
@@ -75,9 +80,13 @@ typedef struct {
     bool climate_have_sample;    // at least one on-board climate reading succeeded since boot
     bool climate_print_next;     // console "climate" (no arg): print next completed reading
     uint32_t climate_at;         // ms deadline for next climate_start() or climate_finish()
-    struct {                     // a re-pairing of a joined sensor: its network, back if the new join fails
+    struct {  // a re-pairing of a joined sensor: its network and secured key, back if the new join fails
         bool active;
         uint16_t pan, coord, short_addr, counter;
+        bool gw_ours;
+        uint16_t gw_features;
+        bool sl_have_key;
+        uint8_t sl_key[16];
     } was;
 } sensor_app_t;
 

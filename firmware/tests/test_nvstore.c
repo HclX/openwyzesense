@@ -373,6 +373,37 @@ static void test_large_compaction_and_guards(void)
     CHECK(d2 && len == sizeof cut && !memcmp(d2, cut, sizeof cut));
 }
 
+static void test_open_readonly(void)
+{
+    budget = -1;
+    // 1. Blank page: nv_open_readonly() returns false without erasing.
+    memset(flash, 0xFF, sizeof flash);
+    int e0 = erases;
+    nvstore_t nv = {flash, program, erase, NULL, 0};
+    CHECK(!nv_open_readonly(&nv) && erases == e0);
+
+    // 2. Populated page with a dirty tail byte (simulating an interrupted write before brownout):
+    // nv_open_readonly() returns true with ZERO erases, reads existing records, and defers compaction to next write.
+    CHECK(nv_open(&nv));
+    uint8_t val[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    CHECK(nv_write(&nv, 0x20, 0, val, sizeof val));
+    flash[NV_PAGE_SIZE - 1] = 0x55;
+    e0 = erases;
+    nv = (nvstore_t){flash, program, erase, NULL, 0};
+    CHECK(nv_open_readonly(&nv) && erases == e0 && nv.end == NV_PAGE_SIZE);
+    uint16_t len = 0;
+    const uint8_t *got = nv_find(&nv, 0x20, 0, &len);
+    CHECK(got && len == sizeof val && !memcmp(got, val, sizeof val));
+
+    // A later write on healthy supply triggers compaction automatically and preserves the data.
+    uint8_t val2[8] = {9, 10, 11, 12, 13, 14, 15, 16};
+    CHECK(nv_write(&nv, 0x21, 0, val2, sizeof val2) && erases == e0 + 1);
+    got = nv_find(&nv, 0x20, 0, &len);
+    CHECK(got && len == sizeof val && !memcmp(got, val, sizeof val));
+    got = nv_find(&nv, 0x21, 0, &len);
+    CHECK(got && len == sizeof val2 && !memcmp(got, val2, sizeof val2));
+}
+
 static bool dump_visit(void *arg, uint16_t item, uint16_t sub, const uint8_t *d, uint16_t len)
 {
     (void)arg;
@@ -435,6 +466,7 @@ int main(int argc, char **argv)
     test_power_cuts();
     test_any_page_boots();
     test_large_compaction_and_guards();
+    test_open_readonly();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

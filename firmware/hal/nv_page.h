@@ -6,3 +6,6 @@
 
 // An nvstore on the page, opened (formatted if not already in our OWNV format).
 bool nv_page_open(nvstore_t *nv);
+
+// Opens an existing OWNV page without erasing or compacting (brownout / low-battery boot).
+bool nv_page_open_ro(nvstore_t *nv);
