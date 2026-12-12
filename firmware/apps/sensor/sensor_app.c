@@ -121,9 +121,9 @@
 #define LEAK_PULSE_SETTLE_MS 10u     // settle delay after raising DIO7 before sampling leak/probe pins
 #define MIN_HEARTBEAT_SEC    30u     // minimum runtime heartbeat override (30 s)
 #define MAX_HEARTBEAT_SEC    18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
-#define MIN_LOW_BAT_WARN_MV  1800u
+#define MIN_LOW_BAT_WARN_MV  1700u  // configurable floor for experiments; default stays LOW_BAT_WARN_MV
 #define MAX_LOW_BAT_WARN_MV  3200u
-#define MIN_OTA_MIN_MV       1800u
+#define MIN_OTA_MIN_MV       1700u  // configurable floor (below CC1310 1.8 V spec, test-only); default stays OTA_MIN_MV
 #define MAX_OTA_MIN_MV       3000u
 #define MIN_BAT_DEBUG_SEC    30u
 #define MAX_BAT_DEBUG_SEC    3600u
