@@ -516,25 +516,25 @@ def case_ota_resumable(ser, link, mac, ctx):
         raise AssertionError(f'OTA attempt timed out after {timeout_s}s (first_off={first_off}, needs={needs})')
 
     try:
-        # Phase A: write pages 0..1 (>= 8192 B), then fake battery low -> OTA_DEFERRED_BATTERY (5) + detail=1900
+        # Phase A: write pages 0..1 (>= 8192 B), then fake battery low -> OTA_DEFERRED_BATTERY (5) + detail=1700
         def trigger_bat_defer(off, needs):
-            print(f'  [Phase A] at off={off} ({needs} blocks), injecting bat fake 1900...')
-            out = ser.cmd('bat fake 1900', wait_s=0.2)
-            assert 'ok' in out, f'bat fake 1900 failed: {out!r}'
+            print(f'  [Phase A] at off={off} ({needs} blocks), injecting bat fake 1700...')
+            out = ser.cmd('bat fake 1700', wait_s=0.2)
+            assert 'ok' in out, f'bat fake 1700 failed: {out!r}'
 
         st, ver, detail, first_off, needs = run_attempt(stop_at_off=8192, on_stop=trigger_bat_defer)
         print(f'  [Phase A] OTA_DONE status={st} ver={ver} detail={detail} first_off={first_off} needs={needs}')
         assert st == 5 and ver == target_ver, f'expected OTA_DEFERRED_BATTERY (5), got {(st, ver, detail)}'
         if detail is not None:
-            assert detail == 1900, f'expected detail_mv=1900, got {detail}'
+            assert detail == 1700, f'expected detail_mv=1700, got {detail}'
 
-        # Phase A2: hysteresis check at 2100 mV (>= 2000 mV floor, < 2150 mV hysteresis) -> still status 5
-        assert 'ok' in ser.cmd('bat fake 2100', wait_s=0.2)
+        # Phase A2: hysteresis check at 1900 mV (>= 1800 mV floor, < 1950 mV hysteresis) -> still status 5
+        assert 'ok' in ser.cmd('bat fake 1900', wait_s=0.2)
         st, ver, detail, first_off, needs = run_attempt(timeout_s=30.0)
-        print(f'  [Phase A2] hysteresis at 2100 mV -> status={st} detail={detail} needs={needs}')
+        print(f'  [Phase A2] hysteresis at 1900 mV -> status={st} detail={detail} needs={needs}')
         assert st == 5 and ver == target_ver and needs == 0, f'hysteresis did not defer: {(st, ver, detail, needs)}'
         if detail is not None:
-            assert detail == 2100, f'expected detail_mv=2100, got {detail}'
+            assert detail == 1900, f'expected detail_mv=1900, got {detail}'
 
         # Phase B: hard reboot (RAM + hysteresis wiped) -> verify old slot boots -> resume from flash (>= 8192),
         # then simulate RF loss at off >= 16384 -> OTA_DONE_GAVE_UP (3)
