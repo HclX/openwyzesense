@@ -107,6 +107,26 @@ bool nv_open(nvstore_t *nv)
     return true;
 }
 
+bool nv_open_readonly(nvstore_t *nv)
+{
+    if (memcmp(nv->page, page_header, PAGE_HDR) != 0) {
+        nv->end = NV_PAGE_SIZE;
+        return false;
+    }
+    uint32_t at = PAGE_HDR;
+    rec_t r;
+    while (next(nv->page, &at, &r)) {
+    }
+    for (uint32_t i = at; i < NV_PAGE_SIZE; i++) {
+        if (nv->page[i] != 0xFF) {
+            nv->end = NV_PAGE_SIZE;  // dirty tail: defer compaction until a later write on a healthy supply
+            return true;
+        }
+    }
+    nv->end = at;
+    return true;
+}
+
 void nv_each(const nvstore_t *nv, bool (*visit)(void *, uint16_t, uint16_t, const uint8_t *, uint16_t), void *arg)
 {
     uint32_t at = PAGE_HDR;

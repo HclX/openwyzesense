@@ -193,14 +193,15 @@ static void debug_window_over(uintptr_t arg)
 {
     (void)arg;
     uintptr_t key = HwiP_disable();
+    bool sleep = console_awake;
     if (console_awake) {
         console_awake = false;
-        if (!permanently_awake) {
-            uart_sleep();
-        }
         Power_releaseConstraint(PowerCC26XX_DISALLOW_STANDBY);
     }
     HwiP_restore(key);
+    if (sleep && !permanently_awake) {
+        uart_sleep();
+    }
 }
 
 void board_init(void)
@@ -295,18 +296,17 @@ void board_console_touch(void)
 
 void board_console_sleep(void)
 {
-    if (!debug_window_ready) {
-        return;
-    }
     uintptr_t key = HwiP_disable();
-    ClockP_stop(ClockP_handle(&debug_window));
+    if (debug_window_ready) {
+        ClockP_stop(ClockP_handle(&debug_window));
+    }
     bool sleep = console_awake;
     if (console_awake) {
         console_awake = false;
         Power_releaseConstraint(PowerCC26XX_DISALLOW_STANDBY);
     }
     HwiP_restore(key);
-    if (sleep && !permanently_awake) {
+    if ((sleep || !debug_window_ready) && !permanently_awake) {
         uart_sleep();
     }
 }
