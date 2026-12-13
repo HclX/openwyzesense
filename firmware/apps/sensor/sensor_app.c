@@ -121,20 +121,18 @@
 #define LEAK_PULSE_SETTLE_MS 10u     // settle delay after raising DIO7 before sampling leak/probe pins
 #define MIN_HEARTBEAT_SEC    30u     // minimum runtime heartbeat override (30 s)
 #define MAX_HEARTBEAT_SEC    18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
-#define MIN_LOW_BAT_WARN_MV  1900u
+#define MIN_LOW_BAT_WARN_MV  1700u   // configurable floor for experiments; default stays LOW_BAT_WARN_MV
 #define MAX_LOW_BAT_WARN_MV  3200u
+#define MIN_OTA_MIN_MV       1700u  // configurable floor (below CC1310 1.8 V spec, test-only); default OTA_MIN_MV
 #define MAX_OTA_MIN_MV       3000u
 #define MIN_BAT_DEBUG_SEC    30u
 #define MAX_BAT_DEBUG_SEC    3600u
 #define SHORT_PRESS_MAX_MS   1000   // short press (40..1000 ms): check-in + 5-min OTA window
 #define LONG_PRESS_MS        3040   // stock Ssf_buttonClockCb: 40 ms debounce + 300 x 10 ms ticks while held
 #define CONFIRM_MS           60000  // an OTA image that runs this long confirms itself (docs/design/ota.md)
+#define LED_BLINK_MS         100u   // standardized LED blink half-period (100 ms ON / 100 ms OFF)
 #define OTA_WINDOW_MS        (5u * 60 * 1000)
 #define OTA_POLL_EVERY_MS    10000  // in the window: an update staged after the press is still found within this
-#ifndef BOARD_BOOT_LOW_BAT_MV
-#define BOARD_BOOT_LOW_BAT_MV 2590  // stock 0x53 (83/32 V = 2.59 V): 5 x 200 ms low-battery blink at boot
-#endif
-#define BOOT_LOW_BAT_MV BOARD_BOOT_LOW_BAT_MV
 #if OWS_SENSOR_CONSOLE
 #define DIO_BIT(d) ((d) >= 0 && (d) < 32 ? (1u << ((d) & 31)) : 0u)
 #define WATCH_DIOS                                                                                                  \
@@ -143,7 +141,7 @@
        DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO) | DIO_BIT(BOARD_CLIMATE_PWR_DIO)))
 #endif
 #ifndef OTA_MIN_MV
-#define OTA_MIN_MV 2000  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
+#define OTA_MIN_MV 1800  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
 #endif
 #define OTA_BAT_HYSTERESIS_MV 150u  // after a battery defer, require OTA_MIN_MV + 150 mV before resuming (#134)
 // The battery under load (#75, docs/design/low-battery.md): an old coin cell reads ~2.9 V at rest and sags hundreds of mV
@@ -229,7 +227,7 @@ static uint32_t eff_low_bat_clear_mv(const sensor_app_t *a)
 
 static uint32_t eff_ota_min_mv(const sensor_app_t *a)
 {
-    return a->ota_min_mv > OTA_MIN_MV ? (uint32_t)a->ota_min_mv : (uint32_t)OTA_MIN_MV;
+    return a->ota_min_mv ? (uint32_t)a->ota_min_mv : (uint32_t)OTA_MIN_MV;
 }
 
 static uint32_t eff_bat_debug_ms(const sensor_app_t *a)
@@ -387,7 +385,7 @@ static void restore_cfg(sensor_app_t *a)
         uint16_t bd = (uint16_t)(e[6] | ((uint16_t)e[7] << 8));
         a->heartbeat_sec = (hb >= MIN_HEARTBEAT_SEC && hb <= MAX_HEARTBEAT_SEC) ? hb : 0;
         a->low_bat_warn_mv = (lb >= MIN_LOW_BAT_WARN_MV && lb <= MAX_LOW_BAT_WARN_MV) ? lb : 0;
-        a->ota_min_mv = (om >= OTA_MIN_MV && om <= MAX_OTA_MIN_MV) ? om : 0;
+        a->ota_min_mv = (om >= MIN_OTA_MIN_MV && om <= MAX_OTA_MIN_MV) ? om : 0;
         a->bat_debug_sec = (bd >= MIN_BAT_DEBUG_SEC && bd <= MAX_BAT_DEBUG_SEC) ? bd : 0;
         a->sensor.cfg.heartbeat_ms = a->heartbeat_sec ? (uint32_t)a->heartbeat_sec * 1000u : 0u;
     }
@@ -670,7 +668,7 @@ static void on_joined(void *ctx, bool ok)
         snprintf(m, sizeof m, "joined %04X %04X %04X%s\r\n", s->pan, s->coord, s->short_addr,
                  s->gw_ours ? ", gateway ours" : "");
 #endif
-        led_blink(a, 400, 3);
+        led_blink(a, LED_BLINK_MS, 3);
 #if BOARD_HAS_CLIMATE
         if (climate_present() && s->cfg.type == SENSOR_CLIMATE_V2 && !a->climate_sampling) {
             a->climate_at = a->now_ms + CLIMATE_SAMPLE_MS;
@@ -680,7 +678,7 @@ static void on_joined(void *ctx, bool ok)
 #if OWS_SENSOR_CONSOLE
         snprintf(m, sizeof m, "join failed\r\n");
 #endif
-        led_blink(a, 100, 3);
+        led_blink(a, LED_BLINK_MS, 4);
     }
 #if OWS_SENSOR_CONSOLE
     uart_puts(m);
@@ -751,11 +749,10 @@ static uint8_t ota_offer(void *ctx, sensor_ota_offer_t *o)
     uart_puts(m);
 #endif
     if (!why) {
-        led_blink(a, 100, 2);
+        led_blink(a, LED_BLINK_MS, 3);
         return OTA_DONE_OK;
     }
     if (low_bat) {
-        led_blink(a, 200, 5);
         a->sensor.ota.detail = (uint16_t)mv;
         return OTA_DEFERRED_BATTERY;
     }
@@ -848,8 +845,8 @@ static void ota_end(void *ctx, uint8_t status)
         ota_close_window(a);
     }
     if (status != OTA_DONE_OK) {
-        if (status != OTA_DONE_REFUSED && !a->led_edges) {
-            led_blink(a, 200, 5);
+        if (status != OTA_DONE_REFUSED && status != OTA_DEFERRED_BATTERY && !a->led_edges) {
+            led_blink(a, LED_BLINK_MS, 4);
         }
         return;
     }
@@ -1131,7 +1128,7 @@ static uint8_t cfg_set_cmd(sensor_app_t *a, const uint8_t *data, uint8_t len, bo
                 if (sz != OWS_TLV_SZ_0 && sz != OWS_TLV_SZ_2) {
                     return OWS_CMD_BAD_ARG;
                 }
-                st.ota_min_mv = sz == OWS_TLV_SZ_0 ? 0u : clamp_u16(get_be16(val), OTA_MIN_MV, MAX_OTA_MIN_MV);
+                st.ota_min_mv = sz == OWS_TLV_SZ_0 ? 0u : clamp_u16(get_be16(val), MIN_OTA_MIN_MV, MAX_OTA_MIN_MV);
                 break;
             case OWS_CFG_HEARTBEAT_SEC:
                 if (sz != OWS_TLV_SZ_0 && sz != OWS_TLV_SZ_2) {
@@ -1335,7 +1332,9 @@ static void report_leak_state(sensor_app_t *a)
 {
     sync_leak_fields(a);
     if (a->sensor.state == SENSOR_JOINED) {
-        led_blink(a, 100, 1);
+        if (!a->sensor.low_battery) {
+            led_blink(a, LED_BLINK_MS, 1);
+        }
         sensor_leak(&a->sensor, a->sensor.leak[0] != 0, a->sensor.leak[1] != 0, a->sensor.leak[2] != 0, a->now_ms);
     }
 }
@@ -1387,7 +1386,11 @@ static void on_input(sensor_app_t *a, int input, bool level)
         a->button_down_ms = a->in[INPUT_BUTTON].since;
         a->long_press_done = false;
     } else if (!a->long_press_done && a->in[INPUT_BUTTON].since - a->button_down_ms <= SHORT_PRESS_MAX_MS) {
-        led_blink(a, 100, 1);
+        if (a->sensor.low_battery || chip_battery_mv() < eff_ota_min_mv(a)) {
+            led_blink(a, LED_BLINK_MS, 2);
+        } else {
+            led_blink(a, LED_BLINK_MS, 1);
+        }
 #if OWS_SENSOR_CONSOLE
         uart_puts("button short\r\n");
 #endif
@@ -1481,7 +1484,7 @@ static uint32_t check_long_press(sensor_app_t *a)
         return LONG_PRESS_MS - held;
     }
     a->long_press_done = true;
-    led_blink(a, 400, 3);
+    led_blink(a, LED_BLINK_MS, 3);
 #if OWS_SENSOR_CONSOLE
     uart_puts("button long\r\n");
 #endif
@@ -1982,15 +1985,31 @@ void sensor_app_init(sensor_app_t *a)
         }
     }
     if (board_battery()) {
+        uint8_t rst = chip_reset_source();
+        bool cold_boot = (rst == CHIP_RESET_PWR_ON || rst == CHIP_RESET_PIN);
+        uint32_t boot_mv = chip_battery_mv();
         if (brownout) {
             // Supply brownout (#159): do not blink the ~3.5 mA LED or immediately TX, or a weak cell
             // will collapse below BOD again and loop forever blinking red.
-        } else if (chip_battery_mv() <= BOOT_LOW_BAT_MV || (board_expects_mac() && !got_mac)) {
-            led_blink(a, 200, 5);
+        } else if (board_expects_mac() && !got_mac) {
+            if (cold_boot) {
+                led_blink(a, LED_BLINK_MS, 5);
+            }
+        } else if (boot_mv < eff_ota_min_mv(a)) {
+            // Below absolute operating floor (default 1800 mV): only give a brief 2-blink
+            // low-battery warning on cold power-on (human inserted a dead cell); stay dark on
+            // unattended software/OTA/watchdog resets so the LED never drains the battery.
+            if (cold_boot) {
+                led_blink(a, LED_BLINK_MS, 2);
+            }
         } else if (!a->confirmed) {
-            led_blink(a, 250, 3);
-        } else {
-            led_blink(a, 250, 1);
+            // OTA first boot: skip the 3-blink LED if below low_bat_warn_mv so the rail
+            // does not sag right before the confirmation RF TX.
+            if (boot_mv >= eff_low_bat_warn_mv(a)) {
+                led_blink(a, LED_BLINK_MS, 3);
+            }
+        } else if (cold_boot) {
+            led_blink(a, LED_BLINK_MS, 1);
         }
     } else {
         board_led(BOARD_LED_OK, 1);

@@ -1082,10 +1082,10 @@ static void test_ota_battery(void)
 {
     boot_ota_world(GW_FLAG_OTA);
     pair(false);
-    sn->battery_mv = 1900;
+    sn->battery_mv = 1750;
     stage_and_press();
     CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
-    CHECK(last_ota_detail == 1900);
+    CHECK(last_ota_detail == 1750);
     CHECK(strstr(sn_text, "bytes: battery low") && sn->flash_erases == 0);
 
     boot_ota_world(GW_FLAG_OTA);
@@ -1096,9 +1096,9 @@ static void test_ota_battery(void)
     }
     uint32_t erases_before = sn->flash_erases;
     CHECK(erases_before == 1);  // only page 0 of slot B erased so far (30 * 80 = 2400 B < 4096 B)
-    sn->battery_mv = 1900;
+    sn->battery_mv = 1750;
     CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
-    CHECK(last_ota_detail == 1900);
+    CHECK(last_ota_detail == 1750);
     run(2000);
     CHECK(sn->flash_erases == erases_before);  // subsequent 4 KB pages were never erased
     CHECK(slot_holds(0, img_old, SLOT_IMAGE_OFFSET + 8000));
@@ -1115,14 +1115,14 @@ static void test_ota_resumable(void)
     while (host_ota.needs < 60) {  // 60 * 80 = 4800 B -> page 0 complete, page 1 started
         run(200);
     }
+    sn->battery_mv = 1750;
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1750);
+    // Hysteresis: 1900 mV >= OTA_MIN_MV (1800) but < OTA_MIN_MV + 150 (1950) -> still deferred!
     sn->battery_mv = 1900;
-    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1900);
-    // Hysteresis: 2100 mV >= OTA_MIN_MV (2000) but < OTA_MIN_MV + 150 (2150) -> still deferred!
-    sn->battery_mv = 2100;
     stage_and_press();
-    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 2100);
-    // Recover above 2150 mV: resumes from page 1 (offset 4096), skipping page 0 (0 erases for page 0)
-    sn->battery_mv = 2200;
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1900);
+    // Recover above 1950 mV: resumes from page 1 (offset 4096), skipping page 0 (0 erases for page 0)
+    sn->battery_mv = 2000;
     uint32_t erases_before = sn->flash_erases;
     int needs_before = host_ota.needs;
     stage_and_press();
@@ -1588,7 +1588,7 @@ static void check_blinks(host_dev_t *d, uint32_t half_ms, int count)
 
 static void test_battery_led(void)
 {
-    // 1. Normal boot on battery sensor: 1 x 250 ms blink; mains gateway keeps OK LED steadily on.
+    // 1. Normal boot on battery sensor: 1 x 100 ms blink; mains gateway keeps OK LED steadily on.
     host_reset();
     n_got = sn_len = 0;
     host_rx_init(&host_rx);
@@ -1597,22 +1597,29 @@ static void test_battery_led(void)
     sn->battery = true;
     host_boot(gw);
     host_boot(sn);
-    run(100);
+    run(40);
     CHECK(gw->led[0]);
-    check_blinks(sn, 250, 1);
+    check_blinks(sn, 100, 1);
     CHECK(gw->led[0]);
 
-    // 2. Low-battery boot (<= 2.59 V) and missing-CCFG-MAC boot: 5 x 200 ms error blink.
+    // 2. Standardized 100 ms blink codes on cold boot:
+    //    2500 mV (>= 1800 mV floor) -> 1 x 100 ms normal boot;
+    //    1750 mV (< 1800 mV floor) -> 2 x 100 ms low-battery warning;
+    //    missing CCFG MAC -> 5 x 100 ms hardware fault.
     sn->battery_mv = 2500;
     host_boot(sn);
-    run(80);
-    check_blinks(sn, 200, 5);
+    run(40);
+    check_blinks(sn, 100, 1);
+    sn->battery_mv = 1750;
+    host_boot(sn);
+    run(40);
+    check_blinks(sn, 100, 2);
     sn->battery_mv = 3000;
     sn->has_mac = true;
     memset(sn->mac, 0xFF, 8);
     host_boot(sn);
-    run(80);
-    check_blinks(sn, 200, 5);
+    run(40);
+    check_blinks(sn, 100, 5);
     sn->has_mac = false;
     host_boot(sn);
     run(350);
@@ -1638,18 +1645,18 @@ static void test_battery_led(void)
     CHECK(!sn->led[0] && sensor_app.sensor.state == SENSOR_IDLE);
     CHECK(!strstr(sn_text + mid_from, "button short") && !strstr(sn_text + mid_from, "button long"));
 
-    // 5. While-held 3.04 s pairing trigger (without releasing button!) + 3 x 100 ms blink on join failure.
+    // 5. While-held 3.04 s pairing trigger (3 x 100 ms) + 4 x 100 ms blink on join failure.
     host_input(sn, INPUT_BUTTON, true);
     run(2900);
     CHECK(!sn->led[0] && sensor_app.sensor.state == SENSOR_IDLE);
     run(200);  // t = 3100 ms from press, button STILL held down
     CHECK(sensor_app.sensor.state != SENSOR_IDLE);
-    check_blinks(sn, 400, 3);
+    check_blinks(sn, 100, 3);
     host_input(sn, INPUT_BUTTON, false);
     line_t failed = {"join failed", mid_from};
     CHECK(host_run_until(sensor_said, &failed, 15000));
     run(30);
-    check_blinks(sn, 100, 3);
+    check_blinks(sn, 100, 4);
 
     // 6. Gateway scan-mode LED (300 ms toggle while HOST_SET_SCAN = 1, steady ON when scan ends).
     handshake();
@@ -1685,32 +1692,32 @@ static void test_battery_led(void)
     run(600000);
     CHECK(!sn->led[0]);
 
-    // 8. OTA blink patterns on battery sensor: 5 x 200 ms on low-battery refusal, 2 x 100 ms on accept,
-    //    and 3 x 250 ms on unconfirmed probation boot after OTA reset.
+    // 8. OTA blink patterns on battery sensor (standardized 100 ms): no extra LED drain on low-battery
+    //    deferral, 3 x 100 ms on accept, and 3 x 100 ms on unconfirmed probation boot (healthy battery).
     boot_ota_world(GW_FLAG_OTA);
     sn->battery = true;
     host_boot(sn);
     run(350);
     pair(false);
     run(15000);
-    sn->battery_mv = 1900;
+    sn->battery_mv = 1750;
     CHECK(stage() == 0);
     line_t refused = {"battery low", sn_len};
     short_press();
     CHECK(host_run_until(sensor_said, &refused, 5000));
-    run(50);
-    check_blinks(sn, 200, 5);
+    run(500);
+    CHECK(!sn->led[0] && sensor_app.led_edges == 0);
 
     sn->battery_mv = 3000;
     CHECK(stage() == 0);
     line_t taken = {"taken", sn_len};
     short_press();
     CHECK(host_run_until(sensor_said, &taken, 5000));
-    CHECK(sn->led[0]);  // 2 x 100 ms accept blink started
+    CHECK(sn->led[0]);  // 3 x 100 ms accept blink started
     CHECK(ota_result(120000) == OTA_DONE_OK);
-    run(100);  // booted into unconfirmed slot B: 3 x 250 ms blink
+    run(40);  // booted into unconfirmed slot B: 3 x 100 ms blink
     CHECK(sn->slot == 1 && !sensor_app.confirmed);
-    check_blinks(sn, 250, 3);
+    check_blinks(sn, 100, 3);
 }
 
 static void test_sniffer_max_frame(void)
@@ -2866,7 +2873,7 @@ static void test_ows_sensor_cfg(void)
     CHECK(sensor_app.heartbeat_sec == 300 && sensor_app.low_bat_warn_mv == 2100 && sensor_app.ota_min_mv == 2600 &&
           sensor_app.bat_debug_sec == 60);
 
-    // 4. Clamping: heartbeat_sec=60000 -> 18000 (5 h < 6 h TTL), ota_min_mv=1500 -> OTA_MIN_MV (never below floor).
+    // 4. Clamping: heartbeat_sec=60000 -> 18000 (5 h < 6 h TTL), ota_min_mv=1500 -> MIN_OTA_MIN_MV (1700 mV floor).
     const uint8_t clamp_buf[] = {
         OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC), 0xEA, 0x60,  // 60000 s
         OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV),    0x05, 0xDC,  // 1500 mV
@@ -2878,11 +2885,11 @@ static void test_ows_sensor_cfg(void)
     run(4000);
     const pkt_t *rc = find_cmd_rsp(pk0, 13, OWS_CMD_CFG_SET);
     CHECK(rc && rc->p[19] == OWS_CMD_OK && rc->p[20] == 6);
-    CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 2000);
-    // Verify BE echo in 0xC7: 18000 = 0x4650, 2000 = 0x07D0
+    CHECK(sensor_app.heartbeat_sec == 18000 && sensor_app.ota_min_mv == 1700);
+    // Verify BE echo in 0xC7: 18000 = 0x4650, 1700 = 0x06A4
     CHECK(rc && rc->p[21] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_HEARTBEAT_SEC) && rc->p[22] == 0x46 &&
           rc->p[23] == 0x50);
-    CHECK(rc && rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x07 && rc->p[26] == 0xD0);
+    CHECK(rc && rc->p[24] == OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_OTA_MIN_MV) && rc->p[25] == 0x06 && rc->p[26] == 0xA4);
 
     // 5. CFG_GET reads back effective BE values + returns size_code=0 for unknown ID 61.
     const uint8_t get_ids[] = {OWS_CFG_TYPE, OWS_CFG_PULL, OWS_CFG_HEARTBEAT_SEC, 61};
@@ -2899,8 +2906,8 @@ static void test_ows_sensor_cfg(void)
           rg->p[27] == 0x50);
     CHECK(rg && rg->p[28] == OWS_TLV_HDR(OWS_TLV_SZ_0, 61));
 
-    // 6. Low battery refuses CFG_SET that modifies flash.
-    sn->battery_mv = 1900;
+    // 6. Low battery refuses CFG_SET that modifies flash (below current eff_ota_min_mv = 1700 mV).
+    sn->battery_mv = 1650;
     const uint8_t lb_buf[] = {OWS_TLV_HDR(OWS_TLV_SZ_1, OWS_CFG_INVERT), 0};
     const pkt_t *qlb = queue_sensor_cmd(15, OWS_CMD_CFG_SET, 0, lb_buf, (uint8_t)sizeof lb_buf);
     CHECK(qlb && qlb->p[1] == GW_CCFG_OK);
@@ -3254,17 +3261,33 @@ static void test_brownout_boot_suppression(void)
     run(4000);
     CHECK(sensor_app.bat_debug_sec == 60);
 
-    // 1. Cold power-on with low battery: 5-blink red LED, boot 0xC4 scheduled, bat_debug in 5 s.
+    // 1. Cold power-on at 2400 mV (>= 1800 mV operating floor): single normal boot blink (NOT 5-flash),
+    //    boot 0xC4 scheduled, bat_debug in 5 s.
     sn->battery = true;
     sn->battery_mv = 2400;
     sn->reset_source = CHIP_RESET_PWR_ON;
     host_boot(sn);
-    CHECK(sensor_app.led_edges > 0);
+    CHECK(sensor_app.led_edges == 1);
     CHECK(sn->led[BOARD_LED_OK]);
     CHECK(sensor_app.sensor.info_pending);
     CHECK(sensor_app.next_bat_debug_ms == sensor_app.now_ms + 5000u);
 
+    // 1b. Cold power-on below 1800 mV floor (dead cell inserted by user): brief 2 x 100 ms warning.
+    sn->battery_mv = 1750;
+    sn->reset_source = CHIP_RESET_PWR_ON;
+    host_boot(sn);
+    CHECK(sensor_app.led_edges == 3);
+    CHECK(sensor_app.led_half_ms == 100);
+    CHECK(sn->led[BOARD_LED_OK]);
+
+    // 1c. Unattended SYSRESET (e.g. OTA reboot) below 1800 mV floor or low battery: stay dark (0 blinks).
+    sn->reset_source = CHIP_RESET_SYSRESET;
+    host_boot(sn);
+    CHECK(sensor_app.led_edges == 0);
+    CHECK(!sn->led[BOARD_LED_OK]);
+
     // 2. Brownout reset (VDDS) with low battery: no LED, no boot 0xC4, bat_debug deferred by 60 s, zero TX for 10 s.
+    sn->battery_mv = 2400;
     sn->reset_source = CHIP_RESET_VDDS;
     host_boot(sn);
     CHECK(sensor_app.led_edges == 0);

@@ -379,9 +379,9 @@ def test_resumable_ota_with_w2m_cooldown_retry(world):
     wait(lambda: (ota_queue_item(w, mac) or {}).get('state') == 'pending_check_in', 20, 'offer staged')
     say(s1, 'ota')
 
-    # Wait until page 0 (> 4096 B) is written, then inject low battery -> OTA_DEFERRED_BATTERY (5) + detail_mv=1900
+    # Wait until page 0 (> 4096 B) is written, then inject low battery -> OTA_DEFERRED_BATTERY (5) + detail_mv=1700
     wait(lambda: (ota_queue_item(w, mac) or {}).get('done', 0) >= 4500, 60, 'page 0 written')
-    say(s1, 'bat fake 1900')
+    say(s1, 'bat fake 1700')
     item = wait(
         lambda: (q := ota_queue_item(w, mac)) and q.get('state') == 'cooling_down' and q,
         30,
@@ -389,20 +389,20 @@ def test_resumable_ota_with_w2m_cooldown_retry(world):
     )
     assert item['retry_count'] == 1
     assert item['last_outcome'] == 'deferred_battery'
-    assert item['last_detail_mv'] == 1900
-    assert '1.90 V' in (item.get('message') or '')
+    assert item['last_detail_mv'] == 1700
+    assert '1.70 V' in (item.get('message') or '')
 
-    # Expire cooldown across w2m restart + test +150 mV hysteresis at 2100 mV -> still deferred (retry_count=2)
-    say(s1, 'bat fake 2100')
+    # Expire cooldown across w2m restart + +150 mV hysteresis at 1900 mV (1800..1950) -> still deferred (retry_count=2)
+    say(s1, 'bat fake 1900')
     expire_cooldown_and_restart_w2m(w)
     wait(lambda: (ota_queue_item(w, mac) or {}).get('state') == 'pending_check_in', 25, 're-staged after cooldown 1')
     say(s1, 'ota')
     item2 = wait(
         lambda: (q := ota_queue_item(w, mac)) and q.get('state') == 'cooling_down' and q.get('retry_count') == 2 and q,
         30,
-        'hysteresis defer at 2100 mV',
+        'hysteresis defer at 1900 mV',
     )
-    assert item2['last_detail_mv'] == 2100
+    assert item2['last_detail_mv'] == 1900
 
     # Recover battery -> expire cooldown -> sensor resumes at offset 4096 and completes into slot B v_new!
     say(s1, 'bat fake off')
