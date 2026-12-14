@@ -229,9 +229,9 @@ static bool rx_stop_ended(void)
 void radio_rx_stop(void)
 {
     rx_wanted = false;
-    if (!rx_stop_ended() || rx_aborted) {
-        // A wedged RX command must never remain powered in continuous RX (~6 mA coin-cell drain): reopen the RF
-        // core. No chip_reset() on failure: on a sagging cell that could start a non-brownout reset loop.
+    if (!rx_stop_ended() || rx_aborted || rf_error) {
+        // A wedged RX command or RF error must never remain powered in continuous RX (~6 mA coin-cell drain): reopen
+        // the RF core. On failure, leave rf == NULL for radio_ensure_open() to retry after its cooldown (#175).
         (void)radio_reopen();
     }
 }

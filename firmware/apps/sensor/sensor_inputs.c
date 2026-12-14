@@ -132,6 +132,11 @@ void sensor_app_pulse_prepare(sensor_app_t *a)
             a->event_pulse_at = a->now_ms + LEAK_PULSE_SETTLE_MS;
             a->event_powered = true;
             input_set_event_power(true);
+#if BOARD_HAS_PROBE
+            if (input_present(INPUT_PROBE_PRESENT) && input_present(INPUT_PROBE_EVENT)) {
+                input_set_probe_enabled(a->in[INPUT_PROBE_PRESENT].level);
+            }
+#endif
         }
     } else if (a->event_pulse_active && !a->event_pulse_settled && time_reached(a->now_ms, a->event_pulse_at)) {
         a->event_pulse_settled = true;

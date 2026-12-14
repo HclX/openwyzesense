@@ -139,7 +139,9 @@ const PowerCC26XX_Config PowerCC26XX_config = {
 const RFCC26XX_HWAttrsV2 RFCC26XX_hwAttrs = {
     .hwiPriority = ~0,
     .swiPriority = 0,
-    .xoscHfAlwaysNeeded = true,
+    // On battery boards, let the RF driver request XOSC_HF only while the radio is active so non-RF standby wakeups
+    // (climate sampling, leak pulsing, debounce, PIR ticks) stay on RCOSC_HF without crystal startup / TDC calibration.
+    .xoscHfAlwaysNeeded = !BOARD_LOW_POWER,
     .globalCallback = NULL,
     .globalEventMask = 0,
 };
