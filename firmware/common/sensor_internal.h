@@ -59,7 +59,7 @@ bool sensor_ota_block(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now);
 
 // PIR motion buckets & clear timer (sensor_pir.c)
 void sensor_pir_tick(sensor_t *s, uint32_t now);
-void sensor_pir_next_event(const sensor_t *s, uint32_t *next);
+void sensor_pir_next_event(const sensor_t *s, uint32_t now, uint32_t *wait);
 
 // OWS info / debug / generic downlink commands & cross-PAN migration (sensor_cmd.c)
 void sensor_send_ows_info(sensor_t *s, uint32_t now);

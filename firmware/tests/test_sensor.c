@@ -804,6 +804,26 @@ static void test_aux_pending_no_busy_spin(void)
     CHECK(!s.debug_pending && n_sent == 1);
 }
 
+static void test_next_event_overdue_deadline(void)
+{
+    sensor_t s;
+    sensor_config_t cfg = {.type = SENSOR_CONTACT_V1, .fw_version = 0x10};
+    memcpy(cfg.mac, "77A1B2C3", 8);
+    sensor_io_t io = {.tx = on_tx};
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, 1000);
+
+    // Overdue deadlines (>= 2 ms in the past) must return `now`, never wrap past `now + 0x7FFFFFFF`.
+    s.radio_phase = SENSOR_RADIO_DELAY;
+    s.radio_at = 2010;
+    CHECK(sensor_next_event(&s, 2011) == 2011);
+    CHECK(sensor_next_event(&s, 2012) == 2012);
+    CHECK(sensor_next_event(&s, 2500) == 2500);
+    // Wraparound across 0xFFFFFFFF -> 0
+    s.radio_at = 0xFFFFFFFCu;
+    CHECK(sensor_next_event(&s, 0x00000004u) == 0x00000004u);
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -836,6 +856,7 @@ int main(int argc, char **argv)
     test_shtc3_codec();
     test_awaiting_frame_failsafe();
     test_aux_pending_no_busy_spin();
+    test_next_event_overdue_deadline();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {

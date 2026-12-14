@@ -26,10 +26,3 @@ static inline void time_min_wait(uint32_t *wait, uint32_t now, uint32_t target)
         *wait = rem;
     }
 }
-
-static inline void time_min_deadline(uint32_t *next, uint32_t target)
-{
-    if (time_before(target, *next)) {
-        *next = target;
-    }
-}

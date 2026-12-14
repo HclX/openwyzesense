@@ -47,14 +47,14 @@ void sensor_pir_tick(sensor_t *s, uint32_t now)
     }
 }
 
-void sensor_pir_next_event(const sensor_t *s, uint32_t *next)
+void sensor_pir_next_event(const sensor_t *s, uint32_t now, uint32_t *wait)
 {
     if (s->state != SENSOR_JOINED || !s->pir.active) {
         return;
     }
-    time_min_deadline(next, s->pir.bucket_at);
-    time_min_deadline(next, s->pir.summary_at);
-    time_min_deadline(next, s->pir.clear_at);
+    time_min_wait(wait, now, s->pir.bucket_at);
+    time_min_wait(wait, now, s->pir.summary_at);
+    time_min_wait(wait, now, s->pir.clear_at);
 }
 
 void sensor_pir(sensor_t *s, bool active, uint32_t now)

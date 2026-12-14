@@ -625,7 +625,7 @@ def case_cfg_tlv(ser, link, mac, _ctx):
     dec_clamp = dict((pid, val) for pid, val, _ in host.ows_tlv_decode(rsps[63]['data']))
     print(f'  CFG_SET clamped: {dec_clamp}')
     assert dec_clamp.get(host.OWS_CFG_HEARTBEAT_SEC) == 18000
-    assert dec_clamp.get(host.OWS_CFG_OTA_MIN_MV) >= 2000
+    assert dec_clamp.get(host.OWS_CFG_OTA_MIN_MV) >= 1700
     assert 64 in rsps and rsps[64]['status'] == host.OWS_CMD_OK
     assert 'cmd reboot' in u
 

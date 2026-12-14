@@ -641,6 +641,7 @@ void sensor_rx(sensor_t *s, const uint8_t *frame, size_t len, uint32_t now)
         return;
     }
     bool was_wait_ack = s->radio_phase == SENSOR_RADIO_WAIT_ACK;
+    uint8_t saved_step = s->step;
     uint32_t saved_radio_at = s->radio_at;
     uint32_t acks_before = s->acks;
     sensor_state_t state_before = s->state;
@@ -665,6 +666,7 @@ void sensor_rx(sensor_t *s, const uint8_t *frame, size_t len, uint32_t now)
                     s->radio_phase = SENSOR_RADIO_IDLE;
                 }
             } else {
+                s->step = saved_step;
                 s->radio_phase = SENSOR_RADIO_WAIT_ACK;
                 s->radio_at = saved_radio_at;
             }
@@ -875,24 +877,24 @@ static uint32_t aux_deadline(const sensor_t *s, uint32_t target)
 
 uint32_t sensor_next_event(const sensor_t *s, uint32_t now)
 {
-    uint32_t next = now + 0x7FFFFFFFu;
+    uint32_t wait = 0x7FFFFFFFu;
     if (is_joining(s)) {
-        time_min_deadline(&next, s->join_deadline);
+        time_min_wait(&wait, now, s->join_deadline);
     }
     if (s->radio_phase != SENSOR_RADIO_IDLE) {
-        time_min_deadline(&next, s->radio_at);
+        time_min_wait(&wait, now, s->radio_at);
     }
     if (s->state == SENSOR_JOINED) {
-        time_min_deadline(&next, s->next_heartbeat);
+        time_min_wait(&wait, now, s->next_heartbeat);
     }
     if (aux_ready(s) && s->info_pending) {
-        time_min_deadline(&next, aux_deadline(s, s->info_at));
+        time_min_wait(&wait, now, aux_deadline(s, s->info_at));
     }
     if (aux_ready(s) && s->debug_pending) {
-        time_min_deadline(&next, aux_deadline(s, s->debug_at));
+        time_min_wait(&wait, now, aux_deadline(s, s->debug_at));
     }
-    sensor_pir_next_event(s, &next);
-    return time_before(next, now) ? now : next;
+    sensor_pir_next_event(s, now, &wait);
+    return now + wait;
 }
 
 static void dispatch_aux(sensor_t *s, bool *pending, uint32_t target, uint8_t action, uint32_t now)
