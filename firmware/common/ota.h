@@ -26,6 +26,8 @@
 
 #include <stdint.h>
 
+#include "endian.h"
+
 // Sub-IDs after APP_OURS (the same numbers as the host protocol's OWS_SUB_OTA_*)
 enum { APP_OTA_OFFER = 0x10, APP_OTA_REQUEST = 0x11, APP_OTA_BLOCK = 0x12, APP_OTA_DONE = 0x13 };
 
@@ -46,10 +48,10 @@ enum {
 
 static inline uint32_t ota_be32(const uint8_t *p)
 {
-    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    return ows_get_be32(p);
 }
 
 static inline void ota_put_be32(uint8_t *p, uint32_t v)
 {
-    p[0] = (uint8_t)(v >> 24), p[1] = (uint8_t)(v >> 16), p[2] = (uint8_t)(v >> 8), p[3] = (uint8_t)v;
+    ows_put_be32(p, v);
 }

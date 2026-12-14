@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "endian.h"
 #include "mac154.h"
 
 // docs/design/nv-format.md
@@ -13,22 +14,12 @@
 
 static const uint8_t page_header[PAGE_HDR] = {'O', 'W', 'N', 'V', NV_FORMAT_VERSION, 0xFF, 0xFF, 0xFF};
 
-static uint16_t le16(const uint8_t *p)
-{
-    return (uint16_t)(p[0] | p[1] << 8);
-}
-
-static uint32_t le32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
-}
-
 static uint32_t record_crc(uint16_t item, uint16_t sub, const uint8_t *data, uint16_t len)
 {
     uint8_t b[6 + NV_MAX_DATA];
-    b[0] = (uint8_t)item, b[1] = (uint8_t)(item >> 8);
-    b[2] = (uint8_t)sub, b[3] = (uint8_t)(sub >> 8);
-    b[4] = (uint8_t)len, b[5] = (uint8_t)(len >> 8);
+    ows_put_le16(b, item);
+    ows_put_le16(b + 2, sub);
+    ows_put_le16(b + 4, len);
     memcpy(b + 6, data, len);
     return crc32_ieee(b, 6 + (size_t)len);
 }
@@ -50,12 +41,14 @@ static bool next(const uint8_t *page, uint32_t *at, rec_t *r)
         return false;
     }
     r->at = *at;
-    r->item = le16(h + 2), r->sub = le16(h + 4), r->len = le16(h + 6);
+    r->item = ows_get_le16(h + 2);
+    r->sub = ows_get_le16(h + 4);
+    r->len = ows_get_le16(h + 6);
     if (r->len % 4 || r->len > NV_MAX_DATA || *at + REC + r->len > NV_PAGE_SIZE) {
         return false;
     }
     r->live = h[1] == LIVE;
-    r->good = le32(h + 8) == record_crc(r->item, r->sub, h + REC, r->len);
+    r->good = ows_get_le32(h + 8) == record_crc(r->item, r->sub, h + REC, r->len);
     *at += REC + r->len;
     return true;
 }
@@ -230,8 +223,8 @@ __attribute__((noinline)) static bool compact(nvstore_t *nv, uint16_t skip_item,
     }
     for (size_t k = 0; k < used;) {
         const uint8_t *h = keep + k;
-        uint16_t len = le16(h + 6);
-        if (!append(nv, le16(h + 2), le16(h + 4), h + REC, len)) {
+        uint16_t len = ows_get_le16(h + 6);
+        if (!append(nv, ows_get_le16(h + 2), ows_get_le16(h + 4), h + REC, len)) {
             return false;
         }
         k += REC + (size_t)len;

@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "endian.h"
+
 uint32_t crc32_ieee(const uint8_t *data, size_t n)
 {
     uint32_t crc = 0xFFFFFFFFu;
@@ -14,28 +16,15 @@ uint32_t crc32_ieee(const uint8_t *data, size_t n)
     return ~crc;
 }
 
-static void put_le16(uint8_t *out, uint16_t v)
-{
-    out[0] = (uint8_t)v;
-    out[1] = (uint8_t)(v >> 8);
-}
-
-static void put_le32(uint8_t *out, uint32_t v)
-{
-    for (int i = 0; i < 4; i++) {
-        out[i] = (uint8_t)(v >> (8 * i));
-    }
-}
-
 void mac_fcs(const uint8_t *frame, size_t n, uint8_t fcs[4])
 {
-    put_le32(fcs, crc32_ieee(frame, n));
+    ows_put_le32(fcs, crc32_ieee(frame, n));
 }
 
 void mac_ack_fcs(const uint8_t ack[3], uint8_t fcs[4])
 {
     const uint8_t padded[4] = {ack[0], ack[1], ack[2], 0};
-    put_le32(fcs, crc32_ieee(padded, 4));
+    ows_put_le32(fcs, crc32_ieee(padded, 4));
 }
 
 bool mac_parse(const uint8_t *b, size_t n, mac_frame_t *m)
@@ -46,7 +35,7 @@ bool mac_parse(const uint8_t *b, size_t n, mac_frame_t *m)
     if (n < 3) {
         return false;
     }
-    m->fc = (uint16_t)(b[0] | b[1] << 8);
+    m->fc = ows_get_le16(b);
     m->type = m->fc & 7;
     m->pending = (m->fc >> 4) & 1;
     m->ack_req = (m->fc >> 5) & 1;
@@ -62,7 +51,7 @@ bool mac_parse(const uint8_t *b, size_t n, mac_frame_t *m)
         if (i + 2 > n) {
             return false;
         }
-        m->dst_pan = (uint16_t)(b[i] | b[i + 1] << 8);
+        m->dst_pan = ows_get_le16(b + i);
         i += 2;
     }
     for (int side = 0; side < 2; side++) {
@@ -75,7 +64,7 @@ bool mac_parse(const uint8_t *b, size_t n, mac_frame_t *m)
                 if (i + 2 > n) {
                     return false;
                 }
-                m->src_pan = (uint16_t)(b[i] | b[i + 1] << 8);
+                m->src_pan = ows_get_le16(b + i);
                 i += 2;
             }
         }
@@ -100,11 +89,11 @@ size_t mac_build_data(uint8_t *out, uint8_t seq, uint16_t pan, uint16_t dst, uin
                       size_t n, bool ack_req)
 {
     uint16_t fc = MAC_DATA | (ack_req << 5) | (1 << 6) | (MAC_ADDR_SHORT << 10) | (MAC_ADDR_SHORT << 14);
-    put_le16(out, fc);
+    ows_put_le16(out, fc);
     out[2] = seq;
-    put_le16(out + 3, pan);
-    put_le16(out + 5, dst);
-    put_le16(out + 7, src);
+    ows_put_le16(out + 3, pan);
+    ows_put_le16(out + 5, dst);
+    ows_put_le16(out + 7, src);
     memcpy(out + 9, payload, n);
     return 9 + n;
 }
