@@ -1,4 +1,4 @@
-// Internal helpers shared across the modular sensor state-machine files (common/sensor*.c).
+// Internal helpers shared across the modular sensor state-machine files (common/sensor/).
 #pragma once
 
 #include <stdbool.h>

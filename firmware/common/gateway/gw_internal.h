@@ -1,4 +1,4 @@
-// Internal helpers shared across the modular gateway files (common/gateway.c, gw_*.c).
+// Internal helpers shared across the modular gateway files (common/gateway/).
 #pragma once
 
 #include <stdbool.h>
