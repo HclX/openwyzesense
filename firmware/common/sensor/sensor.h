@@ -19,6 +19,14 @@ typedef enum {
     SENSOR_JOINED,
 } sensor_state_t;
 
+// Explicit radio-wait phase: RX is on iff joining, WAIT_ACK, or WAIT_FRAME (each bounded by radio_at).
+typedef enum {
+    SENSOR_RADIO_IDLE = 0,    // RX off (unless joining), no radio action armed
+    SENSOR_RADIO_DELAY,       // RX off (unless joining), run `step` at `radio_at`
+    SENSOR_RADIO_WAIT_ACK,    // RX on: awaiting MAC ACK for `out[]`, retry at `radio_at`
+    SENSOR_RADIO_WAIT_FRAME,  // RX on: ACK had Frame Pending; wait until `radio_at` then run `step`
+} sensor_radio_phase_t;
+
 typedef struct {
     uint32_t board_id, version;
     uint32_t size[2], crc[2];  // of the slot-A and slot-B builds, as their slot headers have them
@@ -96,16 +104,10 @@ typedef struct {
     // MAC: one frame awaiting its ACK (9-byte MAC header + up to APP_MAX_PAYLOAD encrypted bytes)
     uint8_t out[9 + APP_MAX_PAYLOAD];
     uint8_t out_len;
-    bool awaiting_ack;
-    bool awaiting_frame;      // an ACK said frame-pending: the frame is coming
-    uint32_t frame_deadline;  // hard RX ceiling for awaiting_frame (#159)
+    sensor_radio_phase_t radio_phase;
+    uint32_t radio_at;  // retry time (WAIT_ACK), frame ceiling (WAIT_FRAME), or action time (DELAY)
     uint8_t tries;
-    uint32_t retry_at;
-
-    // what to do next, and when
-    uint8_t step;     // the current action (kept after it runs, for on_ack)
-    bool step_armed;  // run it at step_at
-    uint32_t step_at;
+    uint8_t step;  // current or pending action (kept after it runs, for on_ack)
     uint8_t polls_left;
     sensor_queued_t queued[SENSOR_QUEUE_LEN];  // reports waiting to be sent
     uint8_t n_queued;
@@ -214,6 +216,9 @@ bool sensor_poll(sensor_t *s, uint32_t now);
 // A frame from the air (MAC frame without FCS), and the passing of time. Call sensor_tick often.
 void sensor_rx(sensor_t *s, const uint8_t *frame, size_t len, uint32_t now_ms);
 void sensor_tick(sensor_t *s, uint32_t now_ms);
+
+// Whether the sensor is paired with one of our gateways with the secured link enabled and holds its key.
+bool sensor_is_secured(const sensor_t *s);
 
 // Whether the receiver must be on now. A joined sensor hears its gateway only in answer to its own frames (an
 // ACK ~2 ms after them, or the frame a pending ACK announces), so it listens only while joining, while awaiting

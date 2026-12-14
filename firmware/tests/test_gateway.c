@@ -590,7 +590,7 @@ static void test_truncated_payloads(void)
     app_encrypt(bad_a1, sizeof bad_a1, ct);
     flen = mac_build_data(frame, 2, PAN, SHORT, 0x0002, ct, 16, true);
     gw_rx(&gw, frame, flen, -50);
-    CHECK(n_host == 0 && gw.n_types == 0);
+    CHECK(n_host == 0 && gw.sensors[0].type == 0);
 }
 
 static size_t joining_used(const gateway_t *gw)
@@ -1359,7 +1359,8 @@ static void test_ota_queue_and_wildcard(void)
     app_encrypt(pt, 15, ct);
     gw_rx(&gw, f, mac_build_data(f, 5, PAN, SHORT, 0x11, ct, 16, true), -50);
     gw_host(&gw, ack, host_build_ack(ack, HOST_OWS_RSP, false));
-    CHECK(gw.ota.wildcard_done == (1ull << 0) && gw.ota.wildcard_skip == (1ull << 1));
+    CHECK(gw.sensors[0].wildcard_done && !gw.sensors[0].wildcard_skip && !gw.sensors[1].wildcard_done &&
+          gw.sensors[1].wildcard_skip);
 
     // Insert "77000000" (short 0x09, sub 1) at index 0 via OWS_NV_ADD_SENSOR: bits shift to idx 1 and idx 2.
     uint8_t add0[15] = {OWS_SUB_NV_IMPORT,
@@ -1379,13 +1380,14 @@ static void test_ota_queue_and_wildcard(void)
                         0x00};
     call_ows(&gw, add0, sizeof add0, &h);
     CHECK(h.payload[2] == 0x00 && !memcmp(gw.sensors[0].mac, "77000000", 8));
-    CHECK(gw.ota.wildcard_done == (1ull << 1) && gw.ota.wildcard_skip == (1ull << 2));
+    CHECK(!gw.sensors[0].wildcard_done && !gw.sensors[0].wildcard_skip && gw.sensors[1].wildcard_done &&
+          gw.sensors[2].wildcard_skip);
 
     // Delete "77000001" (now at index 1): its done bit is removed, and "77000002"'s skip bit shifts back to index 1.
     uint8_t del_pkt[HOST_MAX_PACKET];
     gw_host(&gw, del_pkt, host_build(del_pkt, HOST_DELETE_SENSOR, (const uint8_t *)"77000001", 8, false));
     gw_host(&gw, ack, host_build_ack(ack, HOST_DELETE_SENSOR + 1, false));
-    CHECK(gw.ota.wildcard_done == 0 && gw.ota.wildcard_skip == (1ull << 1));
+    CHECK(!gw.sensors[0].wildcard_done && !gw.sensors[1].wildcard_done && gw.sensors[1].wildcard_skip);
     n_tx = 0;
     gw_rx(&gw, dreq2, sizeof dreq2, -50);  // "77000002" still suppressed by wildcard_skip!
     CHECK(n_tx == 1 && (tx[0].b[0] & 0x10) == 0);

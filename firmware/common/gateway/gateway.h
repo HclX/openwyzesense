@@ -75,9 +75,12 @@ enum {
 typedef struct {
     uint8_t mac[8];  // ASCII
     uint16_t short_addr;
-    uint16_t nv_sub;  // its record in the NV page (item 5, this sub-ID)
-    bool secure;      // it proved its key (SL_HELLO): its stock-format reports are dropped; kept in its NV record
-                      // (byte 18 bit 0, NV_SENSOR_SECURE) until it is paired again
+    uint16_t nv_sub;         // its record in the NV page (item 5, this sub-ID)
+    uint8_t type;            // learned SENSOR_* type from reports / A3 / NV import (0: unknown)
+    bool secure : 1;         // it proved its key (SL_HELLO): stock-format reports dropped; NV byte 18 bit 0
+    bool info_req : 1;       // RAM flag: send B0_REQ_INFO on next 0xB0 (OWS_SUB_REQ_SENSOR_INFO)
+    bool wildcard_done : 1;  // completed (OTA_DONE_OK) in this wildcard OTA wave
+    bool wildcard_skip : 1;  // refused/failed recently in this wildcard OTA wave (suppresses burst polls)
 } gw_sensor_t;
 
 // The secured link (seclink.h, docs/design/security.md): sessions in RAM, the oldest replaced when full (that sensor
@@ -109,15 +112,12 @@ typedef struct {
     uint64_t clock_ms;         // Unix ms, set by the host (0x5333)
     uint64_t last_history_ms;  // 0xAD -> 0x5319 monotonic tiebreaker when consecutive records share a timestamp
     uint16_t n_sensors;
-    uint16_t n_types;
     uint16_t list_cursor, list_limit;
     nvstore_t *nv;           // the sensor table's flash page, or NULL
     const void *build_info;  // OWS_SUB_BUILD_INFO's answer: the image's block (common/build_info.h), or NULL
     uint16_t build_info_len;
     gw_io_t io;
     struct {  // GW_FLAG_OTA: update wave staged by the host (up to GW_MAX_OTA_TARGETS MACs or wildcard "********")
-        uint64_t wildcard_done;     // bit i: gw->sensors[i] completed (OTA_DONE_OK) in this wildcard wave
-        uint64_t wildcard_skip;     // bit i: gw->sensors[i] refused/failed recently (suppresses burst polls)
         uint32_t wildcard_skip_ms;  // when wildcard_skip was last set (expires after 15 s or on next A1)
         uint32_t active_ms;
         uint32_t want;        // the block asked for last: offset, slot build, length, bytes the host sent of it
@@ -170,20 +170,15 @@ typedef struct {
     gw_session_t sessions[GW_MAX_SESSIONS];
     uint8_t net_key[16];  // OWS_SUB_NET_KEY, from the host at every start; never in flash
     bool have_net_key;
-    struct {
-        uint16_t short_addr;
-        uint8_t type;
-    } types[GW_MAX_SENSORS];  // from each sensor's reports
-    uint8_t mac[8];           // the gateway's ASCII MAC (Get MAC)
-    uint8_t dsn, bsn;         // sequence numbers: data/command frames, beacons
-    bool list_active;         // 0x5330 -> 0x5331 streaming cursor paced by free unacked[] slots
-    bool time_req_armed;      // asking the host for the time (0x5332): from its Finish Auth on
-    bool permit;              // pairing on (0x531C)
-    bool beacon_due;          // a beacon request heard, its beacon not sent yet
-    bool ccfg_armed;          // OWS_SUB_CCFG step 1 done, until ccfg_until
+    uint8_t mac[8];       // the gateway's ASCII MAC (Get MAC)
+    uint8_t dsn, bsn;     // sequence numbers: data/command frames, beacons
+    bool list_active;     // 0x5330 -> 0x5331 streaming cursor paced by free unacked[] slots
+    bool time_req_armed;  // asking the host for the time (0x5332): from its Finish Auth on
+    bool permit;          // pairing on (0x531C)
+    bool beacon_due;      // a beacon request heard, its beacon not sent yet
+    bool ccfg_armed;      // OWS_SUB_CCFG step 1 done, until ccfg_until
     bool history_seen;
-    bool usb_hid;            // Wyze USB dongle CH554 bridge: refuses OWS_SUB_ENTER_SBL; CH554 handles 0x4312 in HW
-    uint64_t info_req_bits;  // per-sensor RAM bit: send B0_REQ_INFO on next 0xB0 (OWS_SUB_REQ_SENSOR_INFO)
+    bool usb_hid;  // Wyze USB dongle CH554 bridge: refuses OWS_SUB_ENTER_SBL; CH554 handles 0x4312 in HW
 } gateway_t;
 
 void gw_init(gateway_t *gw, uint16_t pan, uint16_t short_addr, uint64_t ext, const uint8_t mac[8], const gw_io_t *io);

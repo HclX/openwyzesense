@@ -9,9 +9,21 @@ get_filename_component(OWS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-add_library(ows_common STATIC common/mac154.c common/host_proto.c common/wyze_app.c common/gateway.c common/sensor.c common/nvstore.c common/ccfg_check.c common/boot_slot.c common/slot_hash.c common/seclink.c common/shtc3.c)
-target_include_directories(ows_common PUBLIC common)
+add_library(ows_common STATIC
+    common/mac154.c common/host_proto.c common/wyze_app.c
+    common/gateway/gateway.c common/gateway/gw_table.c common/gateway/gw_seclink.c common/gateway/gw_ota.c
+    common/gateway/gw_rf.c common/gateway/gw_host.c
+    common/sensor/sensor.c common/sensor/sensor_ota.c common/sensor/sensor_seclink.c common/sensor/sensor_pir.c
+    common/sensor/sensor_cmd.c
+    common/nvstore.c common/ccfg_check.c common/boot_slot.c common/slot_hash.c common/seclink.c common/shtc3.c)
+target_include_directories(ows_common PUBLIC common common/gateway common/sensor)
 target_compile_options(ows_common PRIVATE -Wall -Wextra -Werror)
+
+set(OWS_APP_SOURCES_gateway apps/gateway/gateway_app.c)
+set(OWS_APP_SOURCES_sensor
+    apps/sensor/sensor_app.c apps/sensor/sensor_nv.c apps/sensor/sensor_cfg.c apps/sensor/sensor_ota.c
+    apps/sensor/sensor_inputs.c apps/sensor/sensor_console.c)
+set(OWS_APP_SOURCES_sniffer apps/sniffer/sniffer_app.c)
 
 if(NOT CMAKE_CROSSCOMPILING)
     option(OWS_LIBFUZZER "Build fuzz targets with Clang libFuzzer (-fsanitize=fuzzer)" OFF)
@@ -66,7 +78,7 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_include_directories(board_host PUBLIC hal boards/host)
     target_link_libraries(board_host PUBLIC ows_common)
     target_compile_options(board_host PRIVATE ${host_flags})
-    add_library(apps_host STATIC apps/gateway/gateway_app.c apps/sensor/sensor_app.c apps/sniffer/sniffer_app.c)
+    add_library(apps_host STATIC ${OWS_APP_SOURCES_gateway} ${OWS_APP_SOURCES_sensor} ${OWS_APP_SOURCES_sniffer})
     target_include_directories(apps_host PUBLIC apps/gateway apps/sensor apps/sniffer)
     target_link_libraries(apps_host PUBLIC board_host)
     target_compile_definitions(apps_host PRIVATE OWS_DEBUG=1 OWS_VERSION="host")
@@ -253,13 +265,13 @@ function(ows_product name app board)
     set(ld "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}/${BOARD_CHIP}.ld")
     # ccfg.c and the startup code are linked as objects, not from a library: nothing references them
     # ccfg_builtin.c: the same CCFG again as data (hal/ccfg.h), for ccfg_restore()
-    add_executable(${name}.elf apps/${app}/main.c apps/${app}/${app}_app.c soc/cc13x0/aes_cc13x0.c "${dir}/ccfg.c"
+    add_executable(${name}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/aes_cc13x0.c "${dir}/ccfg.c"
                    soc/cc13x0/ccfg_builtin.c soc/cc13x0/build_info.c
                    "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
     target_include_directories(${name}.elf PRIVATE apps/${app})
     target_link_libraries(${name}.elf board_${board} soc_cc13x0 board_${board})
     target_compile_definitions(${name}.elf PRIVATE ${defs} ${ccfg_defs})
-    set_source_files_properties(apps/${app}/main.c apps/${app}/${app}_app.c soc/cc13x0/aes_cc13x0.c
+    set_source_files_properties(apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/aes_cc13x0.c
                                 soc/cc13x0/build_info.c soc/cc13x0/slot_header.c
                                 PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
     set_source_files_properties("${dir}/ccfg.c" soc/cc13x0/ccfg_builtin.c
@@ -282,7 +294,7 @@ function(ows_product name app board)
         foreach(slot a b)
             set(sname ${name}-slot-${slot})
             set(sld "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}/${BOARD_CHIP}_slot_${slot}.ld")
-            add_executable(${sname}.elf apps/${app}/main.c apps/${app}/${app}_app.c soc/cc13x0/aes_cc13x0.c
+            add_executable(${sname}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/aes_cc13x0.c
                            soc/cc13x0/slot_header.c soc/cc13x0/ccfg_builtin.c soc/cc13x0/build_info.c
                            "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
             target_include_directories(${sname}.elf PRIVATE apps/${app})
