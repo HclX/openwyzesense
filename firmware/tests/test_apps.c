@@ -3154,7 +3154,7 @@ static void test_secure_large_frame_retry(void)
     run(5000);
     CHECK(sn->tx_frames - tx0 >= 2);
     CHECK(sensor_app.sensor.out_len == 57);
-    CHECK(!sensor_app.sensor.awaiting_frame);
+    CHECK(sensor_app.sensor.radio_phase == SENSOR_RADIO_IDLE);
     CHECK(!sensor_listening(&sensor_app.sensor));
 
     bool got_dbg = false;
@@ -3382,8 +3382,8 @@ static void test_battery_reliability(void)
     sn->battery = true;
     host_boot(sn);
     run(500);
-    sensor_app.sensor.awaiting_ack = true;
-    sensor_app.sensor.retry_at = sensor_app.now_ms + 300000u;  // artificially stuck far in future
+    sensor_app.sensor.radio_phase = SENSOR_RADIO_WAIT_ACK;
+    sensor_app.sensor.radio_at = sensor_app.now_ms + 300000u;  // artificially stuck far in future
     sn->woken = true;
     run(1000);
     CHECK(sn->rx_on && sensor_app.rx_active);

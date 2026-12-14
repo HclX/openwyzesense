@@ -442,7 +442,7 @@ static void test_truncated_payloads(void)
     memset(s.token, 0xAA, sizeof s.token);
     uint8_t bad_a4[16] = {APP_JOIN_TOKEN, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
     send_enc_downlink(&s, bad_a4, sizeof bad_a4, 1000);
-    CHECK(s.token[0] == 0xAA && !s.step_armed);
+    CHECK(s.token[0] == 0xAA && s.radio_phase == SENSOR_RADIO_IDLE);
 
     // 2. Truncated 16-byte OTA offer (4F 10 ..., needs 26 bytes) must not invoke ota_offer callback.
     sensor_restore(&s, 0x65FE, 0x0F0F, 0x0007, 1, 1000);
@@ -500,12 +500,12 @@ static void test_handshake_and_queue_edge_cases(void)
     CHECK(s.polls_left == 5 && s.clock_ms == 0x123456u);
 
     // 2. Missed 3-byte MAC ACK on DATA_REQ is disarmed when coordinator downlink (A4) arrives directly.
-    s.awaiting_ack = true;
+    s.radio_phase = SENSOR_RADIO_WAIT_ACK;
     s.out[0] = MAC_CMD;
     uint32_t acks_before = s.acks;
     uint8_t good_a4[17] = {APP_JOIN_TOKEN, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
     send_enc_downlink(&s, good_a4, sizeof good_a4, 1600);
-    CHECK(!s.awaiting_ack && s.acks == acks_before + 1 && s.step_armed);
+    CHECK(s.radio_phase == SENSOR_RADIO_DELAY && s.acks == acks_before + 1);
 
     // 3. Overall 30 s JOIN_TIMEOUT_MS expires a wedged handshake cleanly back to SENSOR_IDLE.
     uint32_t next_ev = sensor_next_event(&s, 30000);
@@ -520,8 +520,8 @@ static void test_handshake_and_queue_edge_cases(void)
     sensor_event(&s, false, 40105);  // queued[1]: close (0) before tick transmits queued[0]
     CHECK(s.n_queued == 2 && s.queued[0].data[0] == 1 && s.queued[1].data[0] == 0);
 
-    sensor_tick(&s, 40110);  // transmits queued[0] (open = 1), awaiting_ack = true
-    CHECK(s.awaiting_ack && s.step == 7);
+    sensor_tick(&s, 40110);  // transmits queued[0] (open = 1), radio_phase = SENSOR_RADIO_WAIT_ACK
+    CHECK(s.radio_phase == SENSOR_RADIO_WAIT_ACK && s.step == 7);
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_EVENT && pt[14] == 1);
     uint8_t first_seq = sent[(n_sent - 1) % 64].b[2];
@@ -537,7 +537,7 @@ static void test_handshake_and_queue_edge_cases(void)
     // ACKing first_seq pops queued[0], and next report sends queued[1] (close = 0).
     uint8_t ack0[3] = {0x02, 0x00, first_seq};
     sensor_rx(&s, ack0, 3, 40120);
-    CHECK(!s.awaiting_ack && s.n_queued == 3 && s.queued[0].data[0] == 0);
+    CHECK(s.radio_phase != SENSOR_RADIO_WAIT_ACK && s.n_queued == 3 && s.queued[0].data[0] == 0);
     uint32_t now = 40120;
     CHECK(run(&s, &now, 40260) == 1);
     decrypt_last(pt, &n);
@@ -722,7 +722,7 @@ static void test_shtc3_codec(void)
     CHECK(!shtc3_decode_rh_first(raw, &cc, &hum));
 }
 
-// Failsafe (#159): awaiting_frame must never latch RX on when step_armed is false or past frame_deadline.
+// Failsafe (#159): radio_phase bounds every RX wait with radio_at, and sensor_abort_rx() drops any listening state.
 static void test_awaiting_frame_failsafe(void)
 {
     sensor_t s;
@@ -731,31 +731,27 @@ static void test_awaiting_frame_failsafe(void)
     sensor_init(&s, &cfg, &io);
     sensor_restore(&s, 0x1234, 0x1111, 0x2222, 1, 1000);
 
-    // Case 1: awaiting_frame set without step_armed must not keep RX on and clears on tick.
-    s.awaiting_frame = true;
-    s.step_armed = false;
+    // Case 1: SENSOR_RADIO_DELAY never keeps RX on.
+    s.radio_phase = SENSOR_RADIO_DELAY;
+    s.radio_at = 62000;
     CHECK(!sensor_listening(&s));
-    CHECK(sensor_next_event(&s, 2000) == 2000);
-    sensor_tick(&s, 2000);
-    CHECK(!s.awaiting_frame);
 
-    // Case 2: awaiting_frame with a distant step_at still wakes and clears at frame_deadline.
-    s.awaiting_frame = true;
-    s.step_armed = true;
-    s.step_at = 62000;
-    s.frame_deadline = 2500;
+    // Case 2: SENSOR_RADIO_WAIT_FRAME listens until radio_at, wakes at radio_at, and clears RX on tick.
+    s.radio_phase = SENSOR_RADIO_WAIT_FRAME;
+    s.step = 0;
+    s.radio_at = 2500;
     CHECK(sensor_listening(&s));
     CHECK(sensor_next_event(&s, 2000) == 2500);
     sensor_tick(&s, 2500);
-    CHECK(!s.awaiting_frame);
+    CHECK(s.radio_phase == SENSOR_RADIO_IDLE);
     CHECK(!sensor_listening(&s));
 
     // Case 3: sensor_abort_rx() immediately drops any wedged listening state (ACK wait, frame wait, or scan).
-    s.awaiting_ack = true;
-    s.retry_at = 999999;
+    s.radio_phase = SENSOR_RADIO_WAIT_ACK;
+    s.radio_at = 999999;
     CHECK(sensor_listening(&s));
     sensor_abort_rx(&s, 3000);
-    CHECK(!sensor_listening(&s) && !s.awaiting_ack && !s.awaiting_frame);
+    CHECK(!sensor_listening(&s) && s.radio_phase == SENSOR_RADIO_IDLE);
 
     s.state = SENSOR_SCANNING;
     CHECK(sensor_listening(&s));
@@ -780,25 +776,25 @@ static void test_aux_pending_no_busy_spin(void)
 
     // 1. Active OTA with next step at 2150: must sleep until 2150, not spin at 2050.
     s.ota.active = true;
-    s.step_armed = true;
-    s.step_at = 2150;
+    s.radio_phase = SENSOR_RADIO_DELAY;
+    s.radio_at = 2150;
     CHECK(sensor_next_event(&s, 2050) == 2150);
     s.ota.active = false;
-    s.step_armed = false;
+    s.radio_phase = SENSOR_RADIO_IDLE;
 
     // 2. Awaiting ACK with retry at 2300: must sleep until 2300, not spin at 2050.
-    s.awaiting_ack = true;
-    s.retry_at = 2300;
+    s.radio_phase = SENSOR_RADIO_WAIT_ACK;
+    s.radio_at = 2300;
     CHECK(sensor_next_event(&s, 2050) == 2300);
-    s.awaiting_ack = false;
+    s.radio_phase = SENSOR_RADIO_IDLE;
 
     // 3. Queued report waiting for step at 2180: must sleep until 2180, not spin at 2050.
     s.n_queued = 1;
-    s.step_armed = true;
-    s.step_at = 2180;
+    s.radio_phase = SENSOR_RADIO_DELAY;
+    s.radio_at = 2180;
     CHECK(sensor_next_event(&s, 2050) == 2180);
     s.n_queued = 0;
-    s.step_armed = false;
+    s.radio_phase = SENSOR_RADIO_IDLE;
 
     // 4. Once idle, sensor_next_event() wakes immediately at 2050 and sensor_tick() dispatches debug_pending.
     s.info_pending = false;
