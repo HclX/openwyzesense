@@ -15,8 +15,10 @@
 #include "radio.h"
 #include "uart.h"
 
-#define MAX_WAIT_MS 3600000u  // clock_wait's cap on the chip
-#define IN_FLIGHT   64
+#define MAX_WAIT_MS      3600000u  // clock_wait's cap on the chip
+#define IN_FLIGHT        64
+#define FLASH_PROGRAM_US 2000ull   // ~2 ms CC1310 FlashProgram blocking time
+#define FLASH_ERASE_US   10000ull  // ~10 ms CC1310 FlashSectorErase blocking time
 
 // BL_CONFIG C5FE01C5 (bootloader, backdoor on DIO1 low), TAP_DAP_0 FFC500C5, IMAGE_VALID 0, the rest erased
 const uint8_t host_safe_ccfg[CCFG_SIZE] = {
@@ -110,6 +112,7 @@ void host_boot(host_dev_t *d)
     }
     d->booted = true;
     d->boot_us = d->wake_us = now_us;
+    d->cpu_busy_until_us = 0;
     d->kept_awake = false;
     d->console_until_us = d->battery ? now_us + 10000000ull : UINT64_MAX;
     d->woken = false;
@@ -122,6 +125,18 @@ void host_boot(host_dev_t *d)
 uint64_t host_now_us(void)
 {
     return now_us;
+}
+
+// Per-device clock: advances past global now_us while a blocking radio_tx() or flash op is in progress so
+// clock_now_ms() reflects real CC1310 blocking duration without distorting multi-device air collisions.
+static uint64_t dev_now_us(const host_dev_t *d)
+{
+    return d && d->cpu_busy_until_us > now_us ? d->cpu_busy_until_us : now_us;
+}
+
+static void dev_block_us(host_dev_t *d, uint64_t dur_us)
+{
+    d->cpu_busy_until_us = dev_now_us(d) + dur_us;
 }
 
 // --- the air ---
@@ -220,7 +235,7 @@ static void step(host_dev_t *d)
     if (wait > MAX_WAIT_MS) {
         wait = MAX_WAIT_MS;
     }
-    d->wake_us = now_us + (wait ? wait : 1) * 1000ull;
+    d->wake_us = dev_now_us(d) + (wait ? wait : 1) * 1000ull;
 }
 
 // When something is next due: a frame ending, a device's wake-up
@@ -236,7 +251,7 @@ static uint64_t next_due(void)
         if (!devs[i].booted) {
             continue;
         }
-        uint64_t w = devs[i].woken ? now_us : devs[i].wake_us;
+        uint64_t w = devs[i].woken ? dev_now_us(&devs[i]) : devs[i].wake_us;
         if (w < t) {
             t = w;
         }
@@ -250,7 +265,7 @@ static bool step_due(void)
     deliver_due();
     for (size_t i = 0; i < n_devs; i++) {
         host_dev_t *d = &devs[i];
-        if (d->booted && (d->woken || d->wake_us <= now_us)) {
+        if (d->booted && ((d->woken && dev_now_us(d) <= now_us) || d->wake_us <= now_us)) {
             step(d), ran = true;
         }
     }
@@ -512,7 +527,7 @@ bool chip_enter_sbl(void)
 
 uint32_t clock_now_ms(void)
 {
-    return (uint32_t)((now_us - cur->boot_us) / 1000);
+    return (uint32_t)((dev_now_us(cur) - cur->boot_us) / 1000);
 }
 
 void clock_wait(uint32_t max_ms)  // host_run_until() does the waiting: the apps return how long to sleep
@@ -551,6 +566,7 @@ static bool page_program(void *ctx, uint32_t off, const uint8_t *data, size_t le
         d->page[off + i] &= data[i];
     }
     d->nv_dirty = true;
+    dev_block_us(d, FLASH_PROGRAM_US);
     flash_load(d);
     return true;
 }
@@ -560,6 +576,7 @@ static bool page_erase(void *ctx)
     host_dev_t *d = ctx;
     memset(d->page, 0xFF, sizeof d->page);
     d->nv_dirty = true;
+    dev_block_us(d, FLASH_ERASE_US);
     flash_load(d);
     return true;
 }
@@ -652,7 +669,7 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     if (!cur->radio_ready || len > RADIO_MAX_FRAME || n_in_flight == IN_FLIGHT) {
         return false;
     }
-    uint64_t start = now_us;
+    uint64_t start = dev_now_us(cur);
     if (gap_us && cur->last_start_us + gap_us > start) {
         start = cur->last_start_us + gap_us;
     }
@@ -671,6 +688,7 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     }
     cur->last_start_us = start;
     cur->tx_free_us = f->end_us;
+    cur->cpu_busy_until_us = f->end_us;
     cur->tx_min_mv = cur->battery_mv > cur->tx_sag_mv ? cur->battery_mv - cur->tx_sag_mv : 0;
     cur->tx_frames++;
     rx_off(cur);
@@ -834,6 +852,7 @@ static bool flash_erase(void *ctx, uint32_t addr)
     }
     memset(d->flash + addr, 0xFF, BOOT_PAGE);
     d->flash_erases++;
+    dev_block_us(d, FLASH_ERASE_US);
     flash_load(d);
     return true;
 }
@@ -848,6 +867,7 @@ static bool flash_program(void *ctx, uint32_t addr, const uint8_t *data, size_t 
         d->flash[addr + i] &= data[i];
     }
     d->flash_programs++;
+    dev_block_us(d, FLASH_PROGRAM_US);
     flash_load(d);
     return true;
 }
