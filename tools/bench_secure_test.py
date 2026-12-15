@@ -53,6 +53,7 @@ DEFAULT_CASES = [
     'sensor_restart',
     'gw_restart_repush',
     'wrong_key_reject',
+    'checkin_backoff_clear',
 ]
 ALL_CASES = DEFAULT_CASES + ['sealed_ota']
 
@@ -311,6 +312,31 @@ def case_wrong_key_reject(ctx):
     print('  wrong K_net rejected; right K_net restored and event 0 delivered')
 
 
+def case_checkin_backoff_clear(ctx):
+    """Short-press check-in ('ota' console cmd) must clear SL_HELLO backoff immediately (#175)."""
+    ser, right_key = ctx['ser'], ctx['net_key']
+
+    # Restart gateway without K_net and trigger an event so the sensor drops its session and enters SL_HELLO backoff.
+    link = reopen_after_gw_restart(ctx, push_key=None)
+    ser.cmd('event 1', wait_s=0.3)
+    time.sleep(3.5)
+    info1 = ser.cmd('info', wait_s=0.5)
+    assert ' secure session' not in info1, f'expected session dropped without K_net: {info1}'
+
+    # Restore K_net and verify the sensor stays in backoff until a manual short-press check-in clears retry_at.
+    assert link.net_key(right_key) is True
+    time.sleep(2.5)
+    info2 = ser.cmd('info', wait_s=0.5)
+    assert ' secure session' not in info2, f'sensor unexpectedly left backoff before check-in: {info2}'
+
+    t0 = time.time()
+    ser.cmd('ota', wait_s=2.2)
+    dt = time.time() - t0
+    info3 = ser.cmd('info', wait_s=0.5)
+    assert ' secure session' in info3, f'short-press check-in did not clear SL_HELLO backoff: {info3}'
+    print(f'  short-press check-in cleared SL_HELLO backoff and restored session in {dt:.2f}s')
+
+
 def case_sealed_ota(ctx):
     ser, link, mac = ctx['ser'], ctx['link'], ctx['mac']
     fw_dir = ctx['fw_dir']
@@ -391,6 +417,8 @@ def case_sealed_ota(ctx):
     assert mid_queued, 'sealed OTA never reached block #15'
     assert early_rsp is None, f'mid-OTA PING fired early: {early_rsp}'
     assert ota_done == (0, target_ver), f'sealed OTA failed: {ota_done}'
+    elapsed = time.time() - t0
+    assert needs > 0 and (elapsed / needs) < 2.0, f'sealed OTA pacing regressed: {elapsed:.1f}s for {needs} blocks'
 
     time.sleep(2.5)
     _, pkts_after = bench_test.trigger_and_pump(ser, link, 'event 1', duration_s=4.0)
@@ -415,6 +443,7 @@ CASE_FUNCS = {
     'sensor_restart': case_sensor_restart,
     'gw_restart_repush': case_gw_restart_repush,
     'wrong_key_reject': case_wrong_key_reject,
+    'checkin_backoff_clear': case_checkin_backoff_clear,
     'sealed_ota': case_sealed_ota,
 }
 

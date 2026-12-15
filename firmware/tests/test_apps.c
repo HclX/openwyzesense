@@ -689,7 +689,7 @@ static void test_pair_again_as_another_type(void)
         CHECK(say(cmd, "ok", 100));
         pair_as(false, types[i]);
         CHECK(sensor_app.sensor.state == SENSOR_JOINED);
-        CHECK(say(types[i] == SENSOR_CLIMATE_V2 ? "climate 2146 48" : "event 1", "ok", 100));
+        CHECK(say(types[i] == SENSOR_CLIMATE_V2 ? "climate 2146 48" : "event 1", "ok", 300));
         run(8000);  // the reports, and for a climate sensor its B0 polls
     }
 }
@@ -1117,10 +1117,12 @@ static void test_ota_resumable(void)
     }
     sn->battery_mv = 1750;
     CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1750);
+    run(500);
     // Hysteresis: 1900 mV >= OTA_MIN_MV (1800) but < OTA_MIN_MV + 150 (1950) -> still deferred!
     sn->battery_mv = 1900;
     stage_and_press();
     CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY && last_ota_detail == 1900);
+    run(500);
     // Recover above 1950 mV: resumes from page 1 (offset 4096), skipping page 0 (0 erases for page 0)
     sn->battery_mv = 2000;
     uint32_t erases_before = sn->flash_erases;
@@ -1580,8 +1582,20 @@ static void test_any_nv_page_boots(void)
 static void check_blinks(host_dev_t *d, uint32_t half_ms, int count)
 {
     for (int i = 0; i < 2 * count; i++) {
-        CHECK(d->led[0] == (i % 2 == 0));
-        run(half_ms);
+        bool want = (i % 2 == 0);
+        // A blocking radio_tx() (~20-90 ms) can delay a blink edge on the chip, so wait for the next phase transition.
+        uint32_t waited = 0;
+        while (d->led[0] != want && waited < half_ms + 150u) {
+            run(10);
+            waited += 10;
+        }
+        CHECK(d->led[0] == want);
+        run(half_ms > 20u ? half_ms - 20u : half_ms);
+    }
+    uint32_t waited = 0;
+    while (d->led[0] && waited < half_ms + 150u) {
+        run(10);
+        waited += 10;
     }
     CHECK(!d->led[0]);
 }

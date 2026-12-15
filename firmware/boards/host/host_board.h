@@ -87,6 +87,7 @@ typedef struct {
     bool radio_ready, rx_on;
     uint64_t rx_since_us, rx_on_us;  // receiver: on since, total on-time
     uint64_t tx_free_us;             // its transmitter is busy until then
+    uint64_t cpu_busy_until_us;      // CPU blocked by radio_tx() / flash program / erase until then
     uint64_t last_start_us;          // start of its previous frame (radio_tx's gap_us)
     unsigned tx_frames;
     unsigned zero_waits, max_zero_waits;  // consecutive wait == 0 steps (catches CPU busy-spin bugs)

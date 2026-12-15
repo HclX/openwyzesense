@@ -206,11 +206,12 @@ def find_openocd():
     return shutil.which('openocd')
 
 
-def restore_slot_via_openocd(slot_to_erase):
+def restore_slot_via_openocd(slot_to_erase, full=False):
     ocd = find_openocd()
     if not ocd:
         raise RuntimeError('openocd not found; cannot restore slot')
     addr = '0x01000' if slot_to_erase == 'A' else '0x0F000'
+    size = '0xE000' if full else '0x1000'
     subprocess.run(
         [
             ocd,
@@ -221,7 +222,7 @@ def restore_slot_via_openocd(slot_to_erase):
             '-f',
             'target/ti_cc13x0.cfg',
             '-c',
-            f'init; halt; flash erase_address {addr} 0x1000; reset run; exit',
+            f'init; halt; flash erase_address {addr} {size}; reset run; exit',
         ],
         check=True,
     )
@@ -346,6 +347,13 @@ def case_ota_mid_cmd(ser, link, mac, ctx):
     target_ver = info_before['version'] + 1
     target_slot = 'B' if info_before['slot'] == 'A' else 'A'
 
+    # Ensure the inactive target slot is blank so resumable-OTA hash checks do not skip pages left over from an
+    # earlier ota_mid_cmd run (which only erases page 0 when restoring the active slot).
+    if find_openocd():
+        print(f'  clearing inactive slot {target_slot} (56 KB) via OpenOCD for clean resumable OTA...')
+        restore_slot_via_openocd(target_slot, full=True)
+        time.sleep(1.5)
+
     with tempfile.TemporaryDirectory(prefix='ows-bench-ota-') as tmp:
         tmp_p = pathlib.Path(tmp)
         img_a = slot_image.make(raw_a.read_bytes(), ctx['board_name'], target_ver, slot='a')
@@ -416,6 +424,8 @@ def case_ota_mid_cmd(ser, link, mac, ctx):
     assert mid_queued, 'OTA never reached block #15'
     assert early_rsp is None, f'mid-OTA PING fired before OTA_DONE: {early_rsp}'
     assert ota_done == (0, target_ver), f'OTA failed or wrong version: {ota_done}'
+    elapsed = time.time() - t0
+    assert needs > 0 and (elapsed / needs) < 2.0, f'OTA pacing regressed: {elapsed:.1f}s for {needs} blocks'
 
     post_rsp = next((r for r in cmd_rsps_from(collect_host(link, 4.0)) if r['seq'] == 50), None)
     if post_rsp is None:
@@ -453,6 +463,13 @@ def case_ota_resumable(ser, link, mac, ctx):
     )
     target_ver = info_before['version'] + 1
     target_slot = 'B' if info_before['slot'] == 'A' else 'A'
+
+    # Ensure the inactive target slot is blank so resumable-OTA hash checks do not skip pages left over from an
+    # earlier ota_mid_cmd run (which only erases page 0 when restoring the active slot).
+    if find_openocd():
+        print(f'  clearing inactive slot {target_slot} (56 KB) via OpenOCD for clean resumable OTA...')
+        restore_slot_via_openocd(target_slot, full=True)
+        time.sleep(1.5)
 
     img_a = slot_image.make(raw_a.read_bytes(), ctx['board_name'], target_ver, slot='a')
     img_b = slot_image.make(raw_b.read_bytes(), ctx['board_name'], target_ver, slot='b')
