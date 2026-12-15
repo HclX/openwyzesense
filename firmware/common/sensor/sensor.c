@@ -364,6 +364,14 @@ void sensor_check_in(sensor_t *s, uint32_t now)
         return;
     }
     s->check_in = true;
+    if (sensor_is_secured(s) && !s->sl.session) {
+        // Manual short-press check-in must bypass any pending SL_HELLO backoff so the user can reconnect at once.
+        s->sl.fails = 0;
+        s->sl.retry_at = now;
+        if (s->radio_phase == SENSOR_RADIO_DELAY && s->step == ACT_REPORT) {
+            sensor_schedule(s, ACT_REPORT, now);
+        }
+    }
     sensor_queue_report(s, APP_STATUS, now);
 }
 
