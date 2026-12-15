@@ -35,3 +35,10 @@ const uint8_t *boot_update_flash(void);
 
 // The other slot now holds a whole image for this board with this version (the boot selector will take it)
 bool boot_update_ok(uint32_t version);
+
+// Whether the other slot holds a valid, bootable image for this board (boot_slot_ok). If non-NULL, writes its version.
+bool boot_can_rollback(uint32_t *target_version);
+
+// Invalidates the running slot's header magic (programming word 0 to 0 without erasing running code) only after
+// re-verifying boot_can_rollback(), so the next chip_reset() boots the other slot.
+bool boot_rollback(void);

@@ -1,8 +1,9 @@
-// Sensor downlink command handlers: OWS_CMD_IDENTIFY, OWS_CMD_REBOOT, and compact BE TLV OWS_CMD_CFG_*.
+// Sensor downlink command handlers: OWS_CMD_IDENTIFY, OWS_CMD_REBOOT, OWS_CMD_ROLLBACK, and compact BE TLV OWS_CMD_CFG_*.
 #include "sensor_app_internal.h"
 
 #include <string.h>
 
+#include "boot.h"
 #include "chip.h"
 #include "endian.h"
 #include "input.h"
@@ -413,6 +414,26 @@ uint8_t sensor_app_on_ows_cmd(void *ctx, uint8_t op, const uint8_t *data, uint8_
             }
             *after_ack = true;
             return OWS_CMD_OK;
+        case OWS_CMD_ROLLBACK: {
+            if (len != 0) {
+                return OWS_CMD_BAD_ARG;
+            }
+            if (sensor_is_secured(&a->sensor) && !sealed) {
+                return OWS_CMD_REFUSED;
+            }
+            if (sensor_app_battery_mv(a) < sensor_app_eff_ota_min_mv(a)) {
+                return OWS_CMD_REFUSED;
+            }
+            uint32_t target_ver = 0;
+            if (!boot_can_rollback(&target_ver)) {
+                return OWS_CMD_REFUSED;
+            }
+            out[0] = (uint8_t)(1 - boot_running_slot());
+            ows_put_be32(out + 1, target_ver);
+            *out_len = 5;
+            *after_ack = true;
+            return OWS_CMD_OK;
+        }
         case OWS_CMD_CFG_LIST:
             return cfg_list_cmd(data, len, out, out_len);
         case OWS_CMD_CFG_GET:
@@ -431,5 +452,11 @@ void sensor_app_on_ows_cmd_after_ack(void *ctx, uint8_t op)
         sensor_console_puts("cmd reboot\r\n");
         sensor_console_flush();
         chip_reset();
+    } else if (op == OWS_CMD_ROLLBACK) {
+        sensor_console_puts("cmd rollback\r\n");
+        sensor_console_flush();
+        if (boot_rollback()) {
+            chip_reset();
+        }
     }
 }

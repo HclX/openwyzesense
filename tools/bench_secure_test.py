@@ -15,7 +15,7 @@ Test cases:
   4. sensor_restart      OWS_CMD_REBOOT over sealed link -> NV key preserved, fresh SL_HELLO/SL_SESSION on next report
   5. gw_restart_repush   Gateway ROM reset (RAM cleared) -> NV secure bit persisted, re-push K_net -> automatic resync
   6. wrong_key_reject    Gateway ROM reset + wrong K_net -> events rejected; re-push right K_net -> session recovers
-  7. sealed_ota          (--with-ota) Buttonless sealed OTA (4F 10..13) + mid-OTA PING concurrency + slot verification
+  7. sealed_ota          (--with-ota) Buttonless sealed OTA + mid-OTA PING + OWS_CMD_ROLLBACK + 2nd rollback refused
 
 By default, teardown restarts the gateway without K_net and re-pairs the bench sensor in unsecured mode so hosts that
 do not yet push K_net (e.g., wyzesense2mqtt-rs) continue receiving reports and battery debug packets immediately.
@@ -429,10 +429,39 @@ def case_sealed_ota(ctx):
     info_after = bench_test.parse_sensor_info(ser.cmd('info', wait_s=0.5))
     assert info_after and info_after['slot'] == target_slot and info_after['version'] == target_ver
 
-    if ctx['restore_slot']:
-        print(f'  restoring original slot {info_before["slot"]} via OpenOCD...')
-        bench_test.restore_slot_via_openocd(target_slot)
-        time.sleep(1.5)
+    # Roll back via authenticated OWS_CMD_ROLLBACK -> returns [orig_slot, orig_ver], reboots into orig_slot
+    orig_slot = info_before['slot']
+    orig_ver = info_before['version']
+    assert link.sensor_cmd(mac, 51, host.OWS_CMD_ROLLBACK, 0, b'') == 0x00
+    _, pkts_rb = bench_test.trigger_and_pump(ser, link, 'event 0', duration_s=4.0)
+    rb_rsp = next((r for r in bench_test.cmd_rsps_from(pkts_rb) if r['seq'] == 51), None)
+    print(f'  sealed ROLLBACK CMD_RSP: {rb_rsp}')
+    orig_slot_idx = 0 if orig_slot == 'A' else 1
+    expected_data = bytes([orig_slot_idx]) + orig_ver.to_bytes(4, 'big')
+    assert (
+        rb_rsp is not None
+        and rb_rsp['op'] == host.OWS_CMD_ROLLBACK
+        and rb_rsp['status'] == host.OWS_CMD_OK
+        and rb_rsp['data'] == expected_data
+    ), f'unexpected rollback response: {rb_rsp}'
+
+    time.sleep(2.5)
+    info_rb = bench_test.parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    print(f'  post-rollback sensor info: {info_rb}')
+    assert info_rb and info_rb['slot'] == orig_slot and info_rb['version'] == orig_ver, (
+        f'rollback did not switch slot: {info_rb}'
+    )
+
+    # Second rollback must be refused now that target_slot header magic was cleared
+    assert link.sensor_cmd(mac, 52, host.OWS_CMD_ROLLBACK, 0, b'') == 0x00
+    _, pkts_rb2 = bench_test.trigger_and_pump(ser, link, 'event 1', duration_s=4.0)
+    rb2_rsp = next((r for r in bench_test.cmd_rsps_from(pkts_rb2) if r['seq'] == 52), None)
+    print(f'  second ROLLBACK CMD_RSP (expect REFUSED): {rb2_rsp}')
+    assert rb2_rsp is not None and rb2_rsp['status'] == host.OWS_CMD_REFUSED, (
+        f'second rollback should be refused: {rb2_rsp}'
+    )
+    info_rb2 = bench_test.parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    assert info_rb2 and info_rb2['slot'] == orig_slot and info_rb2['version'] == orig_ver
 
 
 CASE_FUNCS = {

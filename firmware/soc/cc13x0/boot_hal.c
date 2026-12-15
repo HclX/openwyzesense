@@ -126,3 +126,32 @@ bool boot_update_ok(uint32_t version)
     boot_flash_t f = flash();
     return boot_running_slot() >= 0 && boot_written_ok(&f, 1 - boot_running_slot(), boot_board(), version);
 }
+
+bool boot_can_rollback(uint32_t *target_version)
+{
+    int slot = boot_running_slot();
+    if (slot < 0) {
+        return false;
+    }
+    int other = 1 - slot;
+    boot_flash_t f = flash();
+    if (!boot_slot_ok(&f, other, boot_board())) {
+        return false;
+    }
+    if (target_version) {
+        *target_version = boot_slot_version(&f, other);
+    }
+    return true;
+}
+
+bool boot_rollback(void)
+{
+    int slot = boot_running_slot();
+    if (slot < 0 || !boot_can_rollback(NULL)) {
+        return false;
+    }
+    // Clear magic ("OWSI" -> 0) in-place via a 4-byte NOR flash program: never erases running code in Page 0,
+    // and immediately makes boot_slot_ok() / slot_intact() reject this slot on the next boot_choose().
+    uint32_t zero = 0;
+    return flash_op(boot_slot_base(slot), (const uint8_t *)&zero, sizeof zero);
+}

@@ -930,6 +930,37 @@ bool boot_update_ok(uint32_t version)
     return cur->slot >= 0 && boot_written_ok(&f, 1 - cur->slot, boot_board(), version);
 }
 
+bool boot_can_rollback(uint32_t *target_version)
+{
+    if (cur->slot < 0) {
+        return false;
+    }
+    int other = 1 - cur->slot;
+    boot_flash_t f = flash_of(cur);
+    if (!boot_slot_ok(&f, other, boot_board())) {
+        return false;
+    }
+    if (target_version) {
+        *target_version = boot_slot_version(&f, other);
+    }
+    return true;
+}
+
+bool boot_rollback(void)
+{
+    if (cur->slot < 0 || !boot_can_rollback(NULL)) {
+        return false;
+    }
+    uint32_t base = boot_slot_base(cur->slot);
+    for (size_t i = 0; i < 4; i++) {
+        cur->flash[base + i] = 0;
+    }
+    cur->flash_programs++;
+    dev_block_us(cur, FLASH_PROGRAM_US);
+    flash_load(cur);
+    return true;
+}
+
 void chip_watchdog_start(uint32_t timeout_ms)
 {
     (void)timeout_ms;
