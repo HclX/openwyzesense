@@ -2558,6 +2558,86 @@ static void test_ows_sensor_cmd(void)
     CHECK(rmid && rmid->p[19] == OWS_CMD_OK && rmid->p[20] == 5 && !memcmp(rmid->p + 21, "after", 5));
 }
 
+static void test_ows_sensor_rollback(void)
+{
+    boot_ota_world(GW_FLAG_ANNOUNCE | GW_FLAG_OTA);
+    pair(false);
+    run(10000);
+    CHECK(sn->slot == 0 && running_version() == 10);
+
+    // 1. Inactive slot is empty (0xFF) -> OWS_CMD_ROLLBACK must be refused without reset
+    uint32_t resets_before = sn->resets;
+    size_t pk0 = n_got;
+    const pkt_t *q1 = queue_sensor_cmd(1, OWS_CMD_ROLLBACK, 0, NULL, 0);
+    CHECK(q1 && q1->p[1] == GW_CCFG_OK);
+    CHECK(say("event 1", "ok", 200));
+    run(2000);
+    const pkt_t *r1 = find_cmd_rsp(pk0, 1, OWS_CMD_ROLLBACK);
+    CHECK(r1 && r1->p[19] == OWS_CMD_REFUSED);
+    CHECK(sn->resets == resets_before && sn->slot == 0);
+
+    // 2. Non-empty payload -> OWS_CMD_BAD_ARG
+    pk0 = n_got;
+    uint8_t extra = 1;
+    const pkt_t *q2 = queue_sensor_cmd(2, OWS_CMD_ROLLBACK, 0, &extra, 1);
+    CHECK(q2 && q2->p[1] == GW_CCFG_OK);
+    CHECK(say("event 0", "ok", 200));
+    run(2000);
+    const pkt_t *r2 = find_cmd_rsp(pk0, 2, OWS_CMD_ROLLBACK);
+    CHECK(r2 && r2->p[19] == OWS_CMD_BAD_ARG);
+    CHECK(sn->resets == resets_before);
+
+    // 3. Upgrade Slot A (v10) -> Slot B (v11) via OTA so both slots hold valid confirmed images
+    CHECK(stage() == 0);
+    CHECK(say("event 1", "ok", 200));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    run(5000);
+    CHECK(sn->slot == 1 && running_version() == 11);
+
+    // 4. Battery below eff_ota_min_mv (default 1800 mV) -> refused without touching flash or resetting
+    resets_before = sn->resets;
+    sn->battery_mv = 1700;
+    pk0 = n_got;
+    const pkt_t *q3 = queue_sensor_cmd(3, OWS_CMD_ROLLBACK, 0, NULL, 0);
+    CHECK(q3 && q3->p[1] == GW_CCFG_OK);
+    CHECK(say("event 0", "ok", 200));
+    run(2000);
+    const pkt_t *r3 = find_cmd_rsp(pk0, 3, OWS_CMD_ROLLBACK);
+    CHECK(r3 && r3->p[19] == OWS_CMD_REFUSED);
+    CHECK(sn->resets == resets_before && sn->slot == 1);
+    sn->battery_mv = 3000;
+
+    // 5. Valid rollback: Slot B (v11) -> Slot A (v10), replies OK + [slot=0, ver=10] before reset
+    pk0 = n_got;
+    const pkt_t *q4 = queue_sensor_cmd(4, OWS_CMD_ROLLBACK, 0, NULL, 0);
+    CHECK(q4 && q4->p[1] == GW_CCFG_OK);
+    CHECK(say("event 1", "ok", 200));
+    run(3000);
+    pump_sensor();
+    const pkt_t *r4 = find_cmd_rsp(pk0, 4, OWS_CMD_ROLLBACK);
+    CHECK(r4 && r4->p[19] == OWS_CMD_OK && r4->p[20] == 5);
+    if (r4 && r4->p[20] == 5) {
+        CHECK(r4->p[21] == 0 && ows_get_be32(r4->p + 22) == 10u);
+    }
+    CHECK(sn->resets == resets_before + 1 && sn->booted);
+    CHECK(sn->slot == 0 && running_version() == 10);
+    // Old running slot (Slot B) header magic must be cleared to 0
+    uint32_t slot_b_base = boot_slot_base(1);
+    CHECK(sn->flash[slot_b_base] == 0 && sn->flash[slot_b_base + 1] == 0 && sn->flash[slot_b_base + 2] == 0 &&
+          sn->flash[slot_b_base + 3] == 0);
+
+    // 6. Second rollback must be refused now that Slot B is invalidated
+    resets_before = sn->resets;
+    pk0 = n_got;
+    const pkt_t *q5 = queue_sensor_cmd(5, OWS_CMD_ROLLBACK, 0, NULL, 0);
+    CHECK(q5 && q5->p[1] == GW_CCFG_OK);
+    CHECK(say("event 0", "ok", 200));
+    run(2000);
+    const pkt_t *r5 = find_cmd_rsp(pk0, 5, OWS_CMD_ROLLBACK);
+    CHECK(r5 && r5->p[19] == OWS_CMD_REFUSED);
+    CHECK(sn->resets == resets_before && sn->slot == 0 && running_version() == 10);
+}
+
 static void test_secure_downlink_cmd(void)
 {
     uint8_t f[127], ct[48];
@@ -3480,6 +3560,7 @@ int main(void)
     test_ows_sensor_info();
     test_ack_frame_pending();
     test_ows_sensor_cmd();
+    test_ows_sensor_rollback();
     test_ows_sensor_cfg();
     test_secure_downlink_cmd();
     test_secure_large_frame_retry();

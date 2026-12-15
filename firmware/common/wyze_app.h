@@ -41,6 +41,7 @@ enum {
     OWS_CMD_CFG_SET = 0x06,      // Set runtime config parameters (compact BE TLV entries -> echoed effective values)
     OWS_CMD_CFG_LIST = 0x07,     // List supported config parameter TLV headers (optional start_id -> up to 19 headers)
     OWS_CMD_SET_NETWORK = 0x08,  // Migrate to (pan_be16, coord_be16, short_be16) after ACK with probation & rollback
+    OWS_CMD_ROLLBACK = 0x09,     // Invalidate running slot header and reboot into the other slot (if intact) after ACK
 };
 
 // Compact 1-byte TLV header for OWS_CMD_CFG_* (big-endian values, issue #128):

@@ -87,11 +87,12 @@ Both fit comfortably under the CH554 USB-HID 56-byte payload ceiling:
 | `0x06` | `OWS_CMD_CFG_SET` | compact BE TLV entries | Applies and persists runtime config (`NV_CFG` `0x21`); echoes effective clamped values in `0xC7` |
 | `0x07` | `OWS_CMD_CFG_LIST` | optional `start_id` | Lists up to 19 supported config parameter TLV headers |
 | `0x08` | `OWS_CMD_SET_NETWORK` | `pan_be16`, `coord_be16`, `short_be16` (6 B) | Replies `0xC7 (OK)`, then switches network in RAM after ACK with probation & automatic rollback on failure (`net_mig_begin`/`commit`/`rollback`) |
+| `0x09` | `OWS_CMD_ROLLBACK` | empty | Requires sealed link when secured, `bat_mv >= eff_ota_min_mv`, and valid bootable inactive slot (`boot_slot_ok`); replies `0xC7 (OK)` with `[target_slot, target_version_be32]` (5 B), then clears running slot header magic (`boot_rollback()`) and calls `chip_reset()` after ACK |
 
 ### 3.4 Reliability & Safety Guarantees
 
 - **Retry Deduplication**: The sensor caches its last executed `(seq, op)` and result; wireless retries of the same `0xC6` resend the cached `0xC7` without re-running side effects (e.g. a retried `REBOOT` cannot reboot twice).
-- **Safe Disruptive Actions**: Commands that set `*after_ack = true` (`OWS_CMD_REBOOT`, `OWS_CMD_SET_NETWORK`) wait until `0xC7` is ACKed by the gateway (or exhausts MAC retries) before executing, matching OTA's `APP_OTA_DONE` reset pattern.
+- **Safe Disruptive Actions**: Commands that set `*after_ack = true` (`OWS_CMD_REBOOT`, `OWS_CMD_SET_NETWORK`, `OWS_CMD_ROLLBACK`) wait until `0xC7` is ACKed by the gateway (or exhausts MAC retries) before executing, matching OTA's `APP_OTA_DONE` reset pattern.
 - **No Breaking Changes**:
   - Existing `0x25` (`B0_REQ_INFO`), `0x24` (`APP_OWS_INFO`), and `4F 10`–`4F 13` OTA are untouched.
   - Older or stock sensors ignore `FP=1` on `A2` ACKs and ignore unknown `0xC6` frames (`default: return false`).
