@@ -12,4 +12,4 @@ MEMORY
 }
 
 ENTRY(resetISR)
-INCLUDE cc1310f128_sections.ld
+INCLUDE cc1310f128_slot_sections.ld

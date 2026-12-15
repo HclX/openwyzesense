@@ -16,7 +16,7 @@ set(CMAKE_OBJCOPY "${_bin}/arm-none-eabi-objcopy" CACHE FILEPATH "")
 set(CMAKE_SIZE "${_bin}/arm-none-eabi-size" CACHE FILEPATH "")
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
-set(CMAKE_C_FLAGS_INIT "-mcpu=cortex-m3 -mthumb -ffunction-sections -fdata-sections")
+set(CMAKE_C_FLAGS_INIT "-mcpu=cortex-m3 -mthumb -ffunction-sections -fdata-sections -ffile-prefix-map=${OWS_ROOT}=.")
 set(CMAKE_EXE_LINKER_FLAGS_INIT "-mcpu=cortex-m3 -mthumb -specs=nano.specs -specs=nosys.specs -Wl,--gc-sections")
 
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)

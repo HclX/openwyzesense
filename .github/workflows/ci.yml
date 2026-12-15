@@ -43,6 +43,13 @@ jobs:
       - name: Firmware (fw)
         run: cmake --preset fw && cmake --build --preset fw
 
+      - name: Verify firmware build reproducibility (#177)
+        run: |
+          cmake -S . -B build/fw-repro -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake -DCMAKE_BUILD_TYPE=MinSizeRel
+          cmake --build build/fw-repro --target sensor-contact-v1-slot-a.elf -j
+          cmp build/fw/firmware/sensor-contact-v1-slot-a.img build/fw-repro/firmware/sensor-contact-v1-slot-a.img
+          cmp build/fw/firmware/sensor-contact-v1-slot-a.elf build/fw-repro/firmware/sensor-contact-v1-slot-a.elf
+
       - name: ows-flash (for test_ows_flash_ota.py)
         run: cargo build -q -p ows-flash
 
@@ -166,6 +173,19 @@ jobs:
           uv run tools/release_bundle.py --version "$(git describe --always --dirty --tags)" --firmware in/firmware \
             --ows-flash in/tools/ows-flash --out dist
           ls -l dist
+
+      - name: OTA size and diff report against previous releases (#177)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run tools/ota_diff_report.py \
+            --firmware in/firmware \
+            --version "$(git describe --always --dirty --tags)" \
+            --github-repo "${{ github.repository }}" \
+            --last-releases 5 \
+            --exclude-tag "$GITHUB_REF_NAME" \
+            --append-notes dist/README.md \
+            --best-effort
 
       - uses: actions/upload-artifact@v4
         with:
