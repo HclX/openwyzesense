@@ -15,10 +15,11 @@
 #include <ti/drivers/dpl/HwiP.h>
 
 // RX data entries: [2-byte length][PHR 2][MAC frame][RSSI 1][timestamp 4] per element (rxConf in phy_settings.c)
-#define RX_ENTRIES    4
-#define RX_ENTRY_DATA (2 + 2 + RADIO_MAX_FRAME + 1 + 4)
-#define RX_ENTRY_SIZE ((sizeof(rfc_dataEntryGeneral_t) - 1 + RX_ENTRY_DATA + 3) & ~3u)
-#define FRAME_FIFO    8  // frames waiting for the main loop (power of two)
+#define RX_ENTRIES               4
+#define RX_ENTRY_DATA            (2 + 2 + RADIO_MAX_FRAME + 1 + 4)
+#define RX_ENTRY_SIZE            ((sizeof(rfc_dataEntryGeneral_t) - 1 + RX_ENTRY_DATA + 3) & ~3u)
+#define FRAME_FIFO               8      // frames waiting for the main loop (power of two)
+#define RADIO_REOPEN_COOLDOWN_MS 5000u  // rate-limit failed radio_reopen() retries so !rf never tight-loops
 
 static RF_Object rf_object;
 static RF_Handle rf;
@@ -32,6 +33,8 @@ static volatile bool rf_error;  // RF driver reported RF_EventError (e.g. ERROR_
 static uint32_t tx_stuck;       // transmits the radio core never finished (#85), since the start
 static uint32_t last_rx_total;  // nRxOk + nRxNok at the last radio_rx_check()
 static uint8_t quiet_checks;    // consecutive radio_rx_check() calls with zero RX activity
+static bool reopen_failed;      // last radio_reopen() left rf == NULL; rate-limit retries
+static uint32_t reopen_fail_at;
 static uint8_t rx_buf[RX_ENTRIES * RX_ENTRY_SIZE] __attribute__((aligned(4)));
 static dataQueue_t rx_queue;
 static rfc_dataEntryGeneral_t *rx_current;
@@ -145,13 +148,30 @@ static bool radio_reopen(void)
         RF_close(rf);
         rf = NULL;
     }
-    return radio_init();
+    if (radio_init()) {
+        reopen_failed = false;
+        return true;
+    }
+    reopen_failed = true;
+    reopen_fail_at = clock_now_ms();
+    return false;
+}
+
+static bool radio_ensure_open(void)
+{
+    if (rf) {
+        return true;
+    }
+    if (reopen_failed && (uint32_t)(clock_now_ms() - reopen_fail_at) < RADIO_REOPEN_COOLDOWN_MS) {
+        return false;
+    }
+    return radio_reopen();
 }
 
 bool radio_rx_start(void)
 {
     rx_wanted = true;
-    if (!rf) {
+    if (!radio_ensure_open()) {
         return false;
     }
     if (rx_on && !rx_ended) {
@@ -221,6 +241,9 @@ void radio_rx_stop(void)
 // cycle PRCM_DOMAIN_RFCORE via radio_reopen() so patches and radio setup reload cleanly.
 bool radio_rx_check(void)
 {
+    if (!rf) {
+        return radio_ensure_open() && radio_rx_start();
+    }
     uint32_t cur_total = (uint32_t)rx_stats.nRxOk + rx_stats.nRxNok;
     if (rx_on && !rx_ended && !rx_aborted && !rf_error && cur_total != last_rx_total) {
         last_rx_total = cur_total;
@@ -297,7 +320,10 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     static uint8_t tx_buf[2 + RADIO_MAX_FRAME];
     uint16_t phr = (uint16_t)(1u << 11 | (len + 4));
     bool ok;
-    if (!rf || len > RADIO_MAX_FRAME) {
+    if (len > RADIO_MAX_FRAME) {
+        return false;
+    }
+    if (!radio_ensure_open()) {
         return false;
     }
     tx_buf[0] = (uint8_t)phr;

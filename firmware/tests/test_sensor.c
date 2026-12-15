@@ -824,6 +824,38 @@ static void test_next_event_overdue_deadline(void)
     CHECK(sensor_next_event(&s, 0x00000004u) == 0x00000004u);
 }
 
+static void test_check_in_clears_sl_backoff(void)
+{
+    sensor_t s;
+    sensor_config_t cfg = {.type = SENSOR_CONTACT_V1, .fw_version = 0x10};
+    memcpy(cfg.mac, "77A1B2C3", 8);
+    sensor_io_t io = {.tx = on_tx};
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, 1000);
+    s.gw_ours = true;
+    s.gw_features = A6_OURS_SECURE;
+    s.sl.have_key = true;
+    memset(s.sl.key, 0x5A, sizeof s.sl.key);
+
+    // Simulate a secured sensor stuck in long SL_HELLO backoff with a queued report waiting for ACT_REPORT.
+    sensor_status(&s, 1000);
+    s.sl.session = false;
+    s.sl.fails = 5;
+    s.sl.retry_at = 1000u + 14400000u;
+    s.radio_phase = SENSOR_RADIO_DELAY;
+    s.radio_at = s.sl.retry_at;
+    CHECK(sensor_next_event(&s, 2000) == s.sl.retry_at);
+
+    // Short-press check-in must reset backoff and reschedule ACT_REPORT immediately so SL_HELLO transmits now.
+    n_sent = 0;
+    sensor_check_in(&s, 2000);
+    CHECK(s.sl.fails == 0);
+    CHECK(s.sl.retry_at == 2000);
+    CHECK(sensor_next_event(&s, 2000) == 2000);
+    sensor_tick(&s, 2000);
+    CHECK(s.sl.hello_sent && n_sent == 1);
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -857,6 +889,7 @@ int main(int argc, char **argv)
     test_awaiting_frame_failsafe();
     test_aux_pending_no_busy_spin();
     test_next_event_overdue_deadline();
+    test_check_in_clears_sl_backoff();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {
