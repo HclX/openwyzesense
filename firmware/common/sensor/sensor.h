@@ -74,6 +74,7 @@ typedef struct {
     uint16_t only_pan;      // join only this PAN (0: any)
     uint16_t never_pan;     // never join this PAN (0: none)
     uint32_t heartbeat_ms;  // A1 interval; 0: the stock one for the type (sensor.c)
+    // OTA build stability (#183): append new fields at the end (checked by tools/slot_layout_check.py).
 } sensor_config_t;
 
 #define SENSOR_QUEUE_LEN 4
@@ -171,6 +172,7 @@ typedef struct {
         uint32_t clear_at;
         uint32_t clear_ms;  // 0: default PIR_CLEAR_MS (40 s), else B0[9] * 1000
     } pir;
+    // OTA build stability (#183): append new fields at the end (checked by tools/slot_layout_check.py).
 } sensor_t;
 
 void sensor_init(sensor_t *s, const sensor_config_t *cfg, const sensor_io_t *io);
