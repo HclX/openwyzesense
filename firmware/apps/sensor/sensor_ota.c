@@ -1,10 +1,85 @@
 // Sensor OTA slot callbacks and APP_OWS_INFO callback (docs/design/ota.md).
 #include "sensor_app_internal.h"
 
+#include <string.h>
+
 #include "boot.h"
 #include "chip.h"
+#include "endian.h"
 #include "ota.h"
 #include "slot_hash.h"
+
+#define OTA_LOCAL_WRITE_CHUNK 128u  // 4 B-aligned RAM buffer (32 writes/page, 2 writes/row << CC1310 83/row cap)
+
+// Reconstruct page `page_idx` (1..13) from the active running slot in RAM using ephemeral 128 B `bmap`.
+// Pass 0 verifies the AES-MMO page hash in RAM without touching flash; Pass 1 programs 128 B RAM chunks.
+// Returns: 1 reconstructed & verified, 0 hash mismatch (fall back to raw RF download), -1 flash hardware error.
+static int ota_try_reloc_page(const sensor_app_t *a, const uint8_t *slot_flash, uint32_t total, uint8_t page_idx)
+{
+    const uint8_t *active_flash = boot_running_flash();
+    uint32_t page_base = (uint32_t)page_idx * BOOT_PAGE;
+    if (!active_flash || page_base >= total) {
+        return 0;
+    }
+    uint32_t valid_len = total - page_base < BOOT_PAGE ? total - page_base : BOOT_PAGE;
+    uint32_t slot_span = (uint32_t)(SLOT_B_BASE - SLOT_A_BASE);
+    uint32_t delta = a->ota_offer_slot == 1 ? slot_span : (0u - slot_span);
+    const uint8_t *src_page = active_flash + page_base;
+
+    uint32_t words[OTA_LOCAL_WRITE_CHUNK / 4u];
+    uint8_t *chunk = (uint8_t *)words;
+    uint8_t h[16] = {0};
+    uint8_t dom[16] = {'O', 'W', 'S', 'P', 0, 0, 0, page_idx, 0, 0, 0, 0, 0, 0, 0, 0};
+    aes128_mmo_update(h, dom, sizeof dom);
+
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t limit = pass == 0 ? BOOT_PAGE : valid_len;
+        for (uint32_t off = 0; off < limit; off += OTA_LOCAL_WRITE_CHUNK) {
+            size_t copy_len = off >= valid_len                          ? 0u
+                              : valid_len - off < OTA_LOCAL_WRITE_CHUNK ? (size_t)(valid_len - off)
+                                                                        : OTA_LOCAL_WRITE_CHUNK;
+            memset(chunk, 0xFF, OTA_LOCAL_WRITE_CHUNK);
+            if (copy_len) {
+                memcpy(chunk, src_page + off, copy_len);
+            }
+            for (uint32_t k = 0; k < copy_len / 4u; k++) {
+                uint32_t w_idx = (off >> 2) + k;
+                if (a->ota_reloc_bmap[w_idx >> 3] & (1u << (w_idx & 7u))) {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+                    words[k] += delta;
+#else
+                    ows_put_le32(chunk + 4u * k, ows_get_le32(chunk + 4u * k) + delta);
+#endif
+                }
+            }
+            if (pass == 0) {
+                aes128_mmo_update(h, chunk, OTA_LOCAL_WRITE_CHUNK);
+            } else if (!boot_update_write(page_base + off, chunk, copy_len)) {
+                return -1;
+            }
+        }
+        if (pass == 0 && memcmp(h, slot_flash + SLOT_HASH_TABLE_OFF + (size_t)page_idx * SLOT_HASH_ENTRY_LEN,
+                                SLOT_HASH_ENTRY_LEN) != 0) {
+            return 0;
+        }
+    }
+    return slot_hash_page_matches(slot_flash, page_idx) ? 1 : 0;
+}
+
+// Advance across already-matching target pages, returning `ota_reloc_offset(p)` for an untried cross-slot page `p >= 1`,
+// `p * BOOT_PAGE` for raw RF download, or `total` when all pages match.
+static uint32_t ota_next_work(sensor_app_t *a, const uint8_t *slot_flash, uint32_t total, uint8_t from_page)
+{
+    uint32_t next = slot_hash_next_needed(slot_flash, total, from_page);
+    if (next < total && a->ota_reloc) {
+        uint8_t p = (uint8_t)(next / BOOT_PAGE);
+        if (p >= 1u && !(a->ota_reloc_tried & (uint16_t)(1u << p))) {
+            a->ota_reloc_filled = 0;
+            return ota_reloc_offset(p);
+        }
+    }
+    return next;
+}
 
 void sensor_app_ota_open_window(sensor_app_t *a)
 {
@@ -42,15 +117,22 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
     }
 
     a->ota_has_table = false;
+    a->ota_reloc = false;
+    a->ota_reloc_filled = 0;
+    a->ota_reloc_tried = 0;
     if (!why) {
         a->ota_offer_size = o->size[o->slot];
         a->ota_offer_crc = o->crc[o->slot];
         a->ota_offer_version = o->version;
         a->ota_offer_slot = o->slot;
+        a->ota_reloc = (o->caps & OTA_CAP_RELOC) != 0 && boot_running_flash() != NULL;
         const uint8_t *slot_flash = boot_update_flash();
         if (slot_hash_can_resume(slot_flash, o->slot, o->board_id, o->version, o->size[o->slot], o->crc[o->slot])) {
-            a->ota_has_table = true;
-            o->start_offset = slot_hash_next_needed(slot_flash, SLOT_IMAGE_OFFSET + o->size[o->slot], 0);
+            uint32_t resume_at = ota_next_work(a, slot_flash, SLOT_IMAGE_OFFSET + o->size[o->slot], 0);
+            if (resume_at != 0) {
+                a->ota_has_table = true;
+                o->start_offset = resume_at;
+            }
         }
     }
     sensor_console_ota_offer(o, why);
@@ -77,16 +159,40 @@ uint8_t sensor_app_ota_write(void *ctx, uint32_t off, const uint8_t *data, size_
     }
     uint32_t total = SLOT_IMAGE_OFFSET + a->ota_offer_size;
     const uint8_t *slot_flash = boot_update_flash();
+    if (off >= OTA_RELOC_BASE) {
+        uint32_t p = (off - OTA_RELOC_BASE) / OTA_RELOC_BMAP_LEN;
+        uint32_t k = off % OTA_RELOC_BMAP_LEN;
+        if (!a->ota_reloc || !a->ota_has_table || !slot_flash || p == 0 || p >= SLOT_PAGES || p * BOOT_PAGE >= total ||
+            k != a->ota_reloc_filled || len > OTA_RELOC_BMAP_LEN - k) {
+            return OTA_DONE_REFUSED;
+        }
+        memcpy(a->ota_reloc_bmap + k, data, len);
+        a->ota_reloc_filled = (uint8_t)(k + len);
+        if (a->ota_reloc_filled < OTA_RELOC_BMAP_LEN) {
+            *next_off = off + (uint32_t)len;
+            return OTA_DONE_OK;
+        }
+        a->ota_reloc_tried |= (uint16_t)(1u << p);
+        a->ota_reloc_filled = 0;
+        int rc = ota_try_reloc_page(a, slot_flash, total, (uint8_t)p);
+        memset(a->ota_reloc_bmap, 0, sizeof a->ota_reloc_bmap);
+        if (rc < 0) {
+            return OTA_DONE_FLASH;
+        }
+        *next_off = rc > 0 ? ota_next_work(a, slot_flash, total, (uint8_t)(p + 1u)) : p * BOOT_PAGE;
+        return OTA_DONE_OK;
+    }
+
     uint32_t boundary = (off / BOOT_PAGE + 1u) * BOOT_PAGE;
     if (a->ota_has_table && off + len > boundary) {
-        // Block straddles a 4 KB page boundary: finish current page first, then hash-check the next page before erasing
+        // Block straddles a 4 KB page boundary: finish current page first, then check/relocate the next page
         size_t tail = boundary - off;
         if (!boot_update_write(off, data, tail)) {
             return OTA_DONE_FLASH;
         }
-        uint32_t skip = slot_hash_next_needed(slot_flash, total, (uint8_t)(boundary / BOOT_PAGE));
-        if (skip > boundary) {
-            *next_off = skip;
+        uint32_t next = ota_next_work(a, slot_flash, total, (uint8_t)(boundary / BOOT_PAGE));
+        if (next != boundary) {
+            *next_off = next;
             return OTA_DONE_OK;
         }
         return boot_update_write(boundary, data + tail, len - tail) ? OTA_DONE_OK : OTA_DONE_FLASH;
@@ -103,7 +209,7 @@ uint8_t sensor_app_ota_write(void *ctx, uint32_t off, const uint8_t *data, size_
         a->ota_has_table = true;
     }
     if (a->ota_has_table && off + len < total && (off + len) % BOOT_PAGE == 0) {
-        *next_off = slot_hash_next_needed(slot_flash, total, (uint8_t)((off + len) / BOOT_PAGE));
+        *next_off = ota_next_work(a, slot_flash, total, (uint8_t)((off + len) / BOOT_PAGE));
     }
     return OTA_DONE_OK;
 }

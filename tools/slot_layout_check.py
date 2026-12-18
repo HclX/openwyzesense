@@ -182,6 +182,10 @@ STRUCT_FIELDS: dict[str, list[str]] = {
         'climate_print_next',
         'climate_at',
         'was',
+        'ota_reloc',
+        'ota_reloc_filled',
+        'ota_reloc_tried',
+        'ota_reloc_bmap',
     ],
 }
 

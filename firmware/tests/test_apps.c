@@ -62,8 +62,10 @@ static void host_write(uint16_t cmd, const void *payload, size_t n)
 static struct {
     const uint8_t *img[2];  // the slot-A and slot-B builds of the update
     size_t len[2];
-    int corrupt_at;  // >= 0: serve this byte flipped
-    unsigned needs;  // 0x53F6 packets seen
+    int corrupt_at;          // >= 0: serve this byte flipped
+    int corrupt_reloc_page;  // >= 1: flip bit 0 of this page's 128 B relocation bitmap
+    unsigned needs;          // 0x53F1 0x11 packets seen in total
+    unsigned reloc_needs;    // 0x53F1 0x11 packets seen at >= OTA_RELOC_BASE
 } host_ota;
 
 static const slot_header_t *header_of(const uint8_t *img)
@@ -92,6 +94,47 @@ static void serve_need(const host_pkt_t *p)
     uint8_t slot = q[8], len = q[13], d[5 + OTA_HOST_CHUNK];
     uint32_t off = ota_be32(q + 9);
     host_ota.needs++;
+    if (off >= OTA_RELOC_BASE) {
+        host_ota.reloc_needs++;
+        if (slot > 1 || !host_ota.img[0] || !host_ota.img[1]) {
+            return;
+        }
+        uint32_t rel = off - OTA_RELOC_BASE;
+        uint32_t page = rel / OTA_RELOC_BMAP_LEN;
+        uint32_t k = rel % OTA_RELOC_BMAP_LEN;
+        uint32_t page_off = page * OTA_PAGE_BYTES;
+        if (page < 1 || page_off >= host_ota.len[0] || page_off >= host_ota.len[1] || k + len > OTA_RELOC_BMAP_LEN) {
+            return;
+        }
+        uint8_t bmap[OTA_RELOC_BMAP_LEN];
+        memset(bmap, 0, sizeof bmap);
+        uint32_t lim_a =
+            host_ota.len[0] - page_off < OTA_PAGE_BYTES ? (uint32_t)(host_ota.len[0] - page_off) : OTA_PAGE_BYTES;
+        uint32_t lim_b =
+            host_ota.len[1] - page_off < OTA_PAGE_BYTES ? (uint32_t)(host_ota.len[1] - page_off) : OTA_PAGE_BYTES;
+        uint32_t words = (lim_a < lim_b ? lim_a : lim_b) / 4u;
+        uint32_t delta = SLOT_B_BASE - SLOT_A_BASE;
+        for (uint32_t w = 0; w < words; w++) {
+            uint32_t wa, wb;
+            memcpy(&wa, host_ota.img[0] + page_off + w * 4u, 4);
+            memcpy(&wb, host_ota.img[1] + page_off + w * 4u, 4);
+            if (wb == wa + delta) {
+                bmap[w >> 3] |= (uint8_t)(1u << (w & 7u));
+            }
+        }
+        if (host_ota.corrupt_reloc_page == (int)page) {
+            bmap[0] ^= 0x01u;
+        }
+        d[0] = OWS_SUB_OTA_DATA;
+        for (uint32_t done = 0; done < len;) {
+            uint32_t n = len - done < OTA_HOST_CHUNK ? len - done : OTA_HOST_CHUNK;
+            ota_put_be32(d + 1, off + done);
+            memcpy(d + 5, bmap + k + done, n);
+            host_write(HOST_OWS_CMD, d, 5 + n);
+            done += n;
+        }
+        return;
+    }
     if (slot > 1 || !host_ota.img[slot] || off + len > host_ota.len[slot]) {
         return;
     }
@@ -755,7 +798,7 @@ static void test_sensor_without_radio(void)
 
 // --- OTA updates (docs/design/ota.md, common/ota.h) ---
 
-#define IMG_MAX (SLOT_IMAGE_OFFSET + 9000)
+#define IMG_MAX (SLOT_IMAGE_OFFSET + 13200)
 static uint8_t img_old[IMG_MAX] __attribute__((aligned(8)));
 static uint8_t img_new[2][IMG_MAX] __attribute__((aligned(8)));
 
@@ -898,12 +941,18 @@ static size_t count_ows(uint8_t sub, size_t from)
 }
 
 // The host stages the update it has for the sensor (OWS_SUB_OTA_OFFER); the gateway's answer, -1 if none
+static int stage_caps(uint8_t caps)
+{
+    uint8_t o[8 + OTA_OFFER_LEN + 1];
+    ota_offer_payload(o, sensor_app.sensor.cfg.mac);
+    o[8 + OTA_OFFER_LEN] = caps;
+    const pkt_t *r = ows_call(OWS_SUB_OTA_OFFER, o, caps ? sizeof o : 8 + OTA_OFFER_LEN);
+    return r && r->n == 2 ? r->p[1] : -1;
+}
+
 static int stage(void)
 {
-    uint8_t o[8 + OTA_OFFER_LEN];
-    ota_offer_payload(o, sensor_app.sensor.cfg.mac);
-    const pkt_t *r = ows_call(OWS_SUB_OTA_OFFER, o, sizeof o);
-    return r && r->n == 2 ? r->p[1] : -1;
+    return stage_caps(0);
 }
 
 // A short press of the sensor's button (0.3 s): its OTA window, and a check-in
@@ -1190,6 +1239,162 @@ static void test_ota_resumable(void)
     CHECK(host_ota.needs < 70);
     run(100);
     CHECK(sn->slot == 1 && running_version() == 11);
+}
+
+// Realistic dual-slot A/B image pair for #183 Item 2: identical Thumb-2 code + SRAM pointers across slots, with
+// slot-relative flash pointers differing by exact +0x0000E000 (SLOT_B_BASE - SLOT_A_BASE).
+static size_t make_reloc_image(int slot, uint8_t *img, uint32_t version, uint32_t size, uint8_t page0_edit,
+                               uint8_t page2_edit, bool confirmed)
+{
+    slot_header_t h;
+    uint32_t base = boot_slot_base(slot);
+    memset(img, 0xFF, SLOT_IMAGE_OFFSET);
+    for (uint32_t off = 0; off < size; off += 4) {
+        uint32_t w_idx = off / 4u;
+        uint32_t img_off = SLOT_IMAGE_OFFSET + off;
+        uint32_t page = img_off / BOOT_PAGE;
+        uint32_t val;
+        if (w_idx == 0) {
+            val = 0x20005000u;
+        } else if (w_idx == 1) {
+            val = (base + SLOT_IMAGE_OFFSET + 16u) | 1u;
+        } else if (page == 0) {
+            val = (w_idx % 19u == 5u) ? (base + 0x200u + (off % 0x3000u))
+                                      : (0xE0000000u ^ (w_idx * 0x9E3779B9u) ^ ((uint32_t)page0_edit << 8));
+        } else if (w_idx % 29u == 3u) {
+            val = (base + 0x400u + ((w_idx * 8u) % 0xC000u)) | 1u;  // flash function pointer (+0xE000 in slot B)
+        } else if (w_idx % 29u == 11u) {
+            val = 0x20001000u + ((w_idx * 4u) % 0x3000u);  // SRAM pointer (identical in A & B)
+        } else {
+            val = 0xBF004800u ^ (w_idx * 0x85EBCA6Bu);
+            if (page == 2u && page2_edit && (img_off % BOOT_PAGE) == 64u) {
+                val ^= (uint32_t)page2_edit << 16;
+            }
+        }
+        size_t rem = size - off < 4u ? size - off : 4u;
+        memcpy(img + img_off, &val, rem);
+    }
+    memset(&h, 0xFF, sizeof h);
+    h.magic = SLOT_MAGIC;
+    h.board_id = boot_board_id(BOARD_NAME);
+    h.version = version;
+    h.size = size;
+    h.crc = crc32_ieee(img + SLOT_IMAGE_OFFSET, size);
+    h.slot = (uint32_t)slot;
+    if (confirmed) {
+        h.confirmed = 0;
+    }
+    memcpy(img, &h, sizeof h);
+    stamp_page_hashes(img, size);
+    return SLOT_IMAGE_OFFSET + size;
+}
+
+static void host_has_reloc_update(uint32_t v, uint32_t size, uint8_t page0_edit, uint8_t page2_edit)
+{
+    host_ota.len[0] = make_reloc_image(0, img_new[0], v, size, page0_edit, page2_edit, false);
+    host_ota.len[1] = make_reloc_image(1, img_new[1], v, size, page0_edit, page2_edit, false);
+    host_ota.img[0] = img_new[0];
+    host_ota.img[1] = img_new[1];
+    host_ota.needs = 0;
+    host_ota.reloc_needs = 0;
+    host_ota.corrupt_at = -1;
+    host_ota.corrupt_reloc_page = 0;
+}
+
+// Ephemeral per-page cross-slot relocation (#183 Item 2): 128 B RAM bitmaps reconstruct unchanged A<->B pages locally
+// without storing metadata in flash, verify AES-MMO in RAM before erasing, and fall back seamlessly on mismatch.
+static void test_ota_cross_slot_reloc(void)
+{
+    static const uint8_t zero_bmap[OTA_RELOC_BMAP_LEN];
+
+    // 1. Slot A (v10, 13000 B) -> empty Slot B (v11, 12600 B, shrinking tail page 3): Pages 1..3 reconstruct locally
+    boot_ota_world(GW_FLAG_OTA | GW_FLAG_ANNOUNCE);
+    host_install_slot(sn, 0, img_old, make_reloc_image(0, img_old, 10, 13000, 10, 0, true));
+    memset(sn->flash + SLOT_B_BASE, 0xFF, SLOT_SIZE);
+    host_boot(sn);
+    run(100);
+    CHECK(sn->slot == 0 && running_version() == 10);
+    pair(false);
+    run(12000);
+
+    // Malformed 34-byte offer is refused; 33-byte offer with unknown high bit (0x80 | OTA_CAP_RELOC) masks & stages.
+    host_has_reloc_update(11, 12600, 11, 0);
+    uint8_t bad34[8 + OTA_OFFER_LEN + 2] = {0};
+    ota_offer_payload(bad34, sensor_app.sensor.cfg.mac);
+    const pkt_t *rb = ows_call(OWS_SUB_OTA_OFFER, bad34, sizeof bad34);
+    CHECK(rb && rb->n == 2 && rb->p[1] == OTA_HOST_REFUSED);
+    CHECK(stage_caps(OTA_CAP_RELOC | 0x80u) == 0);
+    short_press();
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    // Page 0 raw (52 blocks) + Pages 1..3 reloc bitmaps (3 x 2 = 6 blocks) = 58 needs instead of 161!
+    CHECK(host_ota.reloc_needs == 6 && host_ota.needs == 58);
+    CHECK(sn->flash_erases == 4);
+    CHECK(memcmp(sensor_app.ota_reloc_bmap, zero_bmap, sizeof zero_bmap) == 0);  // ephemeral: zeroed after use
+    run(500);
+    CHECK(sn->slot == 1 && running_version() == 11 && slot_holds(1, img_new[1], host_ota.len[1]));
+    run(61000);  // confirm v11 in slot B
+    CHECK(header_of(sn->flash + SLOT_B_BASE)->confirmed == 0);
+
+    // 2. Reverse Slot B (v11, 12600 B) -> Slot A (v12, 12920 B, Page 2 edited, Page 3 grown) over secured SL_FRAME:
+    // Page 1 reconstructs (-0xE000), while Pages 2 & 3 miss Pass 0 in RAM (0 wasted erases!) and download raw.
+    n_got = sn_len = 0;
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair(false);
+    run(12000);
+    CHECK(sensor_app.sensor.sl.session);
+    memset(sn->flash + SLOT_A_BASE, 0xFF, SLOT_SIZE);  // ensure target Slot A has no stale v10 pages
+    uint32_t erases_v12 = sn->flash_erases;
+    host_has_reloc_update(12, 12920, 12, 0x42);
+    CHECK(stage_caps(OTA_CAP_RELOC) == 0);
+    CHECK(say("status", "", 100));  // buttonless secured check-in takes 27 B sealed APP_OTA_OFFER
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(host_ota.reloc_needs == 6);
+    CHECK(host_ota.needs < 130);                // saved ~50 raw blocks on Page 1
+    CHECK(sn->flash_erases - erases_v12 == 4);  // Pages 0..3 erased once each; failed Pass 0 on 2 & 3 never erased!
+    run(500);
+    CHECK(sn->slot == 0 && running_version() == 12 && slot_holds(0, img_new[0], host_ota.len[0]));
+
+    // 3. Corrupt bitmap on Page 1 + battery deferral right after Page 0 -> resume at 0x80000080 ("resume at 4096")
+    n_got = sn_len = 0;
+    memset(sn->flash + SLOT_B_BASE, 0xFF, SLOT_SIZE);
+    uint32_t erases_v13 = sn->flash_erases;
+    host_has_reloc_update(13, 12920, 13, 0x42);  // Pages 1..3 identical to active v12
+    CHECK(stage_caps(OTA_CAP_RELOC) == 0);
+    CHECK(say("status", "", 100));
+    while (host_ota.reloc_needs < 1) {  // wait until Page 0 finishes and Page 1 bitmap starts
+        run(100);
+    }
+    sn->battery_mv = 1750;
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
+    CHECK(sn->flash_erases - erases_v13 == 1);  // only Page 0 erased so far
+    run(500);
+    // Recover battery and inject a corrupted Page 1 bitmap: resumes directly at Page 1 (0x80000080), rejects bad
+    // Page 1 bitmap in RAM without double-erasing, downloads Page 1 raw, and reconstructs Pages 2 & 3 locally!
+    sn->battery_mv = 3000;
+    n_got = sn_len = 0;
+    host_ota.needs = 0;
+    host_ota.reloc_needs = 0;
+    host_ota.corrupt_reloc_page = 1;
+    CHECK(stage_caps(OTA_CAP_RELOC) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(strstr(sn_text, "resume at 4096") != NULL);
+    CHECK(host_ota.reloc_needs == 6 && host_ota.needs == 52 + 6);  // Page 0 skipped, Page 1 raw (52), Pages 2..3 local!
+    CHECK(sn->flash_erases - erases_v13 == 4);                     // 1 earlier (Page 0) + 3 now (Pages 1..3) = 4 total
+    run(500);
+    CHECK(sn->slot == 1 && running_version() == 13 && slot_holds(1, img_new[1], host_ota.len[1]));
+
+    // 4. Legacy 32-byte V1 offer (caps = 0) never requests virtual 0x80000000+ relocation offsets
+    n_got = sn_len = 0;
+    memset(sn->flash + SLOT_A_BASE, 0xFF, SLOT_SIZE);
+    host_has_reloc_update(14, 12920, 14, 0x42);
+    CHECK(stage() == 0);  // 32 B V1 offer
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(host_ota.reloc_needs == 0 && host_ota.needs > 160);
+    run(500);
+    CHECK(sn->slot == 0 && running_version() == 14 && slot_holds(0, img_new[0], host_ota.len[0]));
 }
 
 // Refused: not newer than what runs. Accepted without a button press on a normal A1 check-in.
@@ -3553,6 +3758,7 @@ int main(void)
     test_ota_bad_crc();
     test_ota_battery();
     test_ota_resumable();
+    test_ota_cross_slot_reloc();
     test_ota_refused();
     test_ota_off_and_not_a_slot_image();
     test_sniffer_max_frame();

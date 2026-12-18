@@ -218,6 +218,92 @@ def test_host_link_ota_batch_and_flag_restore(tmp_path, monkeypatch):
     ]
 
 
+def test_host_link_ota_reloc_and_v1_fallback():
+    import struct
+    import sys
+
+    sys.path.insert(0, str(GT.parent / 'tools'))
+    import host_link
+    import slot_image
+
+    # Build a 2-page pair (page 0 + page 1) where words 3 and 40 of page 1 shift by +0x0000E000 across slots A/B.
+    page1_a = bytearray(b'\x5a' * 1024)
+    page1_b = bytearray(page1_a)
+    for w in (3, 40):
+        page1_a[w * 4 : w * 4 + 4] = struct.pack('<I', 0x00001801 + w * 4)
+        page1_b[w * 4 : w * 4 + 4] = struct.pack('<I', 0x0000F801 + w * 4)
+    page1_a[10 * 4 : 10 * 4 + 4] = struct.pack('<I', 0x20001234)
+    page1_b[10 * 4 : 10 * 4 + 4] = struct.pack('<I', 0x20001234)
+
+    raw_a = b'\xff' * 0x100 + struct.pack('<II', 0x20004000, 0x01101) + b'\x11' * (0x1000 - 0x108) + bytes(page1_a)
+    raw_b = b'\xff' * 0x100 + struct.pack('<II', 0x20004000, 0x0F101) + b'\x11' * (0x1000 - 0x108) + bytes(page1_b)
+    builds = [
+        slot_image.make(raw_a, 'WYZE-CONTACT-V1', 88, slot='a'),
+        slot_image.make(raw_b, 'WYZE-CONTACT-V1', 88, slot='b'),
+    ]
+
+    class RelocFakeLink(host_link.HostLink):
+        def __init__(self, events, legacy_v1=False):
+            self.backlog = list(events)
+            self.legacy_v1 = legacy_v1
+            self.offers = []
+            self.data_chunks = []
+
+        def ows_call(self, sub_id, payload=b'', timeout=1.5):
+            if sub_id == host.OWS_SUB_OTA_OFFER:
+                self.offers.append(payload)
+                if self.legacy_v1 and len(payload) != 32:
+                    return b'\xe0'
+                return b'\x00'
+            return b''
+
+        def send_ows(self, sub_id, payload=b''):
+            if sub_id == host.OWS_SUB_OTA_DATA:
+                self.data_chunks.append(payload)
+
+        def _read(self, timeout):
+            return self.backlog.pop(0) if self.backlog else None
+
+    mac = b'77000001'
+    events = [
+        {
+            'cmd': host.OWS_RSP,
+            'payload': bytes([host.OWS_SUB_OTA_NEED])
+            + mac
+            + bytes([1])
+            + (0x80000080).to_bytes(4, 'big')
+            + bytes([80]),
+        },
+        {
+            'cmd': host.OWS_RSP,
+            'payload': bytes([host.OWS_SUB_OTA_NEED])
+            + mac
+            + bytes([1])
+            + (0x800000D0).to_bytes(4, 'big')
+            + bytes([48]),
+        },
+        {'cmd': host.OWS_RSP, 'payload': bytes([host.OWS_SUB_OTA_DONE]) + mac + bytes([0]) + (88).to_bytes(4, 'big')},
+    ]
+    prog = []
+    fl = RelocFakeLink(events)
+    assert fl.ota_batch([mac], builds, timeout=5.0, progress=lambda _m, _s, d, _t: prog.append(d)) == {mac: 0}
+    assert len(fl.offers) == 1 and len(fl.offers[0]) == 33 and fl.offers[0][-1] == 0x01
+    bmap = b''.join(c[4:] for c in fl.data_chunks)
+    assert len(bmap) == 128
+    assert [w for w in range(1024) if (bmap[w >> 3] >> (w & 7)) & 1] == [3, 40]
+    assert prog == [4736, 5120]
+
+    # Legacy V1 gateway rejects 33-byte offer with 0xE0 -> host_link transparently retries 32-byte V1 offers.
+    macs = [b'77000001', b'77000002']
+    v1_events = [
+        {'cmd': host.OWS_RSP, 'payload': bytes([host.OWS_SUB_OTA_DONE]) + m + bytes([0]) + (88).to_bytes(4, 'big')}
+        for m in macs
+    ]
+    fl_v1 = RelocFakeLink(v1_events, legacy_v1=True)
+    assert fl_v1.ota_batch(macs, builds, timeout=5.0) == {m: 0 for m in macs}
+    assert [len(o) for o in fl_v1.offers] == [33, 32, 32]
+
+
 def test_parse_build_info_pages_and_host_slot_cli(tmp_path):
     import os
     import struct

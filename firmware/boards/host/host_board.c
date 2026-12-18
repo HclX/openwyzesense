@@ -919,6 +919,11 @@ bool boot_update_write(uint32_t off, const uint8_t *data, size_t len)
     return cur->slot >= 0 && boot_write(&f, 1 - cur->slot, off, data, len);
 }
 
+const uint8_t *boot_running_flash(void)
+{
+    return cur->slot < 0 ? NULL : cur->flash + boot_slot_base(cur->slot);
+}
+
 const uint8_t *boot_update_flash(void)
 {
     return cur->slot < 0 ? NULL : cur->flash + boot_slot_base(1 - cur->slot);

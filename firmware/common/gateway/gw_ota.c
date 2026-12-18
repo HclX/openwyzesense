@@ -203,7 +203,8 @@ void gw_ota_request(gateway_t *gw, uint16_t src, const uint8_t *pt)
         return;
     }
     uint32_t total = SLOT_IMAGE_OFFSET + ows_get_be32(gw->ota.offer + 8 + (size_t)8 * slot);
-    if (off >= total) {
+    uint32_t rem = ota_segment_rem(off, total, (gw->ota.caps & OTA_CAP_RELOC) != 0);
+    if (!rem) {
         return;
     }
     bool same_sensor = gw->ota.active_src == src && gw->ota.started;
@@ -217,7 +218,7 @@ void gw_ota_request(gateway_t *gw, uint16_t src, const uint8_t *pt)
     }
     gw->ota.want = off;
     gw->ota.want_slot = slot;
-    gw->ota.want_len = (uint8_t)(total - off < OTA_BLOCK ? total - off : OTA_BLOCK);
+    gw->ota.want_len = (uint8_t)(rem < OTA_BLOCK ? rem : OTA_BLOCK);
     gw->ota.filled = 0;
     memcpy(need, mac, 8);
     need[8] = slot;
@@ -242,16 +243,19 @@ bool gw_ota_poll(gateway_t *gw, uint16_t src, uint8_t seq)
         gw->ota.want_len = 0;
         gw->ota.filled = 0;
         gw_send_ack(gw, seq, true);
+        size_t extra = gw->ota.caps ? 1u : 0u;
         if (sec) {
             pt[0] = APP_OURS;
             pt[1] = APP_OTA_OFFER;
             memcpy(pt + 2, gw->ota.offer, OTA_OFFER_LEN);
-            gw_send_app(gw, src, pt, 2 + OTA_OFFER_LEN);  // sealed for a secured sensor (#28)
+            pt[2 + OTA_OFFER_LEN] = gw->ota.caps;
+            gw_send_app(gw, src, pt, 2u + OTA_OFFER_LEN + extra);  // sealed for a secured sensor (#28)
         } else {
-            // Unsecured / pre-seclink (v0.2.11) sensor: legacy 0xC0 offer for seamless migration
+            // Unsecured / pre-seclink (v0.2.11) sensor: legacy 0xC0 offer (AES-ECB pads 25 or 26 B to 32 B)
             pt[0] = 0xC0;
             memcpy(pt + 1, gw->ota.offer, OTA_OFFER_LEN);
-            gw_send_data(gw, src, pt, 1 + OTA_OFFER_LEN);
+            pt[1 + OTA_OFFER_LEN] = gw->ota.caps;
+            gw_send_data(gw, src, pt, 1u + OTA_OFFER_LEN + extra);
         }
         return true;
     }
@@ -280,7 +284,8 @@ bool gw_ota_poll(gateway_t *gw, uint16_t src, uint8_t seq)
 void gw_ota_offer_command(gateway_t *gw, const uint8_t *payload, size_t len)
 {
     uint8_t st = OTA_HOST_REFUSED;
-    bool ok = len == 8 + OTA_OFFER_LEN;
+    bool ok = len == 8u + OTA_OFFER_LEN || len == 8u + OTA_OFFER_LEN + 1u;
+    uint8_t caps = (ok && len > 8u + OTA_OFFER_LEN) ? (uint8_t)(payload[8 + OTA_OFFER_LEN] & OTA_CAPS_SUPPORTED) : 0u;
     uint32_t size_a = ok ? ows_get_be32(payload + 16) : 0;
     uint32_t size_b = ok ? ows_get_be32(payload + 24) : 0;
     if ((gw->flags & GW_FLAG_OTA) && ok && size_a <= SLOT_SIZE - SLOT_IMAGE_OFFSET &&
@@ -303,9 +308,10 @@ void gw_ota_offer_command(gateway_t *gw, const uint8_t *payload, size_t len)
             }
             st = 0;
         } else {
-            if (!gw->ota.staged || memcmp(gw->ota.offer, payload + 8, OTA_OFFER_LEN) != 0) {
+            if (!gw->ota.staged || memcmp(gw->ota.offer, payload + 8, OTA_OFFER_LEN) != 0 || gw->ota.caps != caps) {
                 gw_ota_reset(gw);
                 memcpy(gw->ota.offer, payload + 8, OTA_OFFER_LEN);
+                gw->ota.caps = caps;
             }
             if (wild) {
                 gw->ota.wildcard = true;

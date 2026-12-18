@@ -68,14 +68,17 @@ SECTIONS
     .text.warm : ALIGN(4)
     {
         *aes_cc13x0.c.obj(.text* .rodata*)
-        *boot_hal.c.obj(.text* .rodata*)
+        *boot_hal.c.obj(EXCLUDE_FILE(*) .none)
+        *boot_hal.c.obj(.text.flash_op .text.program_word .text.boot_running_slot .text.in_other_slot)
+        *boot_hal.c.obj(.text.program .text.erase_page .text.boot_running_take_attempt .text.boot_running_confirmed)
+        *boot_hal.c.obj(.text.boot_running_confirm .text.boot_running_version .text.boot_update_write)
+        *boot_hal.c.obj(.text.boot_update_flash .text.boot_update_ok .text.boot_can_rollback .text.boot_rollback)
+        *boot_hal.c.obj(.rodata*)
         *chip.c.obj(.text* .rodata*)
         *clock.c.obj(.text* .rodata*)
         *input.c.obj(.text* .rodata*)
         *nv_flash.c.obj(.text* .rodata*)
         *uart.c.obj(.text* .rodata*)
-        *climate.c.obj(.text* .rodata*)
-        *shtc3.c.obj(.text* .rodata*)
         *boot_slot.c.obj(.text* .rodata*)
         *mac154.c.obj(.text* .rodata*)
         *nvstore.c.obj(.text* .rodata*)
@@ -89,6 +92,8 @@ SECTIONS
         *board.c.obj(.rodata*)
         *board.c.obj(.text.board_init .text.board_console_touch .text.board_console_sleep)
         *board.c.obj(.text*)
+        *slot_hash.c.obj(.text* .rodata*)
+        *boot_hal.c.obj(.text*)
     } > FLASH
 
     .ARM.exidx : ALIGN(4) { *(.ARM.exidx* .gnu.linkonce.armexidx.*) } > FLASH
@@ -125,10 +130,8 @@ SECTIONS
     .text.hot_mid (ALIGN(LOADADDR(.data) + SIZEOF(.data), SLOT_ZONE_ALIGN)) :
     {
         /* Cooler protocol/NV helpers first, high-churn inputs/config/OTA at the bottom of Zone 2 */
-        *slot_hash.c.obj(.text.slot_hash_page_count .text.slot_hash_has_marker .text.slot_hash_page)
-        *slot_hash.c.obj(.text.slot_hash_root .text.slot_hash_header_valid .text.slot_hash_page_matches)
-        *slot_hash.c.obj(.text.slot_hash_can_resume .text.slot_hash_next_needed)
-        *sensor_pir.c.obj(.text.sensor_pir_tick .text.sensor_pir_next_event .text.sensor_pir)
+        *climate.c.obj(.text* .rodata*)
+        *shtc3.c.obj(.text* .rodata*)
         *sensor_seclink.c.obj(.text.sensor_is_secured .text.sensor_sl_hello .text.sensor_sl_failed .text.sensor_sl_message)
         *sensor_nv.c.obj(.text.sensor_app_save .text.sensor_app_dbm_to_tx_power .text.sensor_app_apply_tx_power)
         *sensor_nv.c.obj(.text.sensor_app_eff_low_bat_warn_mv .text.sensor_app_eff_low_bat_clear_mv)
@@ -147,8 +150,6 @@ SECTIONS
         *sensor_inputs.c.obj(.text.sensor_app_blank_event_input .text.sensor_app_unblank_if_due)
         *sensor_inputs.c.obj(.text.sensor_app_check_long_press .text.sensor_app_climate_want_sample)
         *sensor_inputs.c.obj(.text.sensor_app_climate_step .text.report_leak_state .text.sensor_app_poll_inputs)
-        *slot_hash.c.obj(.rodata*)
-        *sensor_pir.c.obj(.rodata*)
         *sensor_seclink.c.obj(.rodata*)
         *sensor_nv.c.obj(.rodata*)
         *libows_common.a:sensor_ota.c.obj(.rodata*)
@@ -157,8 +158,6 @@ SECTIONS
         *sensor_cfg.c.obj(.rodata* .text.cfg_pack_param .text.sensor_app_on_ows_cmd_after_ack)
 
         /* Wildcards for helper/new functions in cooler Zone 2 files, followed by high-churn sensor_cfg tail */
-        *slot_hash.c.obj(.text*)
-        *sensor_pir.c.obj(.text*)
         *sensor_seclink.c.obj(.text*)
         *sensor_nv.c.obj(.text*)
         *libows_common.a:sensor_ota.c.obj(.text*)
@@ -171,7 +170,8 @@ SECTIONS
     /* --- Zone 3 (Pages 11..12 on production sensors): Hot-Core (sensor_app.c + sensor.c) behind 4 KB firewall --- */
     .text : ALIGN(SLOT_ZONE_ALIGN)
     {
-        /* Optional board glue (e.g. sensor_console.c on LaunchPad; 0 B on production sensors) */
+        /* Optional board glue (e.g. sensor_console.c on LaunchPad; 0 B on production sensors) + PIR helpers */
+        *sensor_pir.c.obj(.text.sensor_pir_tick .text.sensor_pir_next_event .text.sensor_pir .text* .rodata*)
         *(EXCLUDE_FILE(*sensor_app.c.obj *sensor.c.obj) .text*)
         *(EXCLUDE_FILE(*sensor_app.c.obj *sensor.c.obj) .rodata*)
 
