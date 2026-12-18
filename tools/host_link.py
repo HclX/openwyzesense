@@ -356,12 +356,37 @@ class HostLink:
         def fields(img):
             return img[12:16][::-1] + img[16:20][::-1]  # size, CRC (header little-endian, the offer BE)
 
+        def reloc_bitmaps(pair):
+            pages = (max(len(pair[0]), len(pair[1])) + 0xFFF) // 0x1000
+            out = [bytearray(128) for _ in range(pages)]
+            delta = slot_image.SLOT_BASES[1] - slot_image.SLOT_BASES[0]
+            for pg in range(1, pages):
+                st = pg * 0x1000
+                pa, pb = pair[0][st : st + 0x1000], pair[1][st : st + 0x1000]
+                for w in range(min(len(pa), len(pb)) // 4):
+                    wa = int.from_bytes(pa[w * 4 : w * 4 + 4], 'little')
+                    wb = int.from_bytes(pb[w * 4 : w * 4 + 4], 'little')
+                    if wb == ((wa + delta) & 0xFFFFFFFF):
+                        out[pg][w >> 3] |= 1 << (w & 7)
+            return [bytes(b) for b in out]
+
         slot_image.validate_builds(builds)
+        bmaps = reloc_bitmaps(builds)
         head = builds[0]
         offer_body = head[4:8][::-1] + head[8:12][::-1] + fields(builds[0]) + fields(builds[1])
+        caps = [0x01]  # OTA_CAP_RELOC (#183); falls back transparently to 32 B V1 offer on legacy 0xE0 reply
+
+        def stage_offer(target_mac):
+            extra = bytes(caps) if caps[0] else b''
+            r = self.ows_call(host.OWS_SUB_OTA_OFFER, target_mac + offer_body + extra)
+            if r == b'\xe0' and caps[0]:
+                caps[0] = 0
+                r = self.ows_call(host.OWS_SUB_OTA_OFFER, target_mac + offer_body)
+            return r == b'\x00'
+
         wildcard = macs is None or list(macs) in ([], [b'********'], [b'*'])
         if wildcard:
-            if self.ows_call(host.OWS_SUB_OTA_OFFER, b'********' + offer_body) != b'\x00':
+            if not stage_offer(b'********'):
                 return None
             known = set(self.sensors())
             results = {}
@@ -378,7 +403,7 @@ class HostLink:
             in_flight = set(targets[:8])
             pending_queue = list(targets[8:])
             for m in targets[:8]:
-                if self.ows_call(host.OWS_SUB_OTA_OFFER, m + offer_body) != b'\x00':
+                if not stage_offer(m):
                     return None
         if staged:
             staged()
@@ -404,13 +429,33 @@ class HostLink:
                 if not wildcard and smac not in in_flight:
                     continue
                 slot, off, n = p[8], int.from_bytes(p[9:13], 'big'), p[13]
-                for k in range(off, off + n, 32):
-                    self.send_ows(host.OWS_SUB_OTA_DATA, k.to_bytes(4, 'big') + builds[slot][k : min(k + 32, off + n)])
+                if off >= 0x80000000:
+                    if not caps[0]:
+                        continue
+                    rel = off - 0x80000000
+                    pg, k = rel // 128, rel % 128
+                    if pg < 1 or pg >= len(bmaps) or k >= 128:
+                        continue
+                    end_k = min(128, k + n)
+                    for ck in range(k, end_k, 32):
+                        woff = 0x80000000 + pg * 128 + ck
+                        self.send_ows(
+                            host.OWS_SUB_OTA_DATA, woff.to_bytes(4, 'big') + bmaps[pg][ck : min(ck + 32, end_k)]
+                        )
+                    pbase = min(len(builds[slot]), pg * 0x1000)
+                    plen = min(0x1000, len(builds[slot]) - pbase)
+                    done = pbase + (end_k * plen) // 128
+                else:
+                    for k in range(off, off + n, 32):
+                        self.send_ows(
+                            host.OWS_SUB_OTA_DATA, k.to_bytes(4, 'big') + builds[slot][k : min(k + 32, off + n)]
+                        )
+                    done = off + n
                 if last_off.get(smac) != (slot, off):
                     last_off[smac] = (slot, off)
                     end = max(end, time.time() + 60.0)
                 if progress:
-                    progress(smac, slot, off + n, len(builds[slot]))
+                    progress(smac, slot, done, len(builds[slot]))
             elif sub == host.OWS_SUB_OTA_DONE and len(p) >= 13:
                 smac, st = p[:8], p[8]
                 if not wildcard and smac not in in_flight and smac not in results:
@@ -420,7 +465,7 @@ class HostLink:
                 in_flight.discard(smac)
                 if pending_queue:
                     nxt = pending_queue.pop(0)
-                    if self.ows_call(host.OWS_SUB_OTA_OFFER, nxt + offer_body) == b'\x00':
+                    if stage_offer(nxt):
                         in_flight.add(nxt)
                 if in_flight or (wildcard and (not known or not all(results.get(k) == 0 for k in known))):
                     end = max(end, time.time() + min(timeout, 120.0))

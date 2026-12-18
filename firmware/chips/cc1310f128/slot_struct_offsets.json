@@ -66,7 +66,7 @@
     }
   },
   "sensor_app_t": {
-    "sizeof": 832,
+    "sizeof": 960,
     "fields": {
       "sensor": 0,
       "nv": 520,
@@ -133,7 +133,11 @@
       "climate_have_sample": 789,
       "climate_print_next": 790,
       "climate_at": 792,
-      "was": 796
+      "was": 796,
+      "ota_reloc": 828,
+      "ota_reloc_filled": 829,
+      "ota_reloc_tried": 830,
+      "ota_reloc_bmap": 832
     }
   }
 }

@@ -88,6 +88,11 @@ typedef struct {
         bool sl_have_key;
         uint8_t sl_key[16];
     } was;
+    // Ephemeral per-page cross-slot relocation state (#183 Item 2; discarded after each page, never written to flash)
+    bool ota_reloc;
+    uint8_t ota_reloc_filled;
+    uint16_t ota_reloc_tried;
+    uint8_t ota_reloc_bmap[128];
     // OTA build stability (#183): append new fields at the end (checked by tools/slot_layout_check.py).
 } sensor_app_t;
 

@@ -30,6 +30,9 @@ uint32_t boot_board(void);
 // slot image, the data would leave the slot, or the flash fails
 bool boot_update_write(uint32_t off, const uint8_t *data, size_t len);
 
+// Direct read-only view of the running slot's flash (SLOT_SIZE bytes), or NULL if not a slot image
+const uint8_t *boot_running_flash(void);
+
 // Direct read-only view of the other (target) slot's flash (SLOT_SIZE bytes), or NULL if not a slot image
 const uint8_t *boot_update_flash(void);
 

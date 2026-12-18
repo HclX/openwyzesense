@@ -4,7 +4,6 @@
 
 #if OWS_SENSOR_CONSOLE
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -22,6 +21,57 @@
      ~(DIO_BIT(BOARD_UART_RX) | DIO_BIT(BOARD_UART_TX) | DIO_BIT(BOARD_LED_OK_DIO) | DIO_BIT(BOARD_LED_ERROR_DIO) | \
        DIO_BIT(BOARD_INPUT_EVENT_ENABLE_DIO) | DIO_BIT(BOARD_CLIMATE_PWR_DIO)))
 
+static int fmt_u32(char *out, uint32_t v)
+{
+    char tmp[10];
+    int k = 0;
+    do {
+        tmp[k++] = (char)('0' + (v % 10u));
+        v /= 10u;
+    } while (v);
+    for (int i = 0; i < k; i++) {
+        out[i] = tmp[k - 1 - i];
+    }
+    return k;
+}
+
+static int fmt_i32(char *out, int32_t v)
+{
+    if (v < 0) {
+        out[0] = '-';
+        return 1 + fmt_u32(out + 1, 0u - (uint32_t)v);
+    }
+    return fmt_u32(out, (uint32_t)v);
+}
+
+static void put_u32(uint32_t v)
+{
+    char b[12];
+    int n = fmt_u32(b, v);
+    uart_write((const uint8_t *)b, (size_t)n);
+}
+
+static void put_i32(int32_t v)
+{
+    char b[12];
+    int n = fmt_i32(b, v);
+    uart_write((const uint8_t *)b, (size_t)n);
+}
+
+static void put_hex(uint32_t v, int min_digits)
+{
+    static const char H[] = "0123456789ABCDEF";
+    char b[8];
+    int n = 8;
+    while (n > min_digits && ((v >> (4 * (n - 1))) & 0xFu) == 0u) {
+        n--;
+    }
+    for (int i = 0; i < n; i++) {
+        b[i] = H[(v >> (4 * (n - 1 - i))) & 0xFu];
+    }
+    uart_write((const uint8_t *)b, (size_t)n);
+}
+
 void sensor_console_puts(const char *s)
 {
     uart_puts(s);
@@ -37,37 +87,55 @@ void sensor_console_boot_banner(const uint8_t mac[8])
     uart_puts("\r\nOpenWyzeSense sensor " OWS_VERSION " on " BOARD_NAME ", MAC ");
     uart_write(mac, 8);
     uart_puts(OWS_PASSIVE ? ", RX only" : ", TX path built in");
-    if (boot_running_slot() >= 0) {
-        char m[32];
-        snprintf(m, sizeof m, ", slot %c v%lu", "AB"[boot_running_slot()], (unsigned long)boot_running_version());
-        uart_puts(m);
+    int slot = boot_running_slot();
+    if (slot >= 0) {
+        char sc = "AB"[slot];
+        uart_puts(", slot ");
+        uart_write((const uint8_t *)&sc, 1);
+        uart_puts(" v");
+        put_u32(boot_running_version());
     }
     uart_puts("\r\n");
 }
 
 void sensor_console_joined(const sensor_t *s, bool ok)
 {
-    char m[64];
-    if (ok) {
-        snprintf(m, sizeof m, "joined %04X %04X %04X%s\r\n", s->pan, s->coord, s->short_addr,
-                 s->gw_ours ? ", gateway ours" : "");
-    } else {
-        snprintf(m, sizeof m, "join failed\r\n");
+    if (!ok) {
+        uart_puts("join failed\r\n");
+        return;
     }
-    uart_puts(m);
+    uart_puts("joined ");
+    put_hex(s->pan, 4);
+    uart_puts(" ");
+    put_hex(s->coord, 4);
+    uart_puts(" ");
+    put_hex(s->short_addr, 4);
+    if (s->gw_ours) {
+        uart_puts(", gateway ours");
+    }
+    uart_puts("\r\n");
 }
 
 void sensor_console_ota_offer(const sensor_ota_offer_t *o, const char *why)
 {
-    char m[112];
+    char sc = "AB"[o->slot & 1u];
+    uart_puts("ota offer ");
+    put_u32(o->version);
+    uart_puts(", slot ");
+    uart_write((const uint8_t *)&sc, 1);
+    uart_puts(", ");
+    put_u32(o->size[o->slot & 1u]);
+    uart_puts(" bytes: ");
     if (!why && o->start_offset) {
-        snprintf(m, sizeof m, "ota offer %lu, slot %c, %lu bytes: resume at %lu\r\n", (unsigned long)o->version,
-                 "AB"[o->slot], (unsigned long)o->size[o->slot], (unsigned long)o->start_offset);
+        uint32_t disp = o->start_offset >= OTA_RELOC_BASE
+                            ? ((o->start_offset - OTA_RELOC_BASE) / OTA_RELOC_BMAP_LEN) * OTA_PAGE_BYTES
+                            : o->start_offset;
+        uart_puts("resume at ");
+        put_u32(disp);
     } else {
-        snprintf(m, sizeof m, "ota offer %lu, slot %c, %lu bytes: %s\r\n", (unsigned long)o->version, "AB"[o->slot],
-                 (unsigned long)o->size[o->slot], why ? why : "taken");
+        uart_puts(why ? why : "taken");
     }
-    uart_puts(m);
+    uart_puts("\r\n");
 }
 
 void sensor_console_ota_end(uint8_t status)
@@ -92,17 +160,17 @@ void sensor_console_ota_end(uint8_t status)
         default:
             break;
     }
-    char m[48];
-    snprintf(m, sizeof m, "ota %s\r\n", msg);
-    uart_puts(m);
+    uart_puts("ota ");
+    uart_puts(msg);
+    uart_puts("\r\n");
 }
 
 void sensor_console_input(int input, bool level)
 {
     static const char *const names[INPUT_COUNT] = {"event", "button", "probe", "probe_present"};
-    char m[40];
-    snprintf(m, sizeof m, "input %s %d\r\n", names[input], level);
-    uart_puts(m);
+    uart_puts("input ");
+    uart_puts(names[input]);
+    uart_puts(level ? " 1\r\n" : " 0\r\n");
 }
 
 void sensor_console_climate(bool ok, int16_t cc, uint8_t hum)
@@ -111,17 +179,28 @@ void sensor_console_climate(bool ok, int16_t cc, uint8_t hum)
         uart_puts("climate error\r\n");
         return;
     }
-    char m[48];
     int16_t frac = cc < 0 ? (int16_t)(-(cc % 100)) : (int16_t)(cc % 100);
-    snprintf(m, sizeof m, "climate %s%d.%02d C %u%%\r\n", cc < 0 && cc > -100 ? "-" : "", cc / 100, frac, hum);
-    uart_puts(m);
+    uart_puts("climate ");
+    if (cc < 0 && cc > -100) {
+        uart_puts("-");
+    }
+    put_i32(cc / 100);
+    uart_puts(frac < 10 ? ".0" : ".");
+    put_u32((uint32_t)frac);
+    uart_puts(" C ");
+    put_u32(hum);
+    uart_puts("%\r\n");
 }
 
 void sensor_console_frame(const radio_frame_t *f)
 {
     static const char hex[] = "0123456789abcdef";
     char line[16 + 2 * RADIO_MAX_FRAME + 2];
-    int n = snprintf(line, 16, "RX %d ", f->rssi);
+    line[0] = 'R';
+    line[1] = 'X';
+    line[2] = ' ';
+    int n = 3 + fmt_i32(line + 3, f->rssi);
+    line[n++] = ' ';
     for (int i = 0; i < f->len; i++) {
         line[n++] = hex[f->frame[i] >> 4];
         line[n++] = hex[f->frame[i] & 15];
@@ -197,23 +276,27 @@ static const char *pull_name(int pull)
 
 static void print_cfg(const sensor_app_t *a)
 {
-    char m[128];
     uint16_t db = a->event_debounce_ms ? a->event_debounce_ms : BOARD_INPUT_EVENT_DEBOUNCE_MS;
-    int n;
+    uart_puts("cfg type ");
     if (a->cfg_type) {
-        n = snprintf(m, sizeof m, "cfg type %02X invert %d pull %s debounce %u", a->cfg_type, a->event_invert ? 1 : 0,
-                     pull_name(a->event_pull), db);
+        put_hex(a->cfg_type, 2);
     } else {
-        n = snprintf(m, sizeof m, "cfg type default(%02X) invert %d pull %s debounce %u", a->sensor.cfg.type,
-                     a->event_invert ? 1 : 0, pull_name(a->event_pull), db);
+        uart_puts("default(");
+        put_hex(a->sensor.cfg.type, 2);
+        uart_puts(")");
     }
-    if (a->tx_power_dbm && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " txpower %u", a->tx_power_dbm);
+    uart_puts(a->event_invert ? " invert 1 pull " : " invert 0 pull ");
+    uart_puts(pull_name(a->event_pull));
+    uart_puts(" debounce ");
+    put_u32(db);
+    if (a->tx_power_dbm) {
+        uart_puts(" txpower ");
+        put_u32(a->tx_power_dbm);
     }
-    if (a->event_pulse_ms && n > 0 && n < (int)sizeof m) {
-        snprintf(m + n, sizeof m - (size_t)n, " pulse %u", a->event_pulse_ms);
+    if (a->event_pulse_ms) {
+        uart_puts(" pulse ");
+        put_u32(a->event_pulse_ms);
     }
-    uart_puts(m);
     uart_puts("\r\n");
 }
 
@@ -273,35 +356,59 @@ static bool set_profile(sensor_app_t *a, const char *name)
 static void print_info(const sensor_app_t *a)
 {
     const sensor_t *s = &a->sensor;
-    char m[160];
-    int n = snprintf(m, sizeof m, "info %.8s type %02X state %d pan %04X coord %04X short %04X counter %u",
-                     (const char *)s->cfg.mac, s->cfg.type, s->state, s->pan, s->coord, s->short_addr, s->counter);
-    if (s->gw_ours && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " gw ours %04X", s->gw_features);
+    size_t mac_len = 0;
+    while (mac_len < 8 && s->cfg.mac[mac_len]) {
+        mac_len++;
     }
-    if (s->sl.have_key && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " secure %s", s->sl.session ? "session" : "key");
+    uart_puts("info ");
+    uart_write(s->cfg.mac, mac_len);
+    uart_puts(" type ");
+    put_hex(s->cfg.type, 2);
+    uart_puts(" state ");
+    put_i32((int32_t)s->state);
+    uart_puts(" pan ");
+    put_hex(s->pan, 4);
+    uart_puts(" coord ");
+    put_hex(s->coord, 4);
+    uart_puts(" short ");
+    put_hex(s->short_addr, 4);
+    uart_puts(" counter ");
+    put_u32(s->counter);
+    if (s->gw_ours) {
+        uart_puts(" gw ours ");
+        put_hex(s->gw_features, 4);
     }
-    if (boot_running_slot() >= 0 && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " slot %c v%lu", "AB"[boot_running_slot()],
-                      (unsigned long)boot_running_version());
+    if (s->sl.have_key) {
+        uart_puts(" secure ");
+        uart_puts(s->sl.session ? "session" : "key");
     }
-    if (a->event_invert && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " invert 1");
+    int slot = boot_running_slot();
+    if (slot >= 0) {
+        char sc = "AB"[slot];
+        uart_puts(" slot ");
+        uart_write((const uint8_t *)&sc, 1);
+        uart_puts(" v");
+        put_u32(boot_running_version());
     }
-    if (a->event_pull != INPUT_PULL_DEFAULT && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " pull %s", pull_name(a->event_pull));
+    if (a->event_invert) {
+        uart_puts(" invert 1");
     }
-    if (a->event_debounce_ms && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " debounce %u", a->event_debounce_ms);
+    if (a->event_pull != INPUT_PULL_DEFAULT) {
+        uart_puts(" pull ");
+        uart_puts(pull_name(a->event_pull));
     }
-    if (a->tx_power_dbm && n > 0 && n < (int)sizeof m) {
-        n += snprintf(m + n, sizeof m - (size_t)n, " txpower %u", a->tx_power_dbm);
+    if (a->event_debounce_ms) {
+        uart_puts(" debounce ");
+        put_u32(a->event_debounce_ms);
     }
-    if (a->event_pulse_ms && n > 0 && n < (int)sizeof m) {
-        snprintf(m + n, sizeof m - (size_t)n, " pulse %u", a->event_pulse_ms);
+    if (a->tx_power_dbm) {
+        uart_puts(" txpower ");
+        put_u32(a->tx_power_dbm);
     }
-    uart_puts(m);
+    if (a->event_pulse_ms) {
+        uart_puts(" pulse ");
+        put_u32(a->event_pulse_ms);
+    }
     uart_puts("\r\n");
 }
 
@@ -310,7 +417,6 @@ static bool command(sensor_app_t *a, char *line)
     sensor_t *s = &a->sensor;
     uint32_t now = a->now_ms;
     char *arg = strchr(line, ' ');
-    char m[64];
     if (arg) {
         *arg++ = 0;
     }
@@ -361,8 +467,9 @@ static bool command(sensor_app_t *a, char *line)
     } else if (!strcmp(line, "txpower")) {
         if (!arg) {
             uint8_t eff = tx_power_to_dbm(sensor_app_dbm_to_tx_power(a->tx_power_dbm));
-            snprintf(m, sizeof m, "txpower %u%s\r\n", eff, a->tx_power_dbm ? "" : " (default)");
-            uart_puts(m);
+            uart_puts("txpower ");
+            put_u32(eff);
+            uart_puts(a->tx_power_dbm ? "\r\n" : " (default)\r\n");
             return true;
         }
         if (!strcmp(arg, "default")) {
@@ -386,8 +493,9 @@ static bool command(sensor_app_t *a, char *line)
 #if BOARD_HAS_PULSE
     } else if (!strcmp(line, "pulse")) {
         if (!arg) {
-            snprintf(m, sizeof m, "pulse %u\r\n", a->event_pulse_ms);
-            uart_puts(m);
+            uart_puts("pulse ");
+            put_u32(a->event_pulse_ms);
+            uart_puts("\r\n");
             return true;
         }
         char *end = NULL;
@@ -500,12 +608,17 @@ static bool command(sensor_app_t *a, char *line)
             uart_puts("error\r\n");
             return true;
         }
-        char out[112];
-        snprintf(out, sizeof out, "bat idle %lu loaded %lu low %d last %lu flash %lu min %lu%s\r\n",
-                 (unsigned long)chip_battery_mv(), (unsigned long)(a->have_loaded ? a->loaded_mv : 0),
-                 a->sensor.low_battery ? 1 : 0, (unsigned long)radio_tx_min_mv(), (unsigned long)chip_flash_mv(),
-                 (unsigned long)chip_flash_min_mv(), a->fake_bat_mv ? " (fake)" : "");
-        uart_puts(out);
+        uart_puts("bat idle ");
+        put_u32(chip_battery_mv());
+        uart_puts(" loaded ");
+        put_u32(a->have_loaded ? a->loaded_mv : 0);
+        uart_puts(a->sensor.low_battery ? " low 1 last " : " low 0 last ");
+        put_u32(radio_tx_min_mv());
+        uart_puts(" flash ");
+        put_u32(chip_flash_mv());
+        uart_puts(" min ");
+        put_u32(chip_flash_min_mv());
+        uart_puts(a->fake_bat_mv ? " (fake)\r\n" : "\r\n");
         return true;
     } else if (!strcmp(line, "sleep")) {
         uart_puts("ok\r\n");
@@ -565,9 +678,9 @@ void sensor_console_watch_step(sensor_app_t *a, uint32_t *input_wait)
     if (time_before(a->now_ms, a->watch_until)) {
         uint32_t v = board_pin_levels(a->watch_mask, a->watch_pull);
         if (v != a->watch_last) {
-            char m[24];
-            snprintf(m, sizeof m, "dio %04lX\r\n", (unsigned long)v);
-            uart_puts(m);
+            uart_puts("dio ");
+            put_hex(v, 4);
+            uart_puts("\r\n");
             a->watch_last = v;
         }
         uint32_t rem = a->watch_until - a->now_ms;

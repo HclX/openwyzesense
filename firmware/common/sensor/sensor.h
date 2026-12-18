@@ -32,6 +32,7 @@ typedef struct {
     uint32_t size[2], crc[2];  // of the slot-A and slot-B builds, as their slot headers have them
     uint8_t slot;              // the build to take (ota_offer sets it: the slot not running)
     bool sealed;               // it came in an SL_FRAME, from the gateway the sensor shares a session with (#28)
+    uint8_t caps;              // negotiated OTA_CAP_* bits from optional offer byte 25 (#183; sits in struct padding)
     uint32_t start_offset;     // initial byte offset to request (0 for fresh, or resumed page boundary / total)
 } sensor_ota_offer_t;
 

@@ -74,6 +74,7 @@ bool sensor_ota_offered(sensor_t *s, const uint8_t *pt, size_t n, bool sealed, u
         .crc = {ows_get_be32(pt + 13), ows_get_be32(pt + 21)},
         .slot = 0,
         .sealed = sealed,
+        .caps = n > 1u + OTA_OFFER_LEN ? (uint8_t)(pt[1 + OTA_OFFER_LEN] & OTA_CAPS_SUPPORTED) : 0u,
         .start_offset = 0,
     };
     s->ota.detail = 0;
@@ -89,9 +90,12 @@ bool sensor_ota_offered(sensor_t *s, const uint8_t *pt, size_t n, bool sealed, u
     }
     s->ota.active = true;
     s->ota.total = SLOT_IMAGE_OFFSET + o.size[o.slot];
-    s->ota.offset = o.start_offset <= s->ota.total ? o.start_offset : 0;
+    bool allow_reloc = (o.caps & OTA_CAP_RELOC) != 0;
+    s->ota.offset = (o.start_offset == s->ota.total || ota_segment_rem(o.start_offset, s->ota.total, allow_reloc) > 0)
+                        ? o.start_offset
+                        : 0;
     s->ota.rounds = 0;
-    if (s->ota.offset >= s->ota.total) {
+    if (s->ota.offset == s->ota.total) {
         sensor_ota_finish(s, s->io.ota_check(s->io.ctx, &s->ota.offer), now);
     } else {
         sensor_next_step(s, now + SENSOR_REPORT_GAP_MS);
@@ -106,7 +110,9 @@ bool sensor_ota_block(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
     }
     uint32_t off = ows_get_be32(pt + 1);
     uint8_t len = pt[5];
-    if (!s->ota.active || off != s->ota.offset || !len || len > OTA_BLOCK || 6u + len > n || len > s->ota.total - off) {
+    bool allow_reloc = (s->ota.offer.caps & OTA_CAP_RELOC) != 0;
+    uint32_t rem = s->ota.active ? ota_segment_rem(off, s->ota.total, allow_reloc) : 0;
+    if (off != s->ota.offset || !len || len > OTA_BLOCK || 6u + len > n || len > rem) {
         return false;
     }
     uint32_t next_off = off + len;
@@ -118,7 +124,7 @@ bool sensor_ota_block(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
     s->ota.offset = next_off;
     s->ota.rounds = 0;
     s->polls_left = 0;
-    if (s->ota.offset >= s->ota.total) {
+    if (s->ota.offset == s->ota.total) {
         sensor_ota_finish(s, s->io.ota_check(s->io.ctx, &s->ota.offer), now);
     } else {
         sensor_next_step(s, now + SENSOR_OTA_GAP_MS);

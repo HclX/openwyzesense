@@ -33,6 +33,11 @@ pub const MAGIC: u32 = 0x4953_574F; // "OWSI"
 pub const OFFSET: usize = 0x100;
 pub const SLOT_BASES: [u32; 2] = [0x01000, 0x0F000];
 pub const SLOT_SIZE: usize = 0xE000;
+pub const PAGE_SIZE: usize = 0x1000;
+pub const CAP_RELOC: u8 = 0x01;
+pub const RELOC_BASE: u32 = 0x8000_0000;
+pub const RELOC_BMAP_LEN: usize = 128;
+const HOST_REFUSED: u8 = 0xE0;
 const CHUNK: usize = 32;
 const IN_FLIGHT: usize = 8;
 pub const ANY: [u8; 8] = *b"********";
@@ -110,6 +115,31 @@ pub fn validate_builds(builds: &[Vec<u8>; 2]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Per-page 128-byte (1,024-bit) word-relocation bitmaps derived on-the-fly from `[slot_a, slot_b]` (#183).
+/// Bit `w` of `out[p]` is 1 iff 32-bit word `w` of page `p` (`p >= 1`) shifts by `+0x0000E000` in slot B.
+pub fn compute_reloc_bitmaps(builds: &[Vec<u8>; 2]) -> Vec<[u8; RELOC_BMAP_LEN]> {
+    let pages = builds[0].len().max(builds[1].len()).div_ceil(PAGE_SIZE);
+    let mut out = vec![[0u8; RELOC_BMAP_LEN]; pages];
+    let delta = SLOT_BASES[1].wrapping_sub(SLOT_BASES[0]);
+    for (p, bmap) in out.iter_mut().enumerate().skip(1) {
+        let start = p * PAGE_SIZE;
+        if start >= builds[0].len() || start >= builds[1].len() {
+            break;
+        }
+        let words = ((start + PAGE_SIZE).min(builds[0].len()) - start)
+            .min((start + PAGE_SIZE).min(builds[1].len()) - start)
+            / 4;
+        for w in 0..words {
+            let wa = le32(&builds[0], start + w * 4);
+            let wb = le32(&builds[1], start + w * 4);
+            if wb == wa.wrapping_add(delta) {
+                bmap[w >> 3] |= 1u8 << (w & 7);
+            }
+        }
+    }
+    out
+}
+
 /// Which sensors.
 #[derive(Debug, Clone)]
 pub enum Targets {
@@ -157,7 +187,11 @@ pub struct Step {
 
 pub struct Ota {
     builds: [Vec<u8>; 2],
+    reloc_bmaps: Vec<[u8; RELOC_BMAP_LEN]>,
     offer_body: [u8; 24],
+    caps: u8,
+    caps_confirmed: bool,
+    ignore_refusals: usize,
     any: bool,
     known: Vec<[u8; 8]>,
     timeout: Duration,
@@ -200,9 +234,14 @@ impl Ota {
             }
         };
         let results = queue.iter().map(|m| (*m, None)).collect();
+        let reloc_bmaps = compute_reloc_bitmaps(&builds);
         Ok(Ota {
             builds,
+            reloc_bmaps,
             offer_body: body,
+            caps: CAP_RELOC,
+            caps_confirmed: false,
+            ignore_refusals: 0,
             any,
             known,
             timeout,
@@ -225,6 +264,9 @@ impl Ota {
     fn offer(&mut self, mac: [u8; 8], step: &mut Step) {
         let mut p = mac.to_vec();
         p.extend_from_slice(&self.offer_body);
+        if self.caps != 0 {
+            p.push(self.caps);
+        }
         step.send.push(host::ows(OWS_SUB_OTA_OFFER, &p));
         self.awaiting_reply.push_back(mac);
         if mac != ANY {
@@ -250,9 +292,26 @@ impl Ota {
     pub fn handle(&mut self, p: &Packet, now: Instant) -> Step {
         let mut step = Step::default();
         if let Some(r) = p.ows(OWS_SUB_OTA_OFFER) {
+            if self.ignore_refusals > 0 && r == [HOST_REFUSED] {
+                self.ignore_refusals -= 1;
+                return step;
+            }
             let Some(mac) = self.awaiting_reply.pop_front() else { return step };
             if r == [0] {
+                self.caps_confirmed = true;
                 step.events.push(Event::Staged(mac));
+            } else if r == [HOST_REFUSED] && !self.caps_confirmed && self.caps != 0 {
+                // Legacy gateway rejected the 33-byte capability-extended offer: retry transparently as 32-byte V1.
+                self.caps = 0;
+                let mut retry = vec![mac];
+                self.ignore_refusals = self.awaiting_reply.len();
+                retry.extend(self.awaiting_reply.drain(..));
+                for m in &retry {
+                    self.in_flight.retain(|x| x != m);
+                }
+                for m in retry {
+                    self.offer(m, &mut step);
+                }
             } else {
                 step.events.push(Event::Refused(mac));
                 if mac == ANY {
@@ -270,19 +329,44 @@ impl Ota {
             }
             let (slot, off, n) = (r[8], u32::from_be_bytes(r[9..13].try_into().unwrap()), r[13] as usize);
             let Some(img) = self.builds.get(slot as usize) else { return step };
-            let (off_u, end) = (off as usize, (off as usize + n).min(img.len()));
-            let mut k = off_u;
-            while k < end {
-                let mut d = (k as u32).to_be_bytes().to_vec();
-                d.extend_from_slice(&img[k..(k + CHUNK).min(end)]);
-                step.send.push(host::ows(OWS_SUB_OTA_DATA, &d));
-                k += CHUNK;
-            }
+            let done = if off >= RELOC_BASE {
+                if (self.caps & CAP_RELOC) == 0 {
+                    return step;
+                }
+                let rel = (off - RELOC_BASE) as usize;
+                let page = rel / RELOC_BMAP_LEN;
+                let k = rel % RELOC_BMAP_LEN;
+                let Some(bmap) = self.reloc_bmaps.get(page).filter(|_| page >= 1 && k < RELOC_BMAP_LEN) else {
+                    return step;
+                };
+                let end_k = (k + n).min(RELOC_BMAP_LEN);
+                let mut cur_k = k;
+                while cur_k < end_k {
+                    let wire_off = RELOC_BASE + (page * RELOC_BMAP_LEN + cur_k) as u32;
+                    let mut d = wire_off.to_be_bytes().to_vec();
+                    d.extend_from_slice(&bmap[cur_k..(cur_k + CHUNK).min(end_k)]);
+                    step.send.push(host::ows(OWS_SUB_OTA_DATA, &d));
+                    cur_k += CHUNK;
+                }
+                let page_base = (page * PAGE_SIZE).min(img.len());
+                let page_len = (img.len() - page_base).min(PAGE_SIZE);
+                page_base + (end_k * page_len) / RELOC_BMAP_LEN
+            } else {
+                let (off_u, end) = (off as usize, (off as usize + n).min(img.len()));
+                let mut k = off_u;
+                while k < end {
+                    let mut d = (k as u32).to_be_bytes().to_vec();
+                    d.extend_from_slice(&img[k..(k + CHUNK).min(end)]);
+                    step.send.push(host::ows(OWS_SUB_OTA_DATA, &d));
+                    k += CHUNK;
+                }
+                off_u + n
+            };
             if self.last.get(&mac) != Some(&(slot, off)) {
                 self.last.insert(mac, (slot, off));
                 self.end = self.end.max(now + Duration::from_secs(60));
             }
-            step.events.push(Event::Progress { mac, slot, done: off_u + n, total: img.len() });
+            step.events.push(Event::Progress { mac, slot, done, total: img.len() });
         } else if let Some(r) = p.ows(OWS_SUB_OTA_DONE).filter(|r| r.len() >= 13) {
             let mac: [u8; 8] = r[..8].try_into().unwrap();
             let st = r[8];

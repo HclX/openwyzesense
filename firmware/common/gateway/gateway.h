@@ -126,7 +126,7 @@ typedef struct {
         bool wildcard;
         bool started;  // active_src has asked for a block: no more offers (until its next A1)
         uint8_t active_mac[8];
-        uint8_t want_slot, want_len, filled;
+        uint8_t want_slot, want_len, filled, caps;
         struct {
             bool used;
             bool associating;  // it is (re)joining: nothing for it until its A3 (then it is joining)
