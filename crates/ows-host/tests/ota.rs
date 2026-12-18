@@ -398,6 +398,8 @@ fn reloc_bitmaps_and_virtual_offsets_stream_monotonically() {
     for (off, len, exp_slice) in [
         (ota::RELOC_BASE + 128, 80u8, &bmaps[1][..80]),
         (ota::RELOC_BASE + 128 + 80, 48u8, &bmaps[1][80..128]),
+        // Simulate page 1 relocation miss falling back to literal page 1 start, then page 2 reloc probe:
+        (4096, 80u8, &pair[1][4096..4096 + 80]),
         (ota::RELOC_BASE + 256, 80u8, &bmaps[2][..80]),
     ] {
         let mut need = mac.to_vec();
@@ -416,7 +418,8 @@ fn reloc_bitmaps_and_virtual_offsets_stream_monotonically() {
         let Some(Event::Progress { done, .. }) = step.events.first() else { panic!("expected Progress") };
         progress_done.push(*done);
     }
-    assert!(progress_done.windows(2).all(|w| w[0] < w[1]), "monotonic progress: {progress_done:?}");
+    assert_eq!(progress_done, vec![4096, 4096, 4096 + 80, 8192]);
+    assert!(progress_done.windows(2).all(|w| w[0] <= w[1]), "non-decreasing progress: {progress_done:?}");
 }
 
 #[test]
