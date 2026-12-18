@@ -121,6 +121,13 @@ option(OWS_PASSIVE "Tests only: omit radio_tx() so an image can never transmit (
 
 include(cmake/ti_sdk.cmake)
 
+# Suppress intra-TU GCC IPA parameter/SRA cloning (.isra.0 / .constprop.0) on hot sensor modules so a local edit in one
+# function never alters register conventions or codegen in unrelated static helpers on other flash pages (#183).
+set_source_files_properties(
+    common/sensor/sensor.c common/sensor/sensor_ota.c common/sensor/sensor_seclink.c
+    common/sensor/sensor_pir.c common/sensor/sensor_cmd.c soc/cc13x0/radio.c ${OWS_APP_SOURCES_sensor}
+    APPEND PROPERTY COMPILE_OPTIONS "-fno-ipa-sra;-fno-ipa-cp")
+
 # The hardware interface (hal/) on the CC13x0: everything but the board-specific part (soc/cc13x0/board.c)
 add_library(soc_cc13x0 STATIC soc/cc13x0/radio.c soc/cc13x0/phy_settings.c soc/cc13x0/uart.c soc/cc13x0/nv_flash.c
             soc/cc13x0/clock.c soc/cc13x0/chip.c soc/cc13x0/input.c soc/cc13x0/climate.c soc/cc13x0/ccfg_flash.c
@@ -291,19 +298,27 @@ function(ows_product name app board)
     if(P_SLOTS)
         # OTA slot images (docs/design/ota.md): the same app linked for slot A and slot B, no CCFG, header filled in after
         ows_board_name(${board} board_name)
+        set(ssec "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}/${BOARD_CHIP}_slot_sections.ld")
+        set(swrap "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}/${BOARD_CHIP}_slot_wraps.rsp")
+        set(slot_align_opt "")
+        if(board STREQUAL "launchxl_cc1310")
+            set(slot_align_opt "-Wl,--defsym=SLOT_ZONE_ALIGN=4")
+        endif()
         foreach(slot a b)
             set(sname ${name}-slot-${slot})
             set(sld "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}/${BOARD_CHIP}_slot_${slot}.ld")
             add_executable(${sname}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/aes_cc13x0.c
-                           soc/cc13x0/slot_header.c soc/cc13x0/ccfg_builtin.c soc/cc13x0/build_info.c
-                           "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
+                           soc/cc13x0/slot_header.c soc/cc13x0/slot_veneers.S soc/cc13x0/ccfg_builtin.c
+                           soc/cc13x0/build_info.c "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
             target_include_directories(${sname}.elf PRIVATE apps/${app})
             target_link_libraries(${sname}.elf board_${board} soc_cc13x0 board_${board})
             target_compile_definitions(${sname}.elf PRIVATE ${defs} ${ccfg_defs})
             target_link_options(${sname}.elf PRIVATE -nostartfiles -T "${sld}"
-                                -L "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}" -Wl,-Map=${sname}.map)
-            set_target_properties(${sname}.elf PROPERTIES LINK_DEPENDS "${sld}")
+                                -L "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}"
+                                -Wl,--emit-relocs "@${swrap}" ${slot_align_opt} -Wl,-Map=${sname}.map)
+            set_target_properties(${sname}.elf PROPERTIES LINK_DEPENDS "${sld};${ssec};${swrap}")
             add_custom_command(TARGET ${sname}.elf POST_BUILD
+                COMMAND "${Python3_EXECUTABLE}" "${OWS_ROOT}/tools/slot_layout_check.py" check-elf ${sname}.elf
                 COMMAND "${Python3_EXECUTABLE}" "${OWS_ROOT}/tools/image_id.py" stamp ${sname}.elf
                         --objcopy "${CMAKE_OBJCOPY}"
                 COMMAND "${CMAKE_OBJCOPY}" -O binary ${sname}.elf ${sname}.raw

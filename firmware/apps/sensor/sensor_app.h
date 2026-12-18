@@ -88,6 +88,7 @@ typedef struct {
         bool sl_have_key;
         uint8_t sl_key[16];
     } was;
+    // OTA build stability (#183): append new fields at the end (checked by tools/slot_layout_check.py).
 } sensor_app_t;
 
 void sensor_app_init(sensor_app_t *a);
