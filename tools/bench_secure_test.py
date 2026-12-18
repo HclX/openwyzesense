@@ -54,6 +54,7 @@ DEFAULT_CASES = [
     'gw_restart_repush',
     'wrong_key_reject',
     'checkin_backoff_clear',
+    'unkeyed_outage_and_wdt',
 ]
 ALL_CASES = DEFAULT_CASES + ['sealed_ota']
 
@@ -337,6 +338,92 @@ def case_checkin_backoff_clear(ctx):
     print(f'  short-press check-in cleared SL_HELLO backoff and restored session in {dt:.2f}s')
 
 
+WDT_RE = re.compile(r'wdt\s+rst\s+(\d+)\s+tx\s+(\d+)')
+
+
+def parse_wdt_line(text):
+    m = WDT_RE.search(text)
+    assert m, f'missing wdt status in UART output: {text!r}'
+    return int(m.group(1)), int(m.group(2))
+
+
+def case_unkeyed_outage_and_wdt(ctx):
+    """Unkeyed gateway outage (with bat_debug=30s & low fake Vdd) + RF reopen + hardware WDT recovery."""
+    ser, link, mac, right_key = ctx['ser'], ctx['link'], ctx['mac'], ctx['net_key']
+
+    # 1. Exercise bounded CMD_FS + full RF_close/RF_open reopen on real CC1310 silicon
+    rf_out = ser.cmd('rf reopen', wait_s=1.2)
+    assert 'ok' in rf_out, f'rf reopen failed: {rf_out!r}'
+    print('  CC1310 rf reopen (4x bounded CMD_FS + full RF_close/RF_open): ok')
+
+    # 2. Enable bat_debug_sec=30 + heartbeat_sec=30 and simulate weak 2050 mV rail
+    cfg_set = host.ows_tlv_encode(
+        [
+            (host.OWS_CFG_HEARTBEAT_SEC, 30, host.OWS_TLV_SZ_2),
+            (host.OWS_CFG_BAT_DEBUG_SEC, 30, host.OWS_TLV_SZ_2),
+        ]
+    )
+    assert link.sensor_cmd(mac, 85, host.OWS_CMD_CFG_SET, 0, cfg_set) == 0x00
+    _, pkts_cfg = bench_test.trigger_and_pump(ser, link, 'event 0', duration_s=3.5)
+    rsps_cfg = {r['seq']: r for r in bench_test.cmd_rsps_from(pkts_cfg)}
+    assert 85 in rsps_cfg and rsps_cfg[85]['status'] == host.OWS_CMD_OK, f'CFG_SET failed: {rsps_cfg}'
+    assert 'ok' in ser.cmd('bat fake 2050', wait_s=0.4)
+
+    try:
+        # 3. Reboot gateway WITHOUT K_net (GW_FLAG_ANNOUNCE enabled -> unauthenticated 0xB0 lacks A6_OURS_SECURE)
+        link = reopen_after_gw_restart(ctx, push_key=None)
+        _, tx0 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+
+        # Trigger disposable 0xC5 debug (capped at 2 tries) + event 1 (SL_HELLO -> plain 0xB0 -> backoff)
+        ser.cmd('debug', wait_s=1.2)
+        _, tx_after_dbg = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+        assert 1 <= (tx_after_dbg - tx0) <= 3, f'expected <=2 debug tries without K_net, got {tx_after_dbg - tx0}'
+
+        ser.cmd('event 1', wait_s=0.3)
+        time.sleep(6.0)  # let SL_HELLO poll receive unauthenticated 0xB0 and enter 60 s backoff
+        info_outage = ser.cmd('info', wait_s=0.5)
+        m = GW_OURS_RE.search(info_outage)
+        assert m and (int(m.group(1), 16) & A6_OURS_SECURE), (
+            f'unauthenticated 0xB0 stripped A6_OURS_SECURE during unkeyed outage: {info_outage!r}'
+        )
+        assert ' secure key' in info_outage, f'expected secure key (no session) during outage: {info_outage!r}'
+
+        # Observe a 32 s window (spanning both 30 s bat_debug and 30 s heartbeat): must stay quiet in backoff
+        _, tx_mid0 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+        bench_test.collect_host(link, 32.0)
+        _, tx_mid1 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+        assert (tx_mid1 - tx_mid0) <= 4, f'unexpected TX storm during unkeyed backoff: delta={tx_mid1 - tx_mid0}'
+        print(
+            f'  unkeyed outage: debug tries={tx_after_dbg - tx0}, 32s backoff TX delta={tx_mid1 - tx_mid0}, '
+            f'A6_OURS_SECURE preserved'
+        )
+
+        # 4. Trigger real CC1310 hardware watchdog reset (2 x 150 ms = 300 ms) and verify CHIP_RESET_WARM (7)
+        ser.write(b'wdt test\r\n')
+        time.sleep(1.8)
+        ser.drain(0.1)
+        rst_src, _ = parse_wdt_line(ser.cmd('wdt', wait_s=0.5))
+        assert rst_src == 7, f'expected CHIP_RESET_WARM (7) after hardware WDT timeout, got rst={rst_src}'
+        info_wdt = ser.cmd('info', wait_s=0.5)
+        assert 'state 4' in info_wdt and ' secure key' in info_wdt, f'NV/key lost across WDT reset: {info_wdt!r}'
+        print(f'  hardware WDT reset verified on CC1310 silicon (rst={rst_src} == CHIP_RESET_WARM, NV & key intact)')
+
+        # 5. Restore K_net on gateway and verify automatic SL_SESSION recovery on event
+        assert link.net_key(right_key) is True
+        _, _, hits = wait_for_event(ser, link, mac, 0, timeout_s=5.0)
+        assert hits and hits[-1][14] == 0, 'failed to deliver sealed event after WDT + K_net restore'
+        info_rec = ser.cmd('info', wait_s=0.4)
+        assert ' secure session' in info_rec, f'session did not recover: {info_rec!r}'
+        print('  K_net restored: SL_SESSION recovered automatically and sealed event 0 delivered')
+    finally:
+        ser.cmd('bat fake off', wait_s=0.3)
+        if ctx.get('link') is not None:
+            rst_tlv = host.ows_tlv_encode([(host.OWS_CFG_RESET_ALL, None, host.OWS_TLV_SZ_0)])
+            ctx['link'].sensor_cmd(mac, 86, host.OWS_CMD_CFG_SET, 0, rst_tlv)
+            bench_test.trigger_and_pump(ser, ctx['link'], 'event 1', duration_s=3.0)
+            bench_test.trigger_and_pump(ser, ctx['link'], 'event 0', duration_s=2.0)
+
+
 def case_sealed_ota(ctx):
     ser, link, mac = ctx['ser'], ctx['link'], ctx['mac']
     fw_dir = ctx['fw_dir']
@@ -473,6 +560,7 @@ CASE_FUNCS = {
     'gw_restart_repush': case_gw_restart_repush,
     'wrong_key_reject': case_wrong_key_reject,
     'checkin_backoff_clear': case_checkin_backoff_clear,
+    'unkeyed_outage_and_wdt': case_unkeyed_outage_and_wdt,
     'sealed_ota': case_sealed_ota,
 }
 
@@ -489,6 +577,7 @@ def main():
     ap.add_argument('--with-ota', action='store_true', help='Include sealed_ota (~4.5 min)')
     ap.add_argument('--restore-slot', action='store_true', help='Restore original slot via OpenOCD after sealed_ota')
     ap.add_argument('--keep-secured', action='store_true', help='Leave sensor paired in secured mode on exit')
+    ap.add_argument('--net-key', default=None, help='16-byte network key as 32 hex chars (default: random)')
     args = ap.parse_args()
 
     if args.cases:
@@ -508,13 +597,16 @@ def main():
     link, gw_mac = open_gateway(args.dongle, expected_mac=args.dongle_mac)
     hidraw_path = link.port
     mac = sinfo['mac'].encode('ascii')
+    net_key = bytes.fromhex(args.net_key) if args.net_key else os.urandom(16)
+    if len(net_key) != 16:
+        ap.error('--net-key must be 16 bytes (32 hex chars)')
     ctx = {
         'ser': ser,
         'link': link,
         'hidraw_path': hidraw_path,
         'gw_mac': gw_mac,
         'mac': mac,
-        'net_key': os.urandom(16),
+        'net_key': net_key,
         'fw_dir': fw_dir,
         'board_name': args.board_name,
         'restore_slot': args.restore_slot,

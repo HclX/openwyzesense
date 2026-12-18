@@ -81,8 +81,9 @@
 #define MAX_OTA_MIN_MV        3000u
 #define MIN_BAT_DEBUG_SEC     30u
 #define MAX_BAT_DEBUG_SEC     3600u
-#define MAX_BAT_DEBUG_BACK_MS 3600000u  // max offline backoff (1 h) for unsecured 0xC5 bat_debug
+#define MAX_BAT_DEBUG_BACK_MS 3600000u  // max offline backoff (1 h) for 0xC5 bat_debug
 #define MAX_RX_ON_MS          45000u    // hard battery safety ceiling on continuous RX (> 30 s JOIN_TIMEOUT_MS)
+#define SENSOR_WATCHDOG_MS    120000u   // 120 s at 1.5 MHz (2 min NMI reset; ~1.53 h in 32 kHz Standby > 1 h MAX_WAIT)
 #define SHORT_PRESS_MAX_MS    1000u     // short press (40..1000 ms): check-in + 5-min OTA window
 #define LONG_PRESS_MS         3040u     // stock Ssf_buttonClockCb: 40 ms debounce + 300 x 10 ms ticks while held
 #define CONFIRM_MS            60000u    // an OTA image that runs this long confirms itself (docs/design/ota.md)

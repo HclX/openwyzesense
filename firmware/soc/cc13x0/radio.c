@@ -109,14 +109,35 @@ static void rf_err_cb(RF_Handle h, RF_CmdHandle ch, RF_EventMask e)
 
 static bool fs_run_ok(void)
 {
-    phy_cmd_fs.status = 0;
-    return (RF_runCmd(rf, (RF_Op *)&phy_cmd_fs, RF_PriorityNormal, NULL, 0) & RF_EventLastCmdDone) &&
-           phy_cmd_fs.status == 0x0400;  // DONE_OK (RF_EventLastCmdDone is also set on ERROR_SYNTH_PROG)
+    phy_cmd_fs.status = 0x0000;
+    RF_CmdHandle h = RF_postCmd(rf, (RF_Op *)&phy_cmd_fs, RF_PriorityNormal, NULL, 0);
+    if (h < 0) {
+        return false;
+    }
+    const volatile uint16_t *status = &phy_cmd_fs.status;
+    uint32_t t0 = clock_now_ms();
+    while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 100u) {
+    }
+    if (*status < 0x0400) {
+        RF_cancelCmd(rf, h, 0);
+        t0 = clock_now_ms();
+        while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 20u) {
+        }
+        if (*status < 0x0400) {
+            chip_reset();  // wedged CPE ignored abort: RF_pendCmd / RF_close would hang forever
+        }
+    }
+    return (RF_pendCmd(rf, h, RF_EventLastCmdDone) & RF_EventLastCmdDone) &&
+           *status == 0x0400;  // DONE_OK (RF_EventLastCmdDone is also set on ERROR_SYNTH_PROG)
 }
 
 bool radio_init(void)
 {
     RF_Params params;
+    if (rf) {
+        RF_close(rf);
+        rf = NULL;
+    }
     rx_on = false;
     rx_wanted = false;
     rx_ended = false;
@@ -137,6 +158,7 @@ bool radio_init(void)
         rf = NULL;
         return false;
     }
+    rf_error = false;  // clear any PG2.1 setup-chained CMD_FS errata flag once explicit CMD_FS succeeded
     return true;
 }
 
@@ -144,10 +166,6 @@ bool radio_init(void)
 // (#104: a hard CMD_ABORT mid-FCS under sl_longrange can leave the demodulator deaf while CMD_FS still succeeds).
 static bool radio_reopen(void)
 {
-    if (rf) {
-        RF_close(rf);
-        rf = NULL;
-    }
     if (radio_init()) {
         reopen_failed = false;
         return true;
@@ -195,11 +213,11 @@ bool radio_rx_start(void)
     return rx_on;
 }
 
-// True once the receive command has ended, within max_us (radio timer: 4 ticks per µs)
-static bool rx_wait_ended(uint32_t max_us)
+// True once the receive command has ended, within max_ms (AON-RTC clock_now_ms: immune to stalled RFCORE RAT).
+static bool rx_wait_ended(uint32_t max_ms)
 {
-    uint32_t t0 = RF_getCurrentTime();
-    while (!rx_ended && RF_getCurrentTime() - t0 < 4u * max_us) {
+    uint32_t t0 = clock_now_ms();
+    while (!rx_ended && (uint32_t)(clock_now_ms() - t0) <= max_ms) {
     }
     return rx_ended;
 }
@@ -216,11 +234,11 @@ static bool rx_stop_ended(void)
         return true;
     }
     RF_cancelCmd(rf, rx_cmd, 1);  // 1: stop gracefully
-    bool ended = rx_wait_ended(250000);
+    bool ended = rx_wait_ended(250u);
     if (!ended) {
         rx_aborted = true;
         RF_cancelCmd(rf, rx_cmd, 0);  // 0: abort
-        ended = rx_wait_ended(10000);
+        ended = rx_wait_ended(10u);
     }
     rx_on = false;
     return ended;
@@ -229,10 +247,21 @@ static bool rx_stop_ended(void)
 void radio_rx_stop(void)
 {
     rx_wanted = false;
-    if (!rx_stop_ended() || rx_aborted || rf_error) {
-        // A wedged RX command or RF error must never remain powered in continuous RX (~6 mA coin-cell drain): reopen
-        // the RF core. On failure, leave rf == NULL for radio_ensure_open() to retry after its cooldown (#175).
-        (void)radio_reopen();
+    if (!rx_stop_ended()) {
+        // A wedged RX command ignored even hard CMD_ABORT (nSeqPost != nSeqDone), so RF_close() would hang
+        // forever in RF_pendCmd(WAIT_FOREVER) with RFCORE drawing ~6 mA: restart via boot selector instead.
+        chip_reset();
+    }
+    if (rx_aborted || rf_error) {
+        // Close the RF handle so PRCM_DOMAIN_RFCORE powers off immediately (0 uA in standby) without running
+        // a ~12 mA CMD_FS reopen right before sleep; radio_ensure_open() reopens lazily on the next TX/RX.
+        if (rf) {
+            RF_close(rf);
+            rf = NULL;
+        }
+        rx_aborted = false;
+        rf_error = false;
+        reopen_failed = false;
     }
 }
 
@@ -334,9 +363,7 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     phy_cmd_tx.pPkt = tx_buf;
     rx_wanted = false;
     if (!rx_stop_ended()) {  // the receiver: stopped for the frame, on again after it
-        if (!radio_reopen()) {
-            chip_reset();
-        }
+        chip_reset();        // wedged CPE ignored CMD_ABORT: RF_close() would hang in RF_pendCmd
     }
     if (gap_us) {
         last_start += gap_us * 4;
@@ -361,8 +388,8 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
         // BAT always holds the latest measurement: read it all along (BATUPD, AONBatMonNewBatteryMeasureReady(), flags
         // only a reading that differs from the last, so a frame right after another, at the same level, read nothing)
         const volatile uint16_t *status = &phy_cmd_tx.status;
-        uint32_t t0 = RF_getCurrentTime();
-        while (*status < 0x0400 && RF_getCurrentTime() - t0 < 4u * 400000u) {  // < DONE_OK; at most 400 ms
+        uint32_t t0 = clock_now_ms();
+        while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 400u) {  // < DONE_OK; at most 400 ms
             if (*status == 0x0002) {                                           // ACTIVE
                 uint32_t v = AONBatMonBatteryVoltageGet();
                 if (v < tx_min_raw) {
@@ -376,8 +403,8 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
             // aborted; if the core does not answer even that, a restart, whose start-up resets the RF core (board.c)
             tx_stuck++;
             RF_cancelCmd(rf, h, 0);
-            t0 = RF_getCurrentTime();
-            while (*status < 0x0400 && RF_getCurrentTime() - t0 < 4u * 20000u) {
+            t0 = clock_now_ms();
+            while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 20u) {
             }
             if (*status < 0x0400) {
                 chip_reset();
@@ -387,8 +414,13 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     } else {
         ok = false;
     }
-    if (rx_aborted || rf_error) {
+    if (rx_aborted) {
         (void)radio_reopen();
+    } else if (rf_error) {
+        rf_error = false;
+        if (!fs_run_ok()) {
+            (void)radio_reopen();
+        }
     }
     return radio_rx_start() && ok;
 }

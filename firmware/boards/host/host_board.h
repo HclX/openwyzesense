@@ -117,8 +117,12 @@ typedef struct {
     int slot;         // the slot running, -1 if none
     unsigned resets;  // chip_reset() calls (each a host_boot after the step)
     bool reset_pending;
-    bool in_sbl;           // chip_enter_sbl() jumped to ROM SBL; stays there until host_boot()
-    unsigned sbl_entries;  // chip_enter_sbl() calls that succeeded
+    uint32_t watchdog_ms;      // chip_watchdog_start(): 0 when off
+    uint64_t watchdog_fed_us;  // last chip_watchdog_start() / chip_watchdog_feed() timestamp
+    unsigned watchdog_feeds;   // chip_watchdog_feed() calls since boot
+    unsigned watchdog_resets;  // watchdog expirations (each reboots with CHIP_RESET_WARM)
+    bool in_sbl;               // chip_enter_sbl() jumped to ROM SBL; stays there until host_boot()
+    unsigned sbl_entries;      // chip_enter_sbl() calls that succeeded
     unsigned flash_erases, flash_programs;
 } host_dev_t;
 

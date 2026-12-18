@@ -6,9 +6,10 @@
 #include "ota.h"
 #include "seclink.h"
 
-// No answer to a hello or a sealed report -> keep the reports, try again after these: immediately the first time
-// (gateway restarted and lost our session), then backing off, then with each heartbeat (docs/design/security.md 4.6.1).
-static const uint32_t SL_BACKOFF_MS[] = {0, 60000, 300000, 900000};
+// No answer to a hello or a sealed report -> keep the reports, try again after these: after a 500 ms battery-recovery
+// rest the first time (gateway restarted and lost our session), then backing off monotonically up to at least 15 min /
+// the heartbeat interval (docs/design/security.md 4.6.1).
+static const uint32_t SL_BACKOFF_MS[] = {500, 60000, 300000, 900000};
 #define SL_BACKOFF_STEPS (sizeof SL_BACKOFF_MS / sizeof SL_BACKOFF_MS[0])
 
 bool sensor_is_secured(const sensor_t *s)
@@ -37,7 +38,9 @@ void sensor_sl_failed(sensor_t *s, uint32_t now)
         sensor_net_mig_rollback(s, now);
         return;
     }
-    uint32_t wait = s->sl.fails < SL_BACKOFF_STEPS ? SL_BACKOFF_MS[s->sl.fails] : sensor_heartbeat_ms(s);
+    uint32_t hb = sensor_heartbeat_ms(s);
+    uint32_t max_wait = hb > SL_BACKOFF_MS[SL_BACKOFF_STEPS - 1] ? hb : SL_BACKOFF_MS[SL_BACKOFF_STEPS - 1];
+    uint32_t wait = s->sl.fails < SL_BACKOFF_STEPS ? SL_BACKOFF_MS[s->sl.fails] : max_wait;
     if (s->sl.fails < 255) {
         s->sl.fails++;
     }
