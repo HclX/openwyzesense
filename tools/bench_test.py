@@ -17,8 +17,12 @@ Test cases:
   5. cap_cancel   PEND_DOWNLINK 12/16 occupancy cap (13th -> 0xE0) + OWS_CMD_CANCEL purge
   6. reboot       OWS_CMD_REBOOT -> 0x29 OK received before soft-reset, sensor reboots and returns to state 4
   7. legacy_info  Legacy OWS_SUB_REQ_SENSOR_INFO (0x25) -> MAC_ACK FP=1 -> 0x53F1 0x24 SENSOR_INFO
-  8. cfg_tlv      Runtime TLV config (CFG_LIST, CFG_SET, clamp, CFG_GET, persist across REBOOT, RESET_ALL)
-  9. ota_mid_cmd  Buttonless RF OTA (version+1 to opposite slot) via plain A2 + mid-OTA OWS_CMD_PING concurrency
+  8. cfg_tlv           Runtime TLV config (CFG_LIST, CFG_SET, clamp, CFG_GET, persist across REBOOT, RESET_ALL)
+  9. ota_mid_cmd       Buttonless RF OTA (version+1 to opposite slot) via plain A2 + mid-OTA OWS_CMD_PING concurrency
+ 10. ota_resumable     Resumable V1 OTA (#134): battery defer + hysteresis, mid-OTA reboot resume, RF loss resume
+ 11. ota_delta_matrix  Full OTA matrix (#183): refusal guards, CAP_RELOC corrupt-bmap recovery, CAP_DELTA unknown-base
+                       sparse matrix, known-base MODE_PATCH (shift + size growth/shrink + dirty slot), corrupt-patch
+                       AES-MMO self-healing + BAD_CRC guard, and mid-delta-stream battery defer + reboot skip-resume
 """
 
 import argparse
@@ -53,7 +57,9 @@ ALL_CASES = [
     'cfg_tlv',
     'ota_mid_cmd',
     'ota_resumable',
+    'ota_delta_matrix',
 ]
+OTA_CASES = ('ota_mid_cmd', 'ota_resumable', 'ota_delta_matrix')
 
 INFO_RE = re.compile(
     r'info\s+([0-9A-Fa-f]{8})\s+type\s+([0-9A-Fa-f]{2})\s+state\s+(\d+)\s+pan\s+([0-9A-Fa-f]{4})'
@@ -99,6 +105,8 @@ class RawSerial:
 
     def cmd(self, text, wait_s=0.45):
         self.drain(0.05)
+        self.write(b'\r\n')
+        time.sleep(0.015)
         self.write((text + '\r\n').encode('ascii'))
         return self.drain(wait_s)
 
@@ -204,6 +212,33 @@ def find_openocd():
         if os.access(candidate, os.X_OK):
             return candidate
     return shutil.which('openocd')
+
+
+def flash_slot_via_openocd(slot_name, img_path, erase_other=True):
+    ocd = find_openocd()
+    if not ocd:
+        raise RuntimeError('openocd not found; cannot flash slot')
+    addr = '0x01000' if slot_name == 'A' else '0x0F000'
+    erase_cmd = 'flash erase_address 0x01000 0x1C000' if erase_other else f'flash erase_address {addr} 0xE000'
+    ocd_cmd = (
+        f'init; halt; {erase_cmd}; '
+        f'flash write_image {img_path} {addr} bin; '
+        f'verify_image {img_path} {addr} bin; reset run; exit'
+    )
+    subprocess.run(
+        [
+            ocd,
+            '-f',
+            'interface/xds110.cfg',
+            '-c',
+            'transport select jtag',
+            '-f',
+            'target/ti_cc13x0.cfg',
+            '-c',
+            ocd_cmd,
+        ],
+        check=True,
+    )
 
 
 def restore_slot_via_openocd(slot_to_erase, full=False):
@@ -594,6 +629,369 @@ def case_ota_resumable(ser, link, mac, ctx):
         ser.cmd('bat fake off', wait_s=0.2)
 
 
+def make_bench_variant_pair(raw_a_bytes, raw_b_bytes, board_name, version, shift_rodata=False, grow_tail=False):
+    """Build a bootable `[slot_a, slot_b]` image pair with safe deterministic intra-page mutations:
+    - `shift_rodata`: shifts characters inside a fixed-length `.rodata` console message in Page >= 1 (exercising
+      intra-page shifted COPY_ACTIVE + LITERAL without moving any Thumb instruction or symbol address).
+    - `grow_tail`: appends 160 B after `.data` (`128 B` cross-page copy from Page 4 containing relocated +-0xE000
+      pointers + `16 B` 0xFF run testing live-mutated `slot_header_t` immunity + `16 B` literal trailer).
+    """
+    ra = bytearray(raw_a_bytes)
+    rb = bytearray(raw_b_bytes)
+    if shift_rodata:
+        needle = b'ota deferred: battery low\r\n'
+        off_a = ra.find(needle)
+        off_b = rb.find(needle)
+        assert off_a >= 0x1000 and off_a == off_b, f'expected console rodata string in Page >= 1, got {off_a:#x}'
+        shifted = b'ota [v2] deferred: batlo!\r\n'
+        assert len(shifted) == len(needle)
+        ra[off_a : off_a + len(needle)] = shifted
+        rb[off_b : off_b + len(needle)] = shifted
+    if grow_tail:
+        assert len(ra) + 160 <= slot_image.SLOT_SIZE and len(rb) + 160 <= slot_image.SLOT_SIZE
+        trailer_lit = f'DELTA-TAIL-{version:05d}'.encode('ascii')[:16].ljust(16, b'!')
+        ra.extend(bytes(ra[0x4200:0x4280]) + b'\xff' * 16 + trailer_lit)
+        rb.extend(bytes(rb[0x4200:0x4280]) + b'\xff' * 16 + trailer_lit)
+    img_a = slot_image.make(bytes(ra), board_name, version, slot='a')
+    img_b = slot_image.make(bytes(rb), board_name, version, slot='b')
+    slot_image.validate_builds([img_a, img_b])
+    return [img_a, img_b]
+
+
+def serve_custom_ota_attempt(
+    ser,
+    link,
+    mac,
+    builds,
+    caps=host_link.OTA_CAPS_DEFAULT,
+    base_builds=None,
+    override_board_id=None,
+    corrupt_reloc_page=None,
+    override_delta_stream=None,
+    corrupt_raw_at=None,
+    on_need=None,
+    trigger_cmd='event 0',
+    timeout_s=300.0,
+):
+    """Low-level OTA attempt driver with fault-injection hooks and full packet accounting."""
+
+    def fields(img):
+        return img[12:16][::-1] + img[16:20][::-1]
+
+    bmaps = [bytearray(b) for b in host_link.compute_reloc_bitmaps(builds)]
+    if corrupt_reloc_page is not None:
+        bmaps[corrupt_reloc_page][0] ^= 0x01
+
+    target_board = int.from_bytes(builds[0][4:8], 'little')
+    base_cat = {}
+    for pair in base_builds or ():
+        for s_idx, b_img in enumerate(pair):
+            crc14 = int.from_bytes(b_img[16:20], 'little') & host_link.OTA_DELTA_CRC_MASK
+            base_cat[(s_idx, crc14)] = bytes(b_img)
+
+    board_be = (override_board_id if override_board_id is not None else target_board).to_bytes(4, 'big')
+    offer_body = board_be + builds[0][8:12][::-1] + fields(builds[0]) + fields(builds[1])
+    extra = bytes([caps & 0xFF]) if caps else b''
+    assert link.ows_call(host.OWS_SUB_OTA_OFFER, mac + offer_body + extra, timeout=2.0) == b'\x00', 'OTA offer refused'
+    if trigger_cmd:
+        ser.cmd(trigger_cmd, wait_s=0.25)
+
+    stats = {
+        'first_off': None,
+        'raw_needs': 0,
+        'above_p0_needs': 0,
+        'reloc_needs': 0,
+        'delta_needs': 0,
+        'raw_pages_above_p0': set(),
+    }
+    delta_cache = {}
+    withhold = [False]
+    t0 = time.time()
+    deadline = t0 + timeout_s
+    while time.time() < deadline:
+        m = link.backlog.pop(0) if link.backlog else link._read(0.15)
+        if m is None or m['cmd'] != host.OWS_RSP or not m['payload']:
+            continue
+        sub_id, sub = m['payload'][0], m['payload'][1:]
+        if sub_id == host.OWS_SUB_OTA_NEED and len(sub) == 14:
+            rmac, slot = sub[:8], sub[8]
+            off = int.from_bytes(sub[9:13], 'big')
+            blen = sub[13]
+            if rmac != mac or slot not in (0, 1):
+                continue
+            if stats['first_off'] is None:
+                stats['first_off'] = off
+            deadline = max(deadline, time.time() + 60.0)
+            if on_need is not None and on_need(off, slot, stats) == 'withhold':
+                withhold[0] = True
+            if withhold[0]:
+                continue
+            if (off & host_link.OTA_DELTA_TAG_MASK) == host_link.OTA_DELTA_BASE:
+                stats['delta_needs'] += 1
+                crc14 = (off >> 16) & host_link.OTA_DELTA_CRC_MASK
+                s_off = off & 0xFFFF
+                if override_delta_stream is not None:
+                    stream = override_delta_stream
+                else:
+                    if (slot, crc14) not in delta_cache:
+                        stream, _ = host_link.encode_delta_stream(builds, bmaps, slot, base_cat.get((1 - slot, crc14)))
+                        delta_cache[(slot, crc14)] = stream
+                    stream = delta_cache[(slot, crc14)]
+                end_s = min(0x10000, s_off + blen)
+                for cur in range(s_off, end_s, 32):
+                    cend = min(cur + 32, end_s)
+                    woff = (off & 0xFFFF0000) | cur
+                    chunk = bytes(
+                        stream[i] if i < len(stream) else host_link.OTA_DELTA_MODE_END for i in range(cur, cend)
+                    )
+                    link.send_ows(host.OWS_SUB_OTA_DATA, woff.to_bytes(4, 'big') + chunk)
+            elif off >= host_link.OTA_RELOC_BASE:
+                stats['reloc_needs'] += 1
+                rel = off - host_link.OTA_RELOC_BASE
+                pg, k = rel // 128, rel % 128
+                end_k = min(128, k + blen)
+                for ck in range(k, end_k, 32):
+                    woff = host_link.OTA_RELOC_BASE + pg * 128 + ck
+                    link.send_ows(
+                        host.OWS_SUB_OTA_DATA, woff.to_bytes(4, 'big') + bytes(bmaps[pg][ck : min(ck + 32, end_k)])
+                    )
+            else:
+                stats['raw_needs'] += 1
+                if off >= 0x1000:
+                    stats['above_p0_needs'] += 1
+                    stats['raw_pages_above_p0'].add(off // 0x1000)
+                chunk = bytearray(builds[slot][off : off + blen])
+                if corrupt_raw_at is not None and off <= corrupt_raw_at < off + len(chunk):
+                    chunk[corrupt_raw_at - off] ^= 0x55
+                for pos in range(0, len(chunk), 32):
+                    link.send_ows(host.OWS_SUB_OTA_DATA, (off + pos).to_bytes(4, 'big') + bytes(chunk[pos : pos + 32]))
+        elif sub_id == host.OWS_SUB_OTA_DONE and len(sub) >= 13 and sub[:8] == mac:
+            st_done = sub[8]
+            ver_done = int.from_bytes(sub[9:13], 'big')
+            detail = int.from_bytes(sub[13:15], 'big') if len(sub) >= 15 else None
+            stats['elapsed_s'] = time.time() - t0
+            return st_done, ver_done, detail, stats
+    raise AssertionError(f'OTA attempt timed out after {timeout_s}s: {stats}')
+
+
+def case_ota_delta_matrix(ser, link, mac, ctx):
+    """Comprehensive live-RF OTA matrix (#183): refusal guards, CAP_RELOC corrupt-bmap recovery, CAP_DELTA unknown-base
+    sparse matrix, known-base MODE_PATCH (shift + size growth/shrink + dirty target slot), mixed MODE_RAW + corrupt
+    MODE_PATCH cryptographic self-healing + BAD_CRC guard, and mid-delta-stream battery defer + reboot skip-resume."""
+    fw_dir = ctx['fw_dir']
+    if not fw_dir:
+        raise RuntimeError('ota_delta_matrix requires --fw-dir containing sensor-launchpad-slot-{a,b}.raw')
+    raw_a = (fw_dir / 'sensor-launchpad-slot-a.raw').read_bytes()
+    raw_b = (fw_dir / 'sensor-launchpad-slot-b.raw').read_bytes()
+    if not find_openocd():
+        raise RuntimeError('ota_delta_matrix requires OpenOCD (XDS110 JTAG) to verify pre-erased & restored slots')
+
+    info0 = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    assert info0 and info0['slot'] in ('A', 'B') and info0['version'] is not None, f'not a slot image: {info0}'
+    orig_slot, orig_ver = info0['slot'], info0['version']
+    board_name = ctx['board_name']
+    orig_pair = make_bench_variant_pair(raw_a, raw_b, board_name, orig_ver)
+
+    def opp(s):
+        return 'B' if s == 'A' else 'A'
+
+    def expect_boot(want_slot, want_ver):
+        time.sleep(1.8)
+        inf = parse_sensor_info(ser.cmd('info', wait_s=0.6))
+        print(f'    booted: {inf["raw"] if inf else None}')
+        assert inf and inf['slot'] == want_slot and inf['version'] == want_ver and inf['state'] == 4, (
+            f'expected slot {want_slot} v{want_ver} state 4, got {inf}'
+        )
+        return inf
+
+    try:
+        # 1. Refusal guards: same/older version & mismatched board_id -> OTA_DONE_REFUSED (2) with 0 block requests
+        print('  [Matrix 1/6] Refusal guards (same version & wrong board_id)...')
+        st, ver, _, s_same = serve_custom_ota_attempt(ser, link, mac, orig_pair, timeout_s=20.0)
+        assert st == 2 and ver == orig_ver and s_same['first_off'] is None, f'same-ver not refused: {(st, ver, s_same)}'
+        v1 = orig_ver + 1
+        pair_v1 = make_bench_variant_pair(raw_a, raw_b, board_name, v1)
+        bad_board = int.from_bytes(pair_v1[0][4:8], 'little') ^ 0x11111111
+        st, ver, _, s_brd = serve_custom_ota_attempt(
+            ser, link, mac, pair_v1, override_board_id=bad_board, timeout_s=20.0
+        )
+        assert st == 2 and ver == v1 and s_brd['first_off'] is None, f'wrong-board not refused: {(st, ver, s_brd)}'
+
+        # 2. CAP_RELOC only (caps=0x01) into erased slot + corrupted Page 2 relocation bitmap -> Pass-0 RAM recovery!
+        slot1 = opp(orig_slot)
+        print(f'  [Matrix 2/6] CAP_RELOC (0x01) -> erased Slot {slot1} v{v1} with corrupted Page 2 reloc bitmap...')
+        restore_slot_via_openocd(slot1, full=True)
+        time.sleep(1.5)
+        st, ver, _, s_rel = serve_custom_ota_attempt(
+            ser, link, mac, pair_v1, caps=host_link.OTA_CAP_RELOC, corrupt_reloc_page=2
+        )
+        print(f'    CAP_RELOC stats: {s_rel}')
+        assert st == 0 and ver == v1
+        assert s_rel['delta_needs'] == 0 and s_rel['reloc_needs'] > 0
+        assert s_rel['raw_pages_above_p0'] == {2}, f'expected only Page 2 raw fallback, got {s_rel}'
+        expect_boot(slot1, v1)
+
+        # 3. CAP_DELTA (0x03) unknown-base pure sparse matrix -> erased slot, v+2 has shifted rodata in Page >= 1
+        v2 = orig_ver + 2
+        slot2 = opp(slot1)
+        pair_v2 = make_bench_variant_pair(raw_a, raw_b, board_name, v2, shift_rodata=True)
+        edit_pg = raw_a.find(b'ota deferred: battery low\r\n') // 0x1000
+        print(
+            f'  [Matrix 3/6] CAP_DELTA unknown-base pure sparse matrix -> erased Slot {slot2} v{v2} '
+            f'(Page {edit_pg} edited)...'
+        )
+        restore_slot_via_openocd(slot2, full=True)
+        time.sleep(1.5)
+        st, ver, _, s_unk = serve_custom_ota_attempt(ser, link, mac, pair_v2, caps=host_link.OTA_CAPS_DEFAULT)
+        print(f'    Unknown-base sparse stats: {s_unk}')
+        assert st == 0 and ver == v2
+        assert s_unk['reloc_needs'] == 0 and 1 <= s_unk['delta_needs'] <= 6
+        assert s_unk['raw_pages_above_p0'] == {edit_pg}, f'expected only Page {edit_pg} raw fallback, got {s_unk}'
+        expect_boot(slot2, v2)
+
+        # 4. CAP_DELTA known-base MODE_PATCH (intra-page shift + cross-page copy + +160 B growth + DIRTY target slot!)
+        v3 = orig_ver + 3
+        slot3 = opp(slot2)  # DO NOT erase slot3: still holds valid v1 image (`dirty opposite slot`)!
+        pair_v3 = make_bench_variant_pair(raw_a, raw_b, board_name, v3, shift_rodata=False, grow_tail=True)
+        print(f'  [Matrix 4/6] CAP_DELTA known-base MODE_PATCH (+160 B growth + dirty Slot {slot3}) -> v{v3}...')
+        st, ver, _, s_pat = serve_custom_ota_attempt(
+            ser, link, mac, pair_v3, caps=host_link.OTA_CAPS_DEFAULT, base_builds=[pair_v2]
+        )
+        print(f'    Known-base MODE_PATCH stats: {s_pat}')
+        assert st == 0 and ver == v3
+        assert s_pat['reloc_needs'] == 0 and s_pat['delta_needs'] >= 1 and s_pat['above_p0_needs'] == 0, s_pat
+        expect_boot(slot3, v3)
+
+        # 5a. Raw byte corruption -> OTA_DONE_BAD_CRC (1) rejection (never boots bad image!)
+        v4 = orig_ver + 4
+        slot4 = opp(slot3)
+        pair_v4 = make_bench_variant_pair(raw_a, raw_b, board_name, v4, shift_rodata=True, grow_tail=False)
+        print(
+            f'  [Matrix 5a/6] Corrupted raw Page 0 code byte -> expect OTA_DONE_BAD_CRC (1) & stay on Slot {slot3}...'
+        )
+        restore_slot_via_openocd(slot4, full=True)
+        time.sleep(1.5)
+        st, ver, _, s_crc = serve_custom_ota_attempt(
+            ser, link, mac, pair_v4, caps=host_link.OTA_CAPS_DEFAULT, base_builds=[pair_v3], corrupt_raw_at=0x0240
+        )
+        print(f'    BAD_CRC guard stats: status={st} {s_crc}')
+        assert st == 1 and ver == v4, f'expected OTA_DONE_BAD_CRC (1), got {(st, ver)}'
+        inf_still = parse_sensor_info(ser.cmd('info', wait_s=0.5))
+        assert inf_still and inf_still['slot'] == slot3 and inf_still['version'] == v3
+
+        # 5b. Mixed MODE_RAW (Page 5) + corrupted MODE_PATCH (Page edit_pg) + -160 B shrink -> AES-MMO self-healing!
+        print(
+            f'  [Matrix 5b/6] Mixed MODE_RAW (Page 5) + corrupted MODE_PATCH (Page {edit_pg}) + -160 B shrink -> '
+            'AES-MMO self-heal!'
+        )
+        restore_slot_via_openocd(slot4, full=True)
+        time.sleep(1.5)
+        dst_idx = 0 if slot4 == 'A' else 1
+        act_idx = 1 - dst_idx
+        clean_bmaps = host_link.compute_reloc_bitmaps(pair_v4)
+        tampered = bytearray()
+        pages_v4 = (len(pair_v4[dst_idx]) + 0xFFF) // 0x1000
+        span = slot_image.SLOT_BASES[1] - slot_image.SLOT_BASES[0]
+        s_delta = span if dst_idx == 1 else (-span & 0xFFFFFFFF)
+        i_delta = (-s_delta) & 0xFFFFFFFF
+        for pg in range(1, pages_v4):
+            if pg == 5:
+                tampered.append(host_link.OTA_DELTA_MODE_RAW)
+                continue
+            sb = host_link.pack_sparse_bmap(clean_bmaps[pg])
+            s0, s1 = pg * 0x1000, min((pg + 1) * 0x1000, len(pair_v4[dst_idx]))
+            tp = pair_v4[dst_idx][s0:s1]
+            if (
+                pg != edit_pg
+                and s1 <= len(pair_v3[act_idx])
+                and host_link._shift_page_words(pair_v3[act_idx][s0:s1], clean_bmaps[pg], s_delta) == tp
+            ):
+                tampered.append(host_link.OTA_DELTA_MODE_RELOC_SPARSE)
+                tampered.extend(sb)
+                continue
+            pre_p = bytearray(host_link._shift_page_words(tp, clean_bmaps[pg], i_delta))
+            if pg == edit_pg:
+                pre_p[64] ^= 0xAA  # corrupt decoded MODE_PATCH output -> must fail slot_hash_next_needed() & self-heal!
+            ops = host_link._encode_patch_ops(bytes(pre_p), pair_v3[act_idx])
+            tampered.append(host_link.OTA_DELTA_MODE_PATCH)
+            tampered.extend(sb)
+            tampered.extend(ops)
+        tampered.append(host_link.OTA_DELTA_MODE_END)
+
+        st, ver, _, s_heal = serve_custom_ota_attempt(
+            ser, link, mac, pair_v4, caps=host_link.OTA_CAPS_DEFAULT, override_delta_stream=bytes(tampered)
+        )
+        print(f'    Self-healing stats: {s_heal}')
+        assert st == 0 and ver == v4
+        assert s_heal['raw_pages_above_p0'] == {5, edit_pg}, (
+            f'expected Pages {{5, {edit_pg}}} raw self-heal, got {s_heal}'
+        )
+        expect_boot(slot4, v4)
+
+        # 6. Mid-delta battery defer (1700 mV + 1900 mV hysteresis) + hard reset + stateless 0xC0000000 skip-resume
+        v5 = orig_ver + 5
+        slot5 = opp(slot4)
+        pair_v5 = make_bench_variant_pair(raw_a, raw_b, board_name, v5, shift_rodata=False, grow_tail=False)
+        print(f'  [Matrix 6/6] Mid-delta battery defer + hysteresis + hard reset + 0xC0000000 skip-resume -> v{v5}...')
+        restore_slot_via_openocd(slot5, full=True)
+        time.sleep(1.5)
+        injected = [False]
+
+        def inject_mid_delta_bat(off, _slot, _st_acc):
+            if (
+                (off & host_link.OTA_DELTA_TAG_MASK) == host_link.OTA_DELTA_BASE
+                and (off & 0xFFFF) >= 80
+                and not injected[0]
+            ):
+                injected[0] = True
+                out = ser.cmd('bat fake 1700', wait_s=0.2)
+                assert 'ok' in out, f'bat fake 1700 failed: {out!r}'
+
+        st, ver, detail, s_def = serve_custom_ota_attempt(
+            ser,
+            link,
+            mac,
+            pair_v5,
+            caps=host_link.OTA_CAPS_DEFAULT,
+            base_builds=[pair_v4],
+            on_need=inject_mid_delta_bat,
+        )
+        print(f'    Mid-delta defer: status={st} detail={detail} {s_def}')
+        assert st == 5 and ver == v5 and detail == 1700
+
+        assert 'ok' in ser.cmd('bat fake 1900', wait_s=0.2)
+        st, ver, detail, s_hys = serve_custom_ota_attempt(
+            ser, link, mac, pair_v5, caps=host_link.OTA_CAPS_DEFAULT, base_builds=[pair_v4], timeout_s=20.0
+        )
+        assert st == 5 and detail == 1900 and s_hys['first_off'] is None
+
+        assert 'ok' in ser.cmd('bat fake off', wait_s=0.2)
+        ser.cmd('reset', wait_s=0.3)
+        expect_boot(slot4, v4)
+
+        st, ver, _, s_res = serve_custom_ota_attempt(
+            ser, link, mac, pair_v5, caps=host_link.OTA_CAPS_DEFAULT, base_builds=[pair_v4]
+        )
+        print(f'    Stateless 0xC0000000 resume stats: {s_res}')
+        assert st == 0 and ver == v5
+        assert (
+            s_res['first_off'] is not None
+            and (s_res['first_off'] & host_link.OTA_DELTA_TAG_MASK) == host_link.OTA_DELTA_BASE
+        ), f'expected direct 0xC0000000 resume skipping Page 0, got first_off={s_res["first_off"]!r}'
+        assert s_res['raw_needs'] == 0 and s_res['above_p0_needs'] == 0, s_res
+        expect_boot(slot5, v5)
+    finally:
+        ser.cmd('bat fake off', wait_s=0.2)
+        if ctx['restore_slot']:
+            print(f'  restoring original Slot {orig_slot} v{orig_ver} (and erasing opposite slot) via OpenOCD...')
+            with tempfile.TemporaryDirectory(prefix='ows-restore-') as td:
+                orig_idx = 0 if orig_slot == 'A' else 1
+                p = pathlib.Path(td) / f'orig-slot-{orig_slot.lower()}.img'
+                p.write_bytes(orig_pair[orig_idx])
+                flash_slot_via_openocd(orig_slot, p, erase_other=True)
+            expect_boot(orig_slot, orig_ver)
+
+
 def case_cfg_tlv(ser, link, mac, _ctx):
     # 1. CFG_LIST (full + paginated)
     assert link.sensor_cmd(mac, 60, host.OWS_CMD_CFG_LIST, 0, b'') == 0x00
@@ -677,6 +1075,7 @@ CASE_FUNCS = {
     'cfg_tlv': case_cfg_tlv,
     'ota_mid_cmd': case_ota_mid_cmd,
     'ota_resumable': case_ota_resumable,
+    'ota_delta_matrix': case_ota_delta_matrix,
 }
 
 
@@ -705,14 +1104,14 @@ def main():
         if unknown:
             ap.error(f'unknown case(s): {", ".join(unknown)}')
     else:
-        selected = [c for c in ALL_CASES if not (args.skip_ota and c in ('ota_mid_cmd', 'ota_resumable'))]
+        selected = [c for c in ALL_CASES if not (args.skip_ota and c in OTA_CASES)]
 
     fw_dir = pathlib.Path(args.fw_dir) if args.fw_dir else (ROOT / 'build' / 'fw' / 'firmware')
     if not (fw_dir / 'sensor-launchpad-slot-a.raw').exists():
         fw_dir = None
-        if any(c in selected for c in ('ota_mid_cmd', 'ota_resumable')) and not args.cases:
+        if any(c in selected for c in OTA_CASES) and not args.cases:
             print('Note: no sensor-launchpad-slot-{a,b}.raw found; skipping OTA cases (pass --fw-dir to include them).')
-            selected = [c for c in selected if c not in ('ota_mid_cmd', 'ota_resumable')]
+            selected = [c for c in selected if c not in OTA_CASES]
 
     ser, sinfo = detect_sensor_tty(args.sensor_tty, expected_mac=args.sensor_mac)
     link = host_link.HostLink(args.dongle)

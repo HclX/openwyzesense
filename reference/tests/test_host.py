@@ -287,11 +287,11 @@ def test_host_link_ota_reloc_and_v1_fallback():
     prog = []
     fl = RelocFakeLink(events)
     assert fl.ota_batch([mac], builds, timeout=5.0, progress=lambda _m, _s, d, _t: prog.append(d)) == {mac: 0}
-    assert len(fl.offers) == 1 and len(fl.offers[0]) == 33 and fl.offers[0][-1] == 0x01
+    assert len(fl.offers) == 1 and len(fl.offers[0]) == 33 and fl.offers[0][-1] == 0x03
     bmap = b''.join(c[4:] for c in fl.data_chunks)
     assert len(bmap) == 128
     assert [w for w in range(1024) if (bmap[w >> 3] >> (w & 7)) & 1] == [3, 40]
-    assert prog == [4736, 5120]
+    assert prog == [4096, 4096]
 
     # Legacy V1 gateway rejects 33-byte offer with 0xE0 -> host_link transparently retries 32-byte V1 offers.
     macs = [b'77000001', b'77000002']
@@ -302,6 +302,33 @@ def test_host_link_ota_reloc_and_v1_fallback():
     fl_v1 = RelocFakeLink(v1_events, legacy_v1=True)
     assert fl_v1.ota_batch(macs, builds, timeout=5.0) == {m: 0 for m in macs}
     assert [len(o) for o in fl_v1.offers] == [33, 32, 32]
+
+    # Unified OTA_CAP_DELTA (0xC0000000): sparse relocation + intra-page COPY_ACTIVE/LITERAL bindiff
+    edited_p1_a = bytearray(page1_a)
+    edited_p1_b = bytearray(page1_b)
+    edited_p1_a[200:216] = b'UNIFIED-DELTA-V2'
+    edited_p1_b[200:216] = b'UNIFIED-DELTA-V2'
+    builds_v2 = [
+        slot_image.make(raw_a[:0x1000] + bytes(edited_p1_a), 'WYZE-CONTACT-V1', 89, slot='a'),
+        slot_image.make(raw_b[:0x1000] + bytes(edited_p1_b), 'WYZE-CONTACT-V1', 89, slot='b'),
+    ]
+    crc14_a = int.from_bytes(builds[0][16:20], 'little') & host_link.OTA_DELTA_CRC_MASK
+    delta_off = host_link.OTA_DELTA_BASE | (crc14_a << 16)
+    delta_events = [
+        {
+            'cmd': host.OWS_RSP,
+            'payload': bytes([host.OWS_SUB_OTA_NEED]) + mac + bytes([1]) + delta_off.to_bytes(4, 'big') + bytes([80]),
+        },
+        {'cmd': host.OWS_RSP, 'payload': bytes([host.OWS_SUB_OTA_DONE]) + mac + bytes([0]) + (89).to_bytes(4, 'big')},
+    ]
+    fl_d = RelocFakeLink(delta_events)
+    assert fl_d.ota_batch([mac], builds_v2, timeout=5.0, base_builds=[builds]) == {mac: 0}
+    wire = b''.join(c[4:] for c in fl_d.data_chunks)
+    stream, prog_cap = host_link.encode_delta_stream(
+        builds_v2, host_link.compute_reloc_bitmaps(builds_v2), 1, builds[0]
+    )
+    assert prog_cap == len(builds_v2[1]) and len(stream) < 80
+    assert len(wire) == 80 and wire == stream + b'\xff' * (80 - len(stream))
 
 
 def test_parse_build_info_pages_and_host_slot_cli(tmp_path):

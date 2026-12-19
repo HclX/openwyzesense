@@ -34,6 +34,156 @@ import slot_image  # noqa: E402
 import usb_dev  # noqa: E402
 from wyzesense_ref import app, host, nvows  # noqa: E402
 
+OTA_CAP_RELOC = 0x01
+OTA_CAP_DELTA = 0x02
+OTA_CAPS_DEFAULT = OTA_CAP_RELOC | OTA_CAP_DELTA
+OTA_RELOC_BASE = 0x80000000
+OTA_DELTA_BASE = 0xC0000000
+OTA_DELTA_TAG_MASK = 0xC0000000
+OTA_DELTA_CRC_MASK = 0x3FFF
+OTA_DELTA_MODE_RAW = 0x00
+OTA_DELTA_MODE_RELOC_SPARSE = 0x01
+OTA_DELTA_MODE_PATCH = 0x02
+OTA_DELTA_MODE_END = 0xFF
+
+
+def compute_reloc_bitmaps(pair):
+    """Per-page 128-byte (1,024-bit) word-relocation bitmaps derived from `[slot_a, slot_b]` (#183)."""
+    pages = (max(len(pair[0]), len(pair[1])) + 0xFFF) // 0x1000
+    out = [bytearray(128) for _ in range(pages)]
+    delta = slot_image.SLOT_BASES[1] - slot_image.SLOT_BASES[0]
+    for pg in range(1, pages):
+        st = pg * 0x1000
+        pa, pb = pair[0][st : st + 0x1000], pair[1][st : st + 0x1000]
+        for w in range(min(len(pa), len(pb)) // 4):
+            wa = int.from_bytes(pa[w * 4 : w * 4 + 4], 'little')
+            wb = int.from_bytes(pb[w * 4 : w * 4 + 4], 'little')
+            if wb == ((wa + delta) & 0xFFFFFFFF):
+                out[pg][w >> 3] |= 1 << (w & 7)
+    return [bytes(b) for b in out]
+
+
+def pack_sparse_bmap(bmap):
+    """Two-level sparse bitmap: `16 B` L1 byte-presence mask + `K` non-zero L2 bytes (`16..144 B`)."""
+    l1 = bytearray(16)
+    l2 = bytearray()
+    for idx, b in enumerate(bmap):
+        if b:
+            l1[idx >> 3] |= 1 << (idx & 7)
+            l2.append(b)
+    return bytes(l1) + bytes(l2)
+
+
+def _shift_page_words(src, bmap, add_delta):
+    out = bytearray(src)
+    for w in range(len(out) // 4):
+        if bmap[w >> 3] & (1 << (w & 7)):
+            v = (int.from_bytes(out[w * 4 : w * 4 + 4], 'little') + add_delta) & 0xFFFFFFFF
+            out[w * 4 : w * 4 + 4] = v.to_bytes(4, 'little')
+    return bytes(out)
+
+
+def _flush_literals(ops, data):
+    for pos in range(0, len(data), 128):
+        chunk = data[pos : pos + 128]
+        ops.append(len(chunk) - 1)
+        ops.extend(chunk)
+
+
+def _encode_patch_ops(pre_page, active_base):
+    # Restrict COPY_ACTIVE sources strictly to `[0x100 .. limit)` so live-mutated `slot_header_t` words are never read.
+    limit = min(len(active_base), slot_image.SLOT_SIZE)
+    buckets = {}
+    if limit >= slot_image.OFFSET + 4:
+        for pos in range(slot_image.OFFSET, limit - 3):
+            key = active_base[pos : pos + 4]
+            lst = buckets.get(key)
+            if lst is None:
+                buckets[key] = [pos]
+            elif len(lst) < 64:
+                lst.append(pos)
+
+    ops = bytearray()
+    lit_start = 0
+    cur = 0
+    plen = len(pre_page)
+    while cur + 4 <= plen and buckets:
+        max_copy = min(131, plen - cur)
+        cands = buckets.get(pre_page[cur : cur + 4])
+        best_src = 0
+        best_len = 0
+        if cands:
+            for src in cands:
+                cap = min(max_copy, limit - src)
+                if cap <= best_len or active_base[src + best_len] != pre_page[cur + best_len]:
+                    continue
+                m = 4
+                while m < cap and active_base[src + m] == pre_page[cur + m]:
+                    m += 1
+                if m > best_len:
+                    best_len = m
+                    best_src = src
+                    if best_len == max_copy:
+                        break
+        min_useful = 4 if cur == lit_start else 5
+        if best_len >= min_useful:
+            _flush_literals(ops, pre_page[lit_start:cur])
+            ops.append(0x80 | (best_len - 4))
+            ops.extend(best_src.to_bytes(2, 'little'))
+            cur += best_len
+            lit_start = cur
+        else:
+            cur += 1
+    _flush_literals(ops, pre_page[lit_start:])
+    return bytes(ops)
+
+
+def encode_delta_stream(target_builds, reloc_bmaps, target_slot, active_base=None):
+    """Encode whole-image `OTA_CAP_DELTA` stream (`p = 1..pages`, terminated by `0xFF`), matching Rust `ows-host`."""
+    target_img = target_builds[target_slot]
+    pages = (len(target_img) + 0xFFF) // 0x1000
+    span = slot_image.SLOT_BASES[1] - slot_image.SLOT_BASES[0]
+    sensor_delta = span if target_slot == 1 else (-span & 0xFFFFFFFF)
+    inv_delta = (-sensor_delta) & 0xFFFFFFFF
+    stream = bytearray()
+
+    if active_base is None:
+        for pg in range(1, pages):
+            bmap = reloc_bmaps[pg] if pg < len(reloc_bmaps) else bytes(128)
+            stream.append(OTA_DELTA_MODE_RELOC_SPARSE)
+            stream.extend(pack_sparse_bmap(bmap))
+        stream.append(OTA_DELTA_MODE_END)
+        return bytes(stream), min(0x1000, len(target_img))
+
+    first_raw = None
+    for pg in range(1, pages):
+        start = pg * 0x1000
+        end = min(start + 0x1000, len(target_img))
+        valid_len = end - start
+        tpage = target_img[start:end]
+        bmap = reloc_bmaps[pg] if pg < len(reloc_bmaps) else bytes(128)
+        sbmap = pack_sparse_bmap(bmap)
+
+        if end <= len(active_base) and _shift_page_words(active_base[start:end], bmap, sensor_delta) == tpage:
+            stream.append(OTA_DELTA_MODE_RELOC_SPARSE)
+            stream.extend(sbmap)
+            continue
+
+        pre_page = _shift_page_words(tpage, bmap, inv_delta)
+        ops = _encode_patch_ops(pre_page, active_base)
+        if 1 + len(sbmap) + len(ops) + 16 <= valid_len:
+            stream.append(OTA_DELTA_MODE_PATCH)
+            stream.extend(sbmap)
+            stream.extend(ops)
+        else:
+            stream.append(OTA_DELTA_MODE_RAW)
+            if first_raw is None:
+                first_raw = pg
+
+    stream.append(OTA_DELTA_MODE_END)
+    prog_cap = len(target_img) if first_raw is None else min(len(target_img), first_raw * 0x1000)
+    return bytes(stream), prog_cap
+
 
 def resolve_port(
     port=None,
@@ -347,40 +497,53 @@ class HostLink:
         rsp = self.ows_call(host.OWS_SUB_SENSOR_CMD, payload, timeout=timeout)
         return rsp[0] if rsp and len(rsp) == 1 else None
 
-    def ota_batch(self, macs, builds, timeout=360, progress=None, staged=None, on_alarm=None):
+    def ota_batch(
+        self,
+        macs,
+        builds,
+        timeout=360,
+        progress=None,
+        staged=None,
+        on_alarm=None,
+        base_builds=None,
+        caps=0x03,
+    ):
         """Stages `builds` ([slot_a_img, slot_b_img]) for multiple sensor MACs (or wildcard `None` / `[b'********']`)
         and serves blocks until all targeted sensors report OWS_SUB_OTA_DONE or idle `timeout` expires. Dynamically
-        extends the deadline while OWS_SUB_OTA_NEED blocks are actively advancing. Returns `{mac_bytes: status_or_None}`
-        (or `None` if staging itself was refused)."""
+        extends the deadline while OWS_SUB_OTA_NEED blocks are actively advancing. Optional `base_builds` (an iterable
+        of historical `[slot_a_img, slot_b_img]` pairs of the same board) enables `OTA_CAP_DELTA` intra-page bindiff
+        patches; colliding `(active_slot, crc14)` entries degrade safely to pure sparse relocation. Returns
+        `{mac_bytes: status_or_None}` (or `None` if staging itself was refused)."""
 
         def fields(img):
             return img[12:16][::-1] + img[16:20][::-1]  # size, CRC (header little-endian, the offer BE)
 
-        def reloc_bitmaps(pair):
-            pages = (max(len(pair[0]), len(pair[1])) + 0xFFF) // 0x1000
-            out = [bytearray(128) for _ in range(pages)]
-            delta = slot_image.SLOT_BASES[1] - slot_image.SLOT_BASES[0]
-            for pg in range(1, pages):
-                st = pg * 0x1000
-                pa, pb = pair[0][st : st + 0x1000], pair[1][st : st + 0x1000]
-                for w in range(min(len(pa), len(pb)) // 4):
-                    wa = int.from_bytes(pa[w * 4 : w * 4 + 4], 'little')
-                    wb = int.from_bytes(pb[w * 4 : w * 4 + 4], 'little')
-                    if wb == ((wa + delta) & 0xFFFFFFFF):
-                        out[pg][w >> 3] |= 1 << (w & 7)
-            return [bytes(b) for b in out]
-
         slot_image.validate_builds(builds)
-        bmaps = reloc_bitmaps(builds)
+        target_board = int.from_bytes(builds[0][4:8], 'little')
+        bmaps = compute_reloc_bitmaps(builds)
+        base_catalog = {}  # (active_slot, crc14) -> bytes | None (None == ambiguous collision)
+        for pair in base_builds or ():
+            slot_image.validate_builds(pair)
+            if int.from_bytes(pair[0][4:8], 'little') != target_board:
+                continue
+            for s_idx, b_img in enumerate(pair):
+                crc14 = int.from_bytes(b_img[16:20], 'little') & OTA_DELTA_CRC_MASK
+                key = (s_idx, crc14)
+                if key not in base_catalog:
+                    base_catalog[key] = bytes(b_img)
+                elif base_catalog[key] is not None and base_catalog[key] != bytes(b_img):
+                    base_catalog[key] = None
+
+        delta_cache = {}
         head = builds[0]
         offer_body = head[4:8][::-1] + head[8:12][::-1] + fields(builds[0]) + fields(builds[1])
-        caps = [0x01]  # OTA_CAP_RELOC (#183); falls back transparently to 32 B V1 offer on legacy 0xE0 reply
+        cur_caps = [caps & 0xFF]  # falls back transparently to 32 B V1 offer on legacy 0xE0 reply
 
         def stage_offer(target_mac):
-            extra = bytes(caps) if caps[0] else b''
+            extra = bytes(cur_caps) if cur_caps[0] else b''
             r = self.ows_call(host.OWS_SUB_OTA_OFFER, target_mac + offer_body + extra)
-            if r == b'\xe0' and caps[0]:
-                caps[0] = 0
+            if r == b'\xe0' and cur_caps[0]:
+                cur_caps[0] = 0
                 r = self.ows_call(host.OWS_SUB_OTA_OFFER, target_mac + offer_body)
             return r == b'\x00'
 
@@ -429,22 +592,46 @@ class HostLink:
                 if not wildcard and smac not in in_flight:
                     continue
                 slot, off, n = p[8], int.from_bytes(p[9:13], 'big'), p[13]
-                if off >= 0x80000000:
-                    if not caps[0]:
+                if slot not in (0, 1):
+                    continue
+                if (off & OTA_DELTA_TAG_MASK) == OTA_DELTA_BASE:
+                    if not (cur_caps[0] & OTA_CAP_DELTA):
                         continue
-                    rel = off - 0x80000000
+                    crc14 = (off >> 16) & OTA_DELTA_CRC_MASK
+                    s_off = off & 0xFFFF
+                    req_n = min(n, 0x10000 - s_off)
+                    if req_n <= 0:
+                        continue
+                    dkey = (slot, crc14)
+                    if dkey not in delta_cache:
+                        active_base = base_catalog.get((1 - slot, crc14))
+                        delta_cache[dkey] = encode_delta_stream(builds, bmaps, slot, active_base)
+                    stream, prog_cap = delta_cache[dkey]
+                    end_s = s_off + req_n
+                    for cur in range(s_off, end_s, 32):
+                        cend = min(cur + 32, end_s)
+                        woff = (off & 0xFFFF0000) | cur
+                        chunk = bytes(stream[i] if i < len(stream) else OTA_DELTA_MODE_END for i in range(cur, cend))
+                        self.send_ows(host.OWS_SUB_OTA_DATA, woff.to_bytes(4, 'big') + chunk)
+                    p0 = min(0x1000, len(builds[slot]))
+                    if not stream or prog_cap <= p0:
+                        done = p0
+                    else:
+                        done = p0 + (min(end_s, len(stream)) * (prog_cap - p0)) // len(stream)
+                elif off >= OTA_RELOC_BASE:
+                    if not (cur_caps[0] & OTA_CAP_RELOC):
+                        continue
+                    rel = off - OTA_RELOC_BASE
                     pg, k = rel // 128, rel % 128
                     if pg < 1 or pg >= len(bmaps) or k >= 128:
                         continue
                     end_k = min(128, k + n)
                     for ck in range(k, end_k, 32):
-                        woff = 0x80000000 + pg * 128 + ck
+                        woff = OTA_RELOC_BASE + pg * 128 + ck
                         self.send_ows(
                             host.OWS_SUB_OTA_DATA, woff.to_bytes(4, 'big') + bmaps[pg][ck : min(ck + 32, end_k)]
                         )
-                    pbase = min(len(builds[slot]), pg * 0x1000)
-                    plen = min(0x1000, len(builds[slot]) - pbase)
-                    done = pbase + (end_k * plen) // 128
+                    done = min(len(builds[slot]), pg * 0x1000)
                 else:
                     for k in range(off, off + n, 32):
                         self.send_ows(
@@ -471,7 +658,7 @@ class HostLink:
                     end = max(end, time.time() + min(timeout, 120.0))
         return results
 
-    def ota_update(self, mac, builds, timeout=360, progress=None, staged=None):
+    def ota_update(self, mac, builds, timeout=360, progress=None, staged=None, base_builds=None, caps=0x03):
         """Our gateway's OTA (firmware/common/ota.h): offers the update to the sensor `mac`, then serves the blocks it
         asks for until it reports. builds: the slot images (tools/slot_image.py) linked for slot A and for slot B.
         GW_FLAG_OTA must be on; the sensor takes it within 5 minutes of a short press of its button. staged: called
@@ -479,7 +666,9 @@ class HostLink:
         host.OTA_DONE_STATUS), or None on timeout."""
         mb = mac.encode('ascii').upper() if isinstance(mac, str) else bytes(mac).upper()
         cb = (lambda _m, slot, done, total: progress(slot, done, total)) if progress else None
-        res = self.ota_batch([mb], builds, timeout=timeout, progress=cb, staged=staged)
+        res = self.ota_batch(
+            [mb], builds, timeout=timeout, progress=cb, staged=staged, base_builds=base_builds, caps=caps
+        )
         return None if res is None else res.get(mb)
 
     def packets(self, seconds):
@@ -546,6 +735,14 @@ def main():
         metavar=('SLOT_A_IMG', 'SLOT_B_IMG'),
         help='stage wildcard fleet OTA for all paired sensors matching the image board',
     )
+    ap.add_argument(
+        '--ota-base',
+        action='append',
+        default=[],
+        nargs=2,
+        metavar=('BASE_SLOT_A_IMG', 'BASE_SLOT_B_IMG'),
+        help='register a known historical slot A/B image pair in the base catalog for OTA_CAP_DELTA bindiff patches',
+    )
     ap.add_argument('--network', nargs='*', metavar='HEX', help='query or set PAN SHORT EXT (hex)')
     ap.add_argument(
         '--nv-export', metavar='NV.json', help='export gateway network + sensor table to JSON (- for stdout)'
@@ -593,6 +790,7 @@ def main():
         if ota_spec:
             raw_target = ota_spec[0].strip()
             builds = [pathlib.Path(p).read_bytes() for p in ota_spec[1:]]
+            base_builds = [[pathlib.Path(pa).read_bytes(), pathlib.Path(pb).read_bytes()] for pa, pb in args.ota_base]
             prev_flags = link.flags()
             prev_on = prev_flags[0] if prev_flags else 0
             try:
@@ -615,6 +813,7 @@ def main():
                     ),
                     staged=lambda: print("staged: press each target sensor's button briefly now", flush=True),
                     on_alarm=show,
+                    base_builds=base_builds,
                 )
                 if res is None:
                     print('result: refused by gateway', flush=True)
