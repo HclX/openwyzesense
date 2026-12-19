@@ -494,7 +494,7 @@ impl Ota {
             None => {
                 self.base_slots.insert(key, BaseEntry::Unique(img));
             }
-            Some(BaseEntry::Unique(existing)) if *existing != img => {
+            Some(BaseEntry::Unique(existing)) if existing[OFFSET..] != img[OFFSET..] => {
                 self.base_slots.insert(key, BaseEntry::Ambiguous);
             }
             _ => {}
