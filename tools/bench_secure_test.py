@@ -15,11 +15,9 @@ Test cases:
   4. sensor_restart      OWS_CMD_REBOOT over sealed link -> NV key preserved, fresh SL_HELLO/SL_SESSION on next report
   5. gw_restart_repush   Gateway ROM reset (RAM cleared) -> NV secure bit persisted, re-push K_net -> automatic resync
   6. wrong_key_reject    Gateway ROM reset + wrong K_net -> events rejected; re-push right K_net -> session recovers
-  7. sealed_ota          (--with-ota) Buttonless sealed OTA + mid-OTA PING + OWS_CMD_ROLLBACK + 2nd rollback refused
-
-By default, teardown restarts the gateway without K_net and re-pairs the bench sensor in unsecured mode so hosts that
-do not yet push K_net (e.g., wyzesense2mqtt-rs) continue receiving reports and battery debug packets immediately.
-Pass --keep-secured to leave the bench sensor paired in secured mode.
+  7. sealed_ota          (--with-ota) Buttonless sealed V1 OTA + mid-OTA PING + OWS_CMD_ROLLBACK + 2nd rollback refused
+  8. sealed_ota_delta    (--with-ota) Buttonless sealed OTA_CAP_DELTA (sparse matrix + MODE_PATCH bindiff, 0 raw pages
+                         above Page 0) + mid-OTA sealed PING + authenticated OWS_CMD_ROLLBACK + 2nd rollback refused
 """
 
 import argparse
@@ -56,7 +54,7 @@ DEFAULT_CASES = [
     'checkin_backoff_clear',
     'unkeyed_outage_and_wdt',
 ]
-ALL_CASES = DEFAULT_CASES + ['sealed_ota']
+ALL_CASES = DEFAULT_CASES + ['sealed_ota', 'sealed_ota_delta']
 
 GW_OURS_RE = re.compile(r'gw ours ([0-9A-Fa-f]{4})')
 
@@ -551,6 +549,86 @@ def case_sealed_ota(ctx):
     assert info_rb2 and info_rb2['slot'] == orig_slot and info_rb2['version'] == orig_ver
 
 
+def case_sealed_ota_delta(ctx):
+    """Buttonless sealed SL_FRAME OTA_CAP_DELTA (#183): known-base sparse relocation + MODE_PATCH bindiff into a
+    pre-erased slot (0 raw blocks above Page 0) + mid-OTA sealed PING + authenticated OWS_CMD_ROLLBACK."""
+    ser, link, mac, fw_dir = ctx['ser'], ctx['link'], ctx['mac'], ctx['fw_dir']
+    if not fw_dir:
+        raise RuntimeError('sealed_ota_delta requires --fw-dir containing sensor-launchpad-slot-{a,b}.raw')
+    raw_a = (fw_dir / 'sensor-launchpad-slot-a.raw').read_bytes()
+    raw_b = (fw_dir / 'sensor-launchpad-slot-b.raw').read_bytes()
+
+    info_before = bench_test.parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    assert info_before and info_before['slot'] in ('A', 'B') and info_before['version'] is not None, (
+        f'sensor is not running a dual-slot image: {info_before}'
+    )
+    orig_slot, orig_ver = info_before['slot'], info_before['version']
+    target_ver = orig_ver + 1
+    target_slot = 'B' if orig_slot == 'A' else 'A'
+
+    if bench_test.find_openocd():
+        print(f'  clearing inactive slot {target_slot} (56 KB) via OpenOCD for clean sealed CAP_DELTA OTA...')
+        bench_test.restore_slot_via_openocd(target_slot, full=True)
+        time.sleep(1.5)
+
+    base_pair = bench_test.make_bench_variant_pair(raw_a, raw_b, ctx['board_name'], orig_ver)
+    target_pair = bench_test.make_bench_variant_pair(
+        raw_a, raw_b, ctx['board_name'], target_ver, shift_rodata=True, grow_tail=True
+    )
+    mid_queued = [False]
+
+    def queue_mid_sealed_ping(_off, _slot, stats):
+        if stats['raw_needs'] == 15 and not mid_queued[0]:
+            mid_queued[0] = True
+            st_cmd = link.sensor_cmd(mac, 55, host.OWS_CMD_PING, 0, b'sec-delta')
+            assert st_cmd == 0x00, f'mid-OTA sealed PING refused: {st_cmd!r}'
+            print('  [raw block #15] queued mid-OTA sealed PING (seq=55, "sec-delta")')
+
+    st, ver, _, stats = bench_test.serve_custom_ota_attempt(
+        ser,
+        link,
+        mac,
+        target_pair,
+        caps=host_link.OTA_CAPS_DEFAULT,
+        base_builds=[base_pair],
+        on_need=queue_mid_sealed_ping,
+    )
+    print(f'  sealed CAP_DELTA OTA_DONE status={st} ver={ver} stats={stats}')
+    assert mid_queued[0], 'sealed CAP_DELTA OTA never reached raw Page-0 block #15'
+    assert st == 0 and ver == target_ver
+    assert stats['reloc_needs'] == 0 and stats['delta_needs'] >= 1 and stats['above_p0_needs'] == 0, stats
+
+    time.sleep(2.5)
+    _, pkts_after = bench_test.trigger_and_pump(ser, link, 'event 1', duration_s=4.0)
+    post_rsp = next((r for r in bench_test.cmd_rsps_from(pkts_after) if r['seq'] == 55), None)
+    print(f'  post-OTA sealed PING CMD_RSP: {post_rsp}')
+    assert post_rsp is not None and post_rsp['status'] == host.OWS_CMD_OK and post_rsp['data'] == b'sec-delta'
+
+    info_after = bench_test.parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    assert info_after and info_after['slot'] == target_slot and info_after['version'] == target_ver
+
+    assert link.sensor_cmd(mac, 56, host.OWS_CMD_ROLLBACK, 0, b'') == 0x00
+    _, pkts_rb = bench_test.trigger_and_pump(ser, link, 'event 0', duration_s=4.0)
+    rb_rsp = next((r for r in bench_test.cmd_rsps_from(pkts_rb) if r['seq'] == 56), None)
+    orig_slot_idx = 0 if orig_slot == 'A' else 1
+    expected_data = bytes([orig_slot_idx]) + orig_ver.to_bytes(4, 'big')
+    assert (
+        rb_rsp is not None
+        and rb_rsp['op'] == host.OWS_CMD_ROLLBACK
+        and rb_rsp['status'] == host.OWS_CMD_OK
+        and rb_rsp['data'] == expected_data
+    ), f'unexpected rollback response: {rb_rsp}'
+
+    time.sleep(2.5)
+    info_rb = bench_test.parse_sensor_info(ser.cmd('info', wait_s=0.5))
+    assert info_rb and info_rb['slot'] == orig_slot and info_rb['version'] == orig_ver
+
+    assert link.sensor_cmd(mac, 57, host.OWS_CMD_ROLLBACK, 0, b'') == 0x00
+    _, pkts_rb2 = bench_test.trigger_and_pump(ser, link, 'event 1', duration_s=4.0)
+    rb2_rsp = next((r for r in bench_test.cmd_rsps_from(pkts_rb2) if r['seq'] == 57), None)
+    assert rb2_rsp is not None and rb2_rsp['status'] == host.OWS_CMD_REFUSED
+
+
 CASE_FUNCS = {
     'pair_secure': case_pair_secure,
     'sealed_events': case_sealed_events,
@@ -562,6 +640,7 @@ CASE_FUNCS = {
     'checkin_backoff_clear': case_checkin_backoff_clear,
     'unkeyed_outage_and_wdt': case_unkeyed_outage_and_wdt,
     'sealed_ota': case_sealed_ota,
+    'sealed_ota_delta': case_sealed_ota_delta,
 }
 
 

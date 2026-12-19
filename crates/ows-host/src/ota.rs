@@ -214,7 +214,7 @@ impl<'a> ActiveIndex<'a> {
         let mut head = vec![u16::MAX; Self::BUCKETS];
         let mut prev = vec![u16::MAX; limit];
         if limit >= OFFSET + 4 {
-            for (pos, link) in prev.iter_mut().enumerate().take(limit - 3).skip(OFFSET) {
+            for (pos, link) in prev.iter_mut().enumerate().take(limit - 3).skip(OFFSET).rev() {
                 let h = Self::hash4(le32(base, pos));
                 *link = head[h];
                 head[h] = pos as u16;
