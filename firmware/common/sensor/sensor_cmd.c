@@ -102,6 +102,7 @@ static void net_mig_begin(sensor_t *s, uint32_t now)
     s->sl.session = false;
     s->sl.hello_sent = false;
     s->sl.fails = 0;
+    s->sl.event_expedited = false;
     s->sl.retry_at = now;
     s->polls_left = 0;
     if (!s->n_queued) {
@@ -130,6 +131,7 @@ void sensor_net_mig_rollback(sensor_t *s, uint32_t now)
     s->sl.session = false;
     s->sl.hello_sent = false;
     s->sl.fails = 0;
+    s->sl.event_expedited = false;
     s->sl.retry_at = now + SENSOR_REPORT_GAP_MS;
     s->polls_left = 0;
     sensor_schedule(s, s->n_queued ? ACT_REPORT : ACT_NONE, now + SENSOR_REPORT_GAP_MS);

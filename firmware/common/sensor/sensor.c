@@ -277,8 +277,17 @@ void sensor_queue_report(sensor_t *s, uint8_t msg, uint32_t now)
         q->data[1] = 0;
         q->data[2] = 0;
     }
-    if (s->state == SENSOR_JOINED && s->radio_phase == SENSOR_RADIO_IDLE) {
-        sensor_schedule(s, ACT_REPORT, now);
+    if (msg != APP_STATUS) {
+        sensor_sl_expedite_event(s, now);
+    }
+    if (s->state == SENSOR_JOINED) {
+        uint32_t report_at =
+            (sensor_is_secured(s) && !s->sl.session && time_before(now, s->sl.retry_at)) ? s->sl.retry_at : now;
+        if (s->radio_phase == SENSOR_RADIO_IDLE ||
+            (s->radio_phase == SENSOR_RADIO_DELAY &&
+             (s->step == ACT_NONE || (s->step == ACT_REPORT && time_before(report_at, s->radio_at))))) {
+            sensor_schedule(s, ACT_REPORT, report_at);
+        }
     }
 }
 
@@ -369,6 +378,7 @@ void sensor_check_in(sensor_t *s, uint32_t now)
     if (sensor_is_secured(s) && !s->sl.session) {
         // Manual short-press check-in must bypass any pending SL_HELLO backoff so the user can reconnect at once.
         s->sl.fails = 0;
+        s->sl.event_expedited = false;
         s->sl.retry_at = now;
         if (s->radio_phase == SENSOR_RADIO_DELAY && s->step == ACT_REPORT) {
             sensor_schedule(s, ACT_REPORT, now);

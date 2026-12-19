@@ -3785,7 +3785,7 @@ static void test_unkeyed_outage_and_watchdog(void)
     CHECK(sensor_is_secured(&sensor_app.sensor));
     CHECK(!sensor_app.sensor.sl.session);
     CHECK(sensor_app.dbg_no_ack_streak == 5);
-    CHECK(tx_5h > 0 && tx_5h <= 30);
+    CHECK(tx_5h > 0 && tx_5h <= 48);
     CHECK(!sn->rx_on && sn->max_zero_waits <= 2);
 
     // Even with heartbeat_sec overridden to 30 s, SL_BACKOFF ceiling stays >= 15 min (never drops back to 30 s).
@@ -3795,16 +3795,15 @@ static void test_unkeyed_outage_and_watchdog(void)
     CHECK(sn->tx_frames - tx_hb0 <= 6);
     sensor_set_heartbeat_ms(&sensor_app.sensor, 0, sensor_app.now_ms);
 
-    // Host comes back and pushes K_net: a short button press clears backoff and restores SL_SESSION + bat_debug.
+    // Host comes back and pushes K_net while sensor is mid-30-min backoff: a real physical leak alarm after >=60 s
+    // cooldown immediately expedites SL_HELLO and delivers APP_ALARM2 without waiting 30 min (or 8 h).
+    run(65000);
     push_net_key();
-    pk0 = n_got;
-    host_input(sn, INPUT_BUTTON, true);
-    run(200);
-    host_input(sn, INPUT_BUTTON, false);
-    run(4000);
+    host_input(sn, INPUT_EVENT, true);
+    CHECK(alarm2_from(sensor_app.sensor.cfg.mac, 6000) != NULL);
     CHECK(sensor_app.sensor.sl.session);
-    CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_STATUS, 2000) != NULL ||
-          alarms_since(pk0, sensor_app.sensor.cfg.mac, APP_STATUS) >= 1);
+    host_input(sn, INPUT_EVENT, false);
+    run(4000);
     pk0 = n_got;
     sensor_app.next_bat_debug_ms = sensor_app.now_ms;
     sn->woken = true;

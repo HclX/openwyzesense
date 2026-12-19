@@ -5,12 +5,28 @@
 
 #include "ota.h"
 #include "seclink.h"
+#include "timeutil.h"
 
 // No answer to a hello or a sealed report -> keep the reports, try again after these: after a 500 ms battery-recovery
-// rest the first time (gateway restarted and lost our session), then backing off monotonically up to at least 15 min /
-// the heartbeat interval (docs/design/security.md 4.6.1).
+// rest the first time (gateway restarted and lost our session), then backing off monotonically and capping steady-state
+// retries at 15..30 min so sensors recover within <=30 min after a host outage instead of sleeping 8 h (security.md 4.6.1).
 static const uint32_t SL_BACKOFF_MS[] = {500, 60000, 300000, 900000};
-#define SL_BACKOFF_STEPS (sizeof SL_BACKOFF_MS / sizeof SL_BACKOFF_MS[0])
+#define SL_BACKOFF_STEPS      (sizeof SL_BACKOFF_MS / sizeof SL_BACKOFF_MS[0])
+#define SL_BACKOFF_MIN_CAP_MS 900000u   // 15 min floor even if heartbeat_sec is set smaller for testing
+#define SL_BACKOFF_MAX_CAP_MS 1800000u  // 30 min ceiling even when default heartbeat is 8 h
+#define SL_EVENT_COOLDOWN_MS  60000u    // real physical edge alarms may retry once 60 s have elapsed
+
+static uint32_t sl_backoff_wait(const sensor_t *s, uint8_t fails)
+{
+    if (fails < SL_BACKOFF_STEPS) {
+        return SL_BACKOFF_MS[fails];
+    }
+    uint32_t hb = sensor_heartbeat_ms(s);
+    if (hb < SL_BACKOFF_MIN_CAP_MS) {
+        return SL_BACKOFF_MIN_CAP_MS;
+    }
+    return hb < SL_BACKOFF_MAX_CAP_MS ? hb : SL_BACKOFF_MAX_CAP_MS;
+}
 
 bool sensor_is_secured(const sensor_t *s)
 {
@@ -38,17 +54,34 @@ void sensor_sl_failed(sensor_t *s, uint32_t now)
         sensor_net_mig_rollback(s, now);
         return;
     }
-    uint32_t hb = sensor_heartbeat_ms(s);
-    uint32_t max_wait = hb > SL_BACKOFF_MS[SL_BACKOFF_STEPS - 1] ? hb : SL_BACKOFF_MS[SL_BACKOFF_STEPS - 1];
-    uint32_t wait = s->sl.fails < SL_BACKOFF_STEPS ? SL_BACKOFF_MS[s->sl.fails] : max_wait;
+    uint32_t wait = sl_backoff_wait(s, s->sl.fails);
     if (s->sl.fails < 255) {
         s->sl.fails++;
     }
     s->sl.session = false;
     s->sl.hello_sent = false;
+    s->sl.event_expedited = false;
     s->sl.retry_at = now + wait;
     s->polls_left = 0;
     sensor_schedule(s, s->n_queued ? ACT_REPORT : ACT_NONE, s->sl.retry_at);
+}
+
+// Real physical edge reports (leak/contact/motion/climate, excluding periodic APP_STATUS heartbeats) may wake a long
+// SL_HELLO backoff early once at least SL_EVENT_COOLDOWN_MS (60 s) has elapsed since the last failed handshake.
+void sensor_sl_expedite_event(sensor_t *s, uint32_t now)
+{
+    if (!sensor_is_secured(s) || s->sl.session || s->sl.hello_sent || !s->sl.fails || s->sl.event_expedited ||
+        !time_before(now, s->sl.retry_at)) {
+        return;
+    }
+    uint32_t wait = sl_backoff_wait(s, (uint8_t)(s->sl.fails - 1u));
+    s->sl.event_expedited = true;
+    if (wait <= SL_EVENT_COOLDOWN_MS) {
+        return;
+    }
+    uint32_t rem = s->sl.retry_at - now;
+    uint32_t elapsed = rem < wait ? (wait - rem) : wait;
+    s->sl.retry_at = elapsed >= SL_EVENT_COOLDOWN_MS ? now : (now + (SL_EVENT_COOLDOWN_MS - elapsed));
 }
 
 static bool handle_sl_key(sensor_t *s, const uint8_t *key, bool reset_session, uint32_t now)
@@ -59,6 +92,7 @@ static bool handle_sl_key(sensor_t *s, const uint8_t *key, bool reset_session, u
         s->sl.session = false;
     }
     s->sl.fails = 0;
+    s->sl.event_expedited = false;
     s->sl.retry_at = now;
     if (s->io.save) {
         s->io.save(s->io.ctx);
@@ -127,6 +161,7 @@ bool sensor_sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             s->sl.tx_ctr = 0;
             s->sl.rx_ctr = 0;
             s->sl.fails = 0;
+            s->sl.event_expedited = false;
             if (s->net_mig.pending) {
                 sensor_net_mig_commit(s, now);
             }
@@ -138,6 +173,7 @@ bool sensor_sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
                 return false;
             }
             s->sl.session = false;
+            s->sl.event_expedited = false;
             s->sl.retry_at = now;
             s->polls_left = 0;
             sensor_schedule(s, ACT_HELLO, now + SENSOR_REPORT_GAP_MS);
