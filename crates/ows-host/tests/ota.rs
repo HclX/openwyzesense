@@ -716,10 +716,35 @@ fn unified_delta_stream_reconstructs_both_directions_with_and_without_base_catal
     );
     assert_eq!(reconstructed_unknown, target_v11[1]);
 
-    // 3. Base-catalog `(active_slot, crc14)` collision safety: registering two distinct Slot A images whose 14-bit
-    //    CRC tags collide marks that entry ambiguous and degrades safely to pure `MODE_RELOC_SPARSE` without guessing.
-    let mut colliding = base_v10[0].clone();
+    // 3. Base-catalog `(active_slot, crc14)` collision safety:
+    //    (a) Re-tagged or version-bumped builds with identical `[OFFSET..]` payloads (differing only in the 256-byte
+    //        header) share the exact same CRC-32 and `ActiveIndex` range, so they must NOT trigger false ambiguity.
+    let mut retagged_v10_a = base_v10[0].clone();
+    retagged_v10_a[8..12].copy_from_slice(&999u32.to_le_bytes());
     let orig_crc14 = ota::header(&base_v10[0]).3 & ota::DELTA_CRC_MASK;
+    let mut o_retag = Ota::new(target_v11.clone(), Targets::Macs(vec![mac]), Duration::from_secs(30), now).unwrap();
+    o_retag.add_base_build(base_v10.clone()).unwrap();
+    o_retag.add_base_slot(0, retagged_v10_a).unwrap();
+    o_retag.start();
+    o_retag.handle(&rsp(host::OWS_SUB_OTA_OFFER, &[0]), now);
+    let mut need_retag = mac.to_vec();
+    need_retag.push(1);
+    need_retag.extend_from_slice(&(ota::DELTA_BASE | (orig_crc14 << 16)).to_be_bytes());
+    need_retag.push(160);
+    let step_retag = o_retag.handle(&rsp(host::OWS_SUB_OTA_NEED, &need_retag), now);
+    let mut retag_stream = Vec::new();
+    for raw in &step_retag.send {
+        let pkt = host::parse(raw).unwrap();
+        retag_stream.extend_from_slice(&pkt.payload[5..]);
+    }
+    assert_ne!(
+        retag_stream, sparse_only,
+        "identical [OFFSET..] payload with bumped header version preserves MODE_PATCH"
+    );
+
+    //    (b) Registering two distinct `[OFFSET..]` Slot A payloads whose 14-bit CRC tags collide marks that entry
+    //        ambiguous and degrades safely to pure `MODE_RELOC_SPARSE` without guessing.
+    let mut colliding = base_v10[0].clone();
     for nonce in 1u32..100_000 {
         let off = ota::OFFSET + 32;
         colliding[off..off + 4].copy_from_slice(&nonce.to_le_bytes());

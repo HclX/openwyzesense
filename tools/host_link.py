@@ -531,7 +531,10 @@ class HostLink:
                 key = (s_idx, crc14)
                 if key not in base_catalog:
                     base_catalog[key] = bytes(b_img)
-                elif base_catalog[key] is not None and base_catalog[key] != bytes(b_img):
+                elif (
+                    base_catalog[key] is not None
+                    and base_catalog[key][slot_image.OFFSET :] != bytes(b_img)[slot_image.OFFSET :]
+                ):
                     base_catalog[key] = None
 
         delta_cache = {}

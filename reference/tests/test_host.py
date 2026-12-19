@@ -322,13 +322,25 @@ def test_host_link_ota_reloc_and_v1_fallback():
         {'cmd': host.OWS_RSP, 'payload': bytes([host.OWS_SUB_OTA_DONE]) + mac + bytes([0]) + (89).to_bytes(4, 'big')},
     ]
     fl_d = RelocFakeLink(delta_events)
-    assert fl_d.ota_batch([mac], builds_v2, timeout=5.0, base_builds=[builds]) == {mac: 0}
+    builds_retagged = [
+        slot_image.make(raw_a[:0x1000] + page1_a, 'WYZE-CONTACT-V1', 90, slot='a'),
+        slot_image.make(raw_b[:0x1000] + page1_b, 'WYZE-CONTACT-V1', 90, slot='b'),
+    ]
+    prog_d = []
+    assert fl_d.ota_batch(
+        [mac],
+        builds_v2,
+        timeout=5.0,
+        base_builds=[builds, builds_retagged],
+        progress=lambda _m, _s, d, _t: prog_d.append(d),
+    ) == {mac: 0}
     wire = b''.join(c[4:] for c in fl_d.data_chunks)
     stream, prog_cap = host_link.encode_delta_stream(
         builds_v2, host_link.compute_reloc_bitmaps(builds_v2), 1, builds[0]
     )
     assert prog_cap == len(builds_v2[1]) and len(stream) < 80
     assert len(wire) == 80 and wire == stream + b'\xff' * (80 - len(stream))
+    assert prog_d == [len(builds_v2[1])]
 
 
 def test_parse_build_info_pages_and_host_slot_cli(tmp_path):
