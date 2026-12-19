@@ -46,6 +46,7 @@ bool sensor_on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now);
 // Secured link (sensor_seclink.c)
 void sensor_sl_hello(sensor_t *s, uint32_t now);
 void sensor_sl_failed(sensor_t *s, uint32_t now);
+void sensor_sl_expedite_event(sensor_t *s, uint32_t now);
 bool sensor_sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now);
 
 // OTA state machine (sensor_ota.c)

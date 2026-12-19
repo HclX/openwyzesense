@@ -21,8 +21,10 @@
 #define A5_MS               200u  // A4 -> A5
 #define ACK_TIMEOUT_MS      250u  // resend after (hypothesis 4: identical copies 0.25 s apart)
 #define MAX_TRIES           8u
+#define MAX_DEBUG_TRIES     2u    // cap disposable 0xC5 bat_debug retries to avoid multi-second RX/TX drain
 #define WAIT_FRAME_MS       500u  // after an ACK with frame-pending
 #define JOIN_POLLS          10u
+#define HELLO_POLLS         2u                  // gw_secure_hello queues SL_SESSION synchronously on-chip in < 1 ms
 #define JOIN_TIMEOUT_MS     30000u              // overall ceiling on SCANNING..HANDSHAKE so a join can never wedge
 #define HEARTBEAT_V1_MS     (240u * 60 * 1000)  // A1 every 4 h: v1 motion (7 days of the house dongle's log)
 #define HEARTBEAT_MS        (120u * 60 * 1000)  // every 2 h: leak, climate, v2 motion
@@ -275,8 +277,17 @@ void sensor_queue_report(sensor_t *s, uint8_t msg, uint32_t now)
         q->data[1] = 0;
         q->data[2] = 0;
     }
-    if (s->state == SENSOR_JOINED && s->radio_phase == SENSOR_RADIO_IDLE) {
-        sensor_schedule(s, ACT_REPORT, now);
+    if (msg != APP_STATUS) {
+        sensor_sl_expedite_event(s, now);
+    }
+    if (s->state == SENSOR_JOINED) {
+        uint32_t report_at =
+            (sensor_is_secured(s) && !s->sl.session && time_before(now, s->sl.retry_at)) ? s->sl.retry_at : now;
+        if (s->radio_phase == SENSOR_RADIO_IDLE ||
+            (s->radio_phase == SENSOR_RADIO_DELAY &&
+             (s->step == ACT_NONE || (s->step == ACT_REPORT && time_before(report_at, s->radio_at))))) {
+            sensor_schedule(s, ACT_REPORT, report_at);
+        }
     }
 }
 
@@ -367,6 +378,7 @@ void sensor_check_in(sensor_t *s, uint32_t now)
     if (sensor_is_secured(s) && !s->sl.session) {
         // Manual short-press check-in must bypass any pending SL_HELLO backoff so the user can reconnect at once.
         s->sl.fails = 0;
+        s->sl.event_expedited = false;
         s->sl.retry_at = now;
         if (s->radio_phase == SENSOR_RADIO_DELAY && s->step == ACT_REPORT) {
             sensor_schedule(s, ACT_REPORT, now);
@@ -455,7 +467,7 @@ static void on_ack_data(sensor_t *s, const mac_frame_t *m, uint32_t now)
     } else if (s->step == ACT_OTA_DONE) {
         sensor_ota_ended(s, now);
     } else if (s->step == ACT_HELLO) {  // the hello: poll for the gateway's half
-        s->polls_left = JOIN_POLLS;
+        s->polls_left = HELLO_POLLS;
         sensor_schedule(s, ACT_POLL, now + SENSOR_OTA_POLL_MS);
     } else if (s->step == ACT_OWS_CMD_ACK) {
         if (s->cmd.after_ack) {
@@ -555,7 +567,9 @@ bool sensor_on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
                 s->stock_b0_streak = 0;
                 bool newly_ours = !s->gw_ours;
                 s->gw_ours = true;
-                s->gw_features = feats;
+                // Never let an unauthenticated 0xB0 (e.g. from an unkeyed gateway with GW_FLAG_ANNOUNCE) strip
+                // A6_OURS_SECURE from a sensor that already holds NV_SENSOR_KEY.
+                s->gw_features = feats | (s->sl.have_key ? A6_OURS_SECURE : 0u);
                 if (newly_ours && s->io.save) {
                     s->io.save(s->io.ctx);
                 }
@@ -806,7 +820,8 @@ static void act(sensor_t *s, uint32_t now)
 
 static void on_ack_timeout(sensor_t *s, uint32_t now)
 {
-    if (s->tries < MAX_TRIES) {  // resend, same sequence number
+    uint8_t max_tries = s->step == ACT_OWS_DEBUG ? MAX_DEBUG_TRIES : MAX_TRIES;
+    if (s->tries < max_tries) {  // resend, same sequence number
         s->io.tx(s->io.ctx, s->out, s->out_len, 0);
         s->tries++;
         s->radio_at = now + ACK_TIMEOUT_MS + retry_jitter_ms(s);

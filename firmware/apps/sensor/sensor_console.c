@@ -634,6 +634,31 @@ static bool command(sensor_app_t *a, char *line)
         uart_flush();
         chip_enter_sbl();
         return false;
+    } else if (!strcmp(line, "rf") && arg && !strcmp(arg, "reopen")) {
+        radio_rx_stop();
+        bool ok = radio_init() && (!sensor_listening(s) || radio_rx_start());
+        uart_puts(ok ? "ok\r\n" : "error\r\n");
+        return true;
+    } else if (!strcmp(line, "wdt")) {
+        if (!arg) {
+            uart_puts("wdt rst ");
+            put_u32(chip_reset_source());
+            uart_puts(" tx ");
+            put_u32(a->dbg_tx_count);
+            uart_puts("\r\n");
+            return true;
+        }
+        if (!strcmp(arg, "test")) {
+            uart_puts("wdt armed\r\n");
+            uart_flush();
+            chip_watchdog_start(150u);
+            for (volatile uint32_t i = 0; i < 20000000u; i++) {
+            }
+            a->halted = true;  // host sim: stop feeding so the 2 x 150 ms WDT reset triggers
+            return true;
+        }
+        uart_puts("error\r\n");
+        return true;
     } else if (!strcmp(line, "reset")) {
         uart_puts("ok\r\n");
         uart_flush();

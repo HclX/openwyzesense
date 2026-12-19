@@ -8,22 +8,27 @@
 #include <ti/devices/DeviceFamily.h>
 // clang-format off: a TI include path, not a division
 #include DeviceFamily_constructPath(driverlib/aon_batmon.h)
+#include DeviceFamily_constructPath(driverlib/interrupt.h)
 #include DeviceFamily_constructPath(driverlib/ioc.h)
 #include DeviceFamily_constructPath(driverlib/prcm.h)
 #include DeviceFamily_constructPath(driverlib/rfc.h)
 #include DeviceFamily_constructPath(driverlib/sys_ctrl.h)
 #include DeviceFamily_constructPath(driverlib/watchdog.h)
 #include DeviceFamily_constructPath(inc/hw_aon_batmon.h)
+#include DeviceFamily_constructPath(inc/hw_aon_sysctl.h)
 #include DeviceFamily_constructPath(inc/hw_ccfg.h)
 #include DeviceFamily_constructPath(inc/hw_fcfg1.h)
+#include DeviceFamily_constructPath(inc/hw_ints.h)
 #include DeviceFamily_constructPath(inc/hw_memmap.h)
 #include DeviceFamily_constructPath(inc/hw_types.h)
 #include DeviceFamily_constructPath(inc/hw_uart.h)
 // clang-format on
 
-#define ROM_VTOR       0x10000000u
-#define ROM_SBL_ENTRY  0x10003c67u  // Thumb address of 0x10003c66 (DESIGN.md §6.6)
-#define SBL_WDT_RELOAD 11250000u    // 7.5 s at 1.5 MHz -> hardware reset on 2nd timeout (~15 s)
+#define ROM_VTOR         0x10000000u
+#define ROM_SBL_ENTRY    0x10003c67u  // Thumb address of 0x10003c66 (DESIGN.md §6.6)
+#define SBL_WDT_RELOAD   11250000u    // 7.5 s at 1.5 MHz -> hardware reset on 2nd timeout (~15 s)
+#define WDT_COOKIE_ADDR  0x20003800u  // bottom word of 6 KB .stack (untouched by startup .bss clear across VECTRESET)
+#define WDT_COOKIE_MAGIC 0x57445452u  // "WDTR": records a Stage-1 WDT NMI VECTRESET as CHIP_RESET_WARM
 
 uint64_t chip_ieee(void)
 {
@@ -32,7 +37,19 @@ uint64_t chip_ieee(void)
 
 uint8_t chip_reset_source(void)
 {
-    return (uint8_t)SysCtrlResetSourceGet();
+    static uint8_t cached;
+    static bool have_cached;
+    if (!have_cached) {
+        volatile uint32_t *cookie = (volatile uint32_t *)WDT_COOKIE_ADDR;
+        if (*cookie == WDT_COOKIE_MAGIC) {
+            cached = CHIP_RESET_WARM;
+        } else {
+            cached = (uint8_t)SysCtrlResetSourceGet();
+        }
+        *cookie = 0u;
+        have_cached = true;
+    }
+    return cached;
 }
 
 static void batmon_on(void)
@@ -89,11 +106,13 @@ uint32_t chip_flash_min_mv(void)
 // app's start-up, which already undoes what survives it (board.c: the RF core, the HF crystal). Not a system
 // reset: SysCtrlSystemReset (and HapiResetDevice) on the LaunchPad, its debugger keeping the JTAG power domain on,
 // left the ROM boot code waiting for a pin wake-up (always from a running app; 2026-10-24, test_hw_ota.py).
-void chip_reset(void)
+static void __attribute__((noreturn)) chip_reset_internal(bool from_wdt)
 {
     volatile uint32_t *const icer = (volatile uint32_t *)0xE000E180, *const icpr = (volatile uint32_t *)0xE000E280;
     uintptr_t zero;
-    __asm__ volatile("cpsid i");
+    uint32_t ipsr;
+    __asm__ volatile("cpsid i\n\tmrs %0, ipsr" : "=r"(ipsr));
+    *(volatile uint32_t *)WDT_COOKIE_ADDR = from_wdt ? WDT_COOKIE_MAGIC : 0u;
     for (int i = 0; i < 2; i++) {
         icer[i] = 0xFFFFFFFFu, icpr[i] = 0xFFFFFFFFu;  // every interrupt off, none pending
     }
@@ -102,23 +121,83 @@ void chip_reset(void)
     *(volatile uint32_t *)0xE000ED08 = 0;                        // VTOR: the selector's table
     __asm__ volatile("" : "=r"(zero) : "0"(0u));                 // flash starts at address 0: not a C null pointer
     const uint32_t *vt = (const uint32_t *)zero;
+    if (ipsr != 0u) {
+        // Exception context (e.g. WDT NMI, IPSR=2): return to Thread Mode via an 8-word EXC_RETURN frame at the top of
+        // the boot selector's stack so SHCSR.NMIACT and active exception priority clear before entering resetISR.
+        uint32_t *frame = (uint32_t *)(uintptr_t)(vt[0] - 32u);
+        for (int i = 0; i < 5; i++) {
+            frame[i] = 0u;
+        }
+        frame[5] = 0xFFFFFFFFu;
+        frame[6] = vt[1] & ~1u;
+        frame[7] = 0x01000000u;  // xPSR.T = 1 (Thumb)
+        uint32_t ctrl = 0u, exc_ret = 0xFFFFFFF9u;
+        __asm__ volatile("msr control, %0\n\tmsr msp, %1\n\tdsb\n\tisb\n\tcpsie if\n\tbx %2"
+                         :
+                         : "r"(ctrl), "r"(frame), "r"(exc_ret)
+                         : "memory");
+    }
     __asm__ volatile("dsb\n\tisb\n\tmsr msp, %0\n\tcpsie i\n\tbx %1" : : "r"(vt[0]), "r"(vt[1]) : "memory");
     for (;;) {
     }
 }
 
+void chip_reset(void)
+{
+    chip_reset_internal(false);
+}
+
+// If JTAG_PD was latched on (by OpenOCD/UniFlash without power-cycling, or by TCK pad noise in the field),
+// SetupTrimDevice() sets AON_SYSCTL:RESETCTL.BOOT_DET = 0b11 (or hardware sets 0b01), which causes the CC1310 ROM
+// to Halt-In-Boot (powering off the CPU forever) on any hardware WDT or brownout reset. Switching 0b01/0b11 -> 0b10
+// (with SysCtrlAonSync() latching the 32 kHz AON write before clearing the strobe) disarms Halt-In-Boot.
+static void disarm_halt_in_boot(void)
+{
+    uint32_t r = HWREG(AON_SYSCTL_BASE + AON_SYSCTL_O_RESETCTL);
+    uint32_t det =
+        (r & (AON_SYSCTL_RESETCTL_BOOT_DET_1_M | AON_SYSCTL_RESETCTL_BOOT_DET_0_M)) >> AON_SYSCTL_RESETCTL_BOOT_DET_0_S;
+    if (det == 1u || det == 3u) {
+        uint32_t base = r & ~(AON_SYSCTL_RESETCTL_SYSRESET_M | AON_SYSCTL_RESETCTL_BOOT_DET_1_CLR_M |
+                              AON_SYSCTL_RESETCTL_BOOT_DET_0_CLR_M | AON_SYSCTL_RESETCTL_BOOT_DET_1_SET_M |
+                              AON_SYSCTL_RESETCTL_BOOT_DET_0_SET_M);
+        HWREG(AON_SYSCTL_BASE + AON_SYSCTL_O_RESETCTL) =
+            base | AON_SYSCTL_RESETCTL_BOOT_DET_1_SET_M | AON_SYSCTL_RESETCTL_BOOT_DET_0_CLR_M;
+        SysCtrlAonSync();
+        HWREG(AON_SYSCTL_BASE + AON_SYSCTL_O_RESETCTL) = base;
+        SysCtrlAonSync();
+    }
+}
+
+static void wdt_nmi_isr(void)
+{
+    if (WatchdogIntStatus()) {
+        WatchdogUnlock();
+        // Expand reload to 7.5 s before VECTRESET so dual-slot boot_choose() CRC-32 (~150 ms) never re-triggers NMI
+        // while VTOR points at selector_vectors[] (e.g. after `wdt test`'s 150 ms reload when both slots are valid).
+        WatchdogReloadSet(SBL_WDT_RELOAD);
+        WatchdogIntClear();
+        (void)WatchdogIntStatus();
+        WatchdogLock();
+    }
+    chip_reset_internal(true);
+}
+
 void chip_watchdog_start(uint32_t timeout_ms)
 {
+    disarm_halt_in_boot();
+    IntRegister(INT_NMI_FAULT, wdt_nmi_isr);
     WatchdogUnlock();
     WatchdogReloadSet(timeout_ms * 1500u);  // the watchdog clock: 48 MHz / 32
-    WatchdogStallEnable();                  // paused while a debugger halts the CPU
-    WatchdogResetEnable();                  // the second timeout resets the chip
+    WatchdogIntTypeSet(WATCHDOG_INT_TYPE_NMI);
+    WatchdogStallEnable();  // paused while a debugger halts the CPU
+    WatchdogResetEnable();  // 2nd-timeout hardware pin-reset backstop if NMI cannot run
     WatchdogEnable();
     WatchdogLock();
 }
 
 void chip_watchdog_feed(void)
 {
+    disarm_halt_in_boot();
     WatchdogUnlock();
     WatchdogIntClear();  // reloads the counter
     WatchdogLock();

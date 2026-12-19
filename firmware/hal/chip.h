@@ -25,8 +25,11 @@ uint32_t chip_flash_min_mv(void);
 // A full system reset (the boot selector picks the slot to run again).
 void chip_reset(void);
 
-// The hardware watchdog (#85): started once, then fed at least every timeout_ms; not fed for twice that, the chip
-// resets (a system reset). It pauses while a debugger halts the CPU. Not for apps that sleep in standby (it stops).
+// The hardware watchdog (#85): started once, then fed at least every timeout_ms. On the 1st timeout (timeout_ms), an
+// NMI handler triggers a clean VECTRESET through the boot selector (recording CHIP_RESET_WARM and avoiding CC1310 ROM
+// Halt-In-Boot even when XDS110/JTAG_PD is active); if bus-locked, the 2nd timeout (2 x timeout_ms) forces a full
+// hardware pin-emulated reset. Pauses while a debugger halts the CPU. Ticks at 1.5 MHz in Active/Idle and 32.768 kHz
+// in Standby, so a 120 s sensor timeout recovers an Active/RF hang in 2 min with zero extra wakeups across 1 h sleeps.
 void chip_watchdog_start(uint32_t timeout_ms);
 void chip_watchdog_feed(void);
 
@@ -45,6 +48,11 @@ uint8_t chip_reset_source(void);
 static inline bool chip_reset_is_brownout(uint8_t src)
 {
     return src == CHIP_RESET_VDDS || src == CHIP_RESET_VDD || src == CHIP_RESET_VDDR;
+}
+
+static inline bool chip_reset_is_unattended_fault(uint8_t src)
+{
+    return chip_reset_is_brownout(src) || src == CHIP_RESET_CLK || src == CHIP_RESET_WARM;
 }
 
 // True when the chip's CCFG enables the ROM serial bootloader ((BL_CONFIG >> 24) == 0xC5).

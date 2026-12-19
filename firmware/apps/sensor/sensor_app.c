@@ -201,12 +201,15 @@ void sensor_app_init(sensor_app_t *a)
 
     memset(a, 0, sizeof *a);
     a->event_pull = INPUT_PULL_DEFAULT;
-    bool brownout = board_battery() && chip_reset_is_brownout(chip_reset_source());
-    if (brownout || (!OWS_SENSOR_CONSOLE && board_battery())) {
-        // Supply brownout (#159) or production no-console battery build: drop the 10 s console/UART window at once
-        // so the chip enters standby immediately without holding DISALLOW_STANDBY / UART0.
+    uint8_t rst = chip_reset_source();
+    bool brownout = board_battery() && chip_reset_is_brownout(rst);
+    bool quiet_boot = board_battery() && chip_reset_is_unattended_fault(rst);
+    if (quiet_boot || (!OWS_SENSOR_CONSOLE && board_battery())) {
+        // Supply brownout (#159), watchdog/clock-loss recovery, or production no-console battery build:
+        // drop the 10 s console/UART window at once so the chip enters standby immediately.
         board_console_sleep();
     }
+    chip_watchdog_start(SENSOR_WATCHDOG_MS);
     boot_running_take_attempt();  // a new OTA image on probation: one of its boots used up
     a->now_ms = clock_now_ms();
     a->next_bat_debug_ms = a->now_ms + 5000u;
@@ -248,26 +251,28 @@ void sensor_app_init(sensor_app_t *a)
     if (!radio_init()) {
         sensor_console_puts("radio init FAILED\r\n");
         if (board_battery()) {
+            // Never permanently halt a battery sensor on a transient boot-time synth/rail failure:
+            // enter standby with rf == NULL and let radio_ensure_open() retry on the next event/heartbeat.
             board_console_sleep();
+        } else {
+            board_led(BOARD_LED_ERROR, 1);
+            a->halted = true;
+            return;
         }
-        board_led(BOARD_LED_ERROR, 1);
-        a->halted = true;
-        return;
     }
     a->confirmed = boot_running_confirmed();
-    if (brownout) {
+    if (quiet_boot) {
         uint32_t bat_dbg_ms = sensor_app_eff_bat_debug_ms(a);
         if (bat_dbg_ms) {
             a->next_bat_debug_ms = a->now_ms + bat_dbg_ms;
         }
     }
     if (board_battery()) {
-        uint8_t rst = chip_reset_source();
         bool cold_boot = (rst == CHIP_RESET_PWR_ON || rst == CHIP_RESET_PIN);
         uint32_t boot_mv = chip_battery_mv();
-        if (brownout) {
-            // Supply brownout (#159): do not blink the ~3.5 mA LED or immediately TX, or a weak cell
-            // will collapse below BOD again and loop forever blinking red.
+        if (quiet_boot) {
+            // Supply brownout (#159) or watchdog/clock-loss reset: do not blink the ~3.5 mA LED or immediately TX,
+            // or a weak cell will collapse below BOD again and loop forever.
         } else if (board_expects_mac() && !got_mac) {
             if (cold_boot) {
                 sensor_app_led_blink(a, LED_BLINK_MS, 5);
@@ -293,7 +298,7 @@ void sensor_app_init(sensor_app_t *a)
     }
     if (!a->confirmed && a->joined_at_boot) {
         sensor_status(&a->sensor, a->now_ms);  // an ACK to confirm on
-    } else if (a->confirmed && a->joined_at_boot && a->sensor.gw_ours && !brownout) {
+    } else if (a->confirmed && a->joined_at_boot && a->sensor.gw_ours && !quiet_boot) {
         sensor_request_ows_info(&a->sensor, 2000, a->now_ms);
     }
 }
@@ -304,11 +309,14 @@ static void bat_debug_step(sensor_app_t *a, uint32_t bat_dbg_ms)
     if (!bat_dbg_ms || s->state != SENSOR_JOINED || !time_reached(a->now_ms, a->next_bat_debug_ms)) {
         return;
     }
+    bool secured = sensor_is_secured(s);
     uint32_t next_delay = bat_dbg_ms;
-    if (!a->dbg_sent || s->acks != a->dbg_last_acks) {
+    if (!a->dbg_sent || (s->acks != a->dbg_last_acks && (!secured || s->sl.session))) {
         a->dbg_no_ack_streak = 0;
         a->dbg_last_acks = s->acks;
     } else {
+        // Ignore unkeyed SL_HELLO / DATA_REQ MAC ACKs while !s->sl.session so bat_debug backs off during K_net outages.
+        a->dbg_last_acks = s->acks;
         if (a->dbg_no_ack_streak < 5u) {
             a->dbg_no_ack_streak++;
         }
@@ -317,6 +325,9 @@ static void bat_debug_step(sensor_app_t *a, uint32_t bat_dbg_ms)
     }
     a->dbg_sent = true;
     a->next_bat_debug_ms = a->now_ms + next_delay;
+    if (secured && !s->sl.session && time_before(a->next_bat_debug_ms, s->sl.retry_at)) {
+        a->next_bat_debug_ms = s->sl.retry_at;
+    }
     sensor_app_send_bat_debug(a, 0);
 }
 
@@ -349,6 +360,7 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (a->halted) {
         return UINT32_MAX;
     }
+    chip_watchdog_feed();
     uint32_t before = a->now_ms;
     a->now_ms = clock_now_ms();
     if (before / 1000 != a->now_ms / 1000) {
@@ -427,5 +439,12 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (bat_dbg_ms && s->state == SENSOR_JOINED) {
         time_min_wait(&wait, a->now_ms, a->next_bat_debug_ms);
     }
-    return input_wait < wait ? input_wait : wait;
+    uint32_t res = input_wait < wait ? input_wait : wait;
+    if (board_console_awake() && res > SENSOR_WATCHDOG_MS / 2u) {
+        // While DISALLOW_STANDBY is held (mains/LaunchPad board or active UART debug window), the WDT stays on
+        // the 1.5 MHz HF clock instead of 32 kHz Standby: wake periodically to feed it. In normal Standby on a
+        // battery board (!board_console_awake()), zero extra wakeups are added.
+        res = SENSOR_WATCHDOG_MS / 2u;
+    }
+    return res;
 }

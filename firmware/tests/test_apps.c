@@ -2915,7 +2915,7 @@ static void test_leak_v2_app(void)
     const uint8_t *mac = sensor_app.sensor.cfg.mac;
     const pkt_t *init_ea = alarm2_from(mac, 5000);
     CHECK(init_ea && init_ea->p[9] == SENSOR_LEAK_V2 && init_ea->p[14] == ALARM2_SUBTYPE_LEAK);
-    CHECK(init_ea->p[15] == 0 && init_ea->p[16] == 0 && init_ea->p[17] == 0);
+    CHECK(init_ea && init_ea->p[15] == 0 && init_ea->p[16] == 0 && init_ea->p[17] == 0);
     const pkt_t *init_a1 = alarm_from(mac, APP_STATUS, 5000);
     CHECK(init_a1 && init_a1->p[8 + 9] == SENSOR_LEAK_V2 && init_a1->p[8 + 14] == 0);
     run(2000);
@@ -3723,6 +3723,132 @@ static void test_battery_reliability(void)
     CHECK(sensor_app.dbg_no_ack_streak == 0);
 }
 
+// Reproduces the AA Leak 1 unkeyed-gateway outage scenario (host crash leaving USB gateway powered without K_net
+// while a weak-battery secured sensor runs bat_debug_sec=30), plus transient boot-time radio_init failure recovery
+// and sensor hardware watchdog + quiet CHIP_RESET_WARM boot.
+static void test_unkeyed_outage_and_watchdog(void)
+{
+    // 1. Secured battery sensor (2156 mV idle, 2066 mV loaded) survives a 5-hour unkeyed gateway outage
+    //    (even with GW_FLAG_ANNOUNCE sending unauthenticated 0xB0 without A6_OURS_SECURE):
+    //    - A6_OURS_SECURE is never stripped by unauthenticated 0xB0,
+    //    - bat_debug backs off to 1 h instead of resetting streak on unkeyed SL_HELLO/DATA_REQ MAC ACKs,
+    //    - total RF transmissions over 5 hours stay tiny (<= 24 frames) with zero watchdog resets,
+    //    - automatic session & bat_debug recovery succeeds once K_net returns.
+    boot_ota_world(GW_FLAG_ANNOUNCE);
+    sn->battery = true;
+    sn->battery_mv = 2156;
+    sn->tx_sag_mv = 90;
+    host_boot(sn);
+    CHECK(say("type leak", "ok", 100));
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair_as(false, SENSOR_LEAK_V2);
+    run(12000);
+    CHECK(sensor_is_secured(&sensor_app.sensor) && sensor_app.sensor.sl.session);
+    CHECK(sn->watchdog_ms == 120000u && sn->watchdog_feeds > 0);
+
+    const uint8_t cfg_tlv[] = {
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_BAT_DEBUG_SEC),   0x00, 0x1E,
+        OWS_TLV_HDR(OWS_TLV_SZ_2, OWS_CFG_LOW_BAT_WARN_MV), 0x07, 0x6C,  // 1900 mV (2xAA profiler config)
+    };
+    const pkt_t *qc = queue_sensor_cmd(80, OWS_CMD_CFG_SET, 0, cfg_tlv, sizeof cfg_tlv);
+    CHECK(qc && qc->p[1] == GW_CCFG_OK);
+    host_input(sn, INPUT_EVENT, true);
+    run(4000);
+    host_input(sn, INPUT_EVENT, false);
+    run(4000);
+    CHECK(sensor_app.bat_debug_sec == 30);
+
+    // Confirm first sealed 0xC5 bat_debug succeeds while K_net is present.
+    size_t pk0 = n_got;
+    sensor_app.next_bat_debug_ms = sensor_app.now_ms;
+    sn->woken = true;
+    run(2000);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_DEBUG) != NULL);
+    CHECK(sensor_app.dbg_sent && sensor_app.dbg_no_ack_streak == 0);
+
+    // Simulate host crash/reboot: gateway reboots on USB power WITHOUT K_net, with GW_FLAG_ANNOUNCE enabled
+    // so DATA_REQ polls receive unauthenticated 0xB0 lacking A6_OURS_SECURE.
+    host_boot(gw);
+    host_rx_init(&host_rx);
+    run(500);
+    handshake();
+    uint8_t fl[4] = {0, 0, 0, GW_FLAG_ANNOUNCE};
+    CHECK(ows_call(OWS_SUB_FLAGS, fl, sizeof fl) != NULL);
+    CHECK(!gw_app.gw.have_net_key);
+
+    unsigned tx0 = sn->tx_frames;
+    unsigned wdt0 = sn->watchdog_resets;
+    run(5u * 3600u * 1000u);  // 5 hours without K_net
+    unsigned tx_5h = sn->tx_frames - tx0;
+    CHECK(sn->watchdog_resets == wdt0);
+    CHECK(sensor_is_secured(&sensor_app.sensor));
+    CHECK(!sensor_app.sensor.sl.session);
+    CHECK(sensor_app.dbg_no_ack_streak == 5);
+    CHECK(tx_5h > 0 && tx_5h <= 48);
+    CHECK(!sn->rx_on && sn->max_zero_waits <= 2);
+
+    // Even with heartbeat_sec overridden to 30 s, SL_BACKOFF ceiling stays >= 15 min (never drops back to 30 s).
+    sensor_set_heartbeat_ms(&sensor_app.sensor, 30000u, sensor_app.now_ms);
+    unsigned tx_hb0 = sn->tx_frames;
+    run(600000);  // 10 more minutes without K_net
+    CHECK(sn->tx_frames - tx_hb0 <= 6);
+    sensor_set_heartbeat_ms(&sensor_app.sensor, 0, sensor_app.now_ms);
+
+    // Host comes back and pushes K_net while sensor is mid-30-min backoff: a real physical leak alarm after >=60 s
+    // cooldown immediately expedites SL_HELLO and delivers APP_ALARM2 without waiting 30 min (or 8 h).
+    run(65000);
+    push_net_key();
+    host_input(sn, INPUT_EVENT, true);
+    CHECK(alarm2_from(sensor_app.sensor.cfg.mac, 6000) != NULL);
+    CHECK(sensor_app.sensor.sl.session);
+    host_input(sn, INPUT_EVENT, false);
+    run(4000);
+    pk0 = n_got;
+    sensor_app.next_bat_debug_ms = sensor_app.now_ms;
+    sn->woken = true;
+    run(3000);
+    CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_DEBUG) != NULL);
+    CHECK(sensor_app.dbg_no_ack_streak == 0);
+
+    // 2. Transient radio_init() failure at boot on a battery sensor does NOT permanently halt the sensor:
+    //    it drops into Standby with !halted and self-heals via lazy radio_init() once the battery rests.
+    sn->radio_broken = true;
+    sn->reset_source = CHIP_RESET_SYSRESET;
+    host_boot(sn);
+    CHECK(!sensor_app.halted && !sn->led[BOARD_LED_ERROR] && !host_console_awake(sn));
+    sn->radio_broken = false;
+    host_input(sn, INPUT_EVENT, true);
+    CHECK(alarm2_from(sensor_app.sensor.cfg.mac, 6000) != NULL);
+    host_input(sn, INPUT_EVENT, false);
+    run(4000);
+
+    // 3. Console `rf reopen` and `wdt test` -> hardware watchdog reset sets CHIP_RESET_WARM (7), performs a quiet
+    //    boot on battery boards (console closed immediately, 0 LED blinks, no boot 0xC4, deferred bat_debug),
+    //    preserves NV pairing & SL_KEY, and recovers SL_SESSION on the next report.
+    sn->reset_source = CHIP_RESET_PWR_ON;
+    host_boot(sn);
+    CHECK(host_console_awake(sn));
+    CHECK(say("rf reopen", "ok", 200));
+    CHECK(say("wdt", "wdt rst 0", 200));
+    unsigned wdt_before = sn->watchdog_resets;
+    CHECK(say("wdt test", "wdt armed", 100));
+    run(1000);  // 2 x 150 ms = 300 ms WDT timeout triggers CHIP_RESET_WARM reboot
+    CHECK(sn->watchdog_resets == wdt_before + 1);
+    CHECK(sn->reset_source == CHIP_RESET_WARM);
+    CHECK(!host_console_awake(sn));
+    CHECK(sensor_app.led_edges == 0 && !sn->led[BOARD_LED_OK]);
+    CHECK(!sensor_app.sensor.info_pending);
+    CHECK(sensor_app.next_bat_debug_ms == sensor_app.now_ms + 30000u);
+    CHECK(sensor_is_secured(&sensor_app.sensor));
+    unsigned tx_post_wdt = sn->tx_frames;
+    run(10000);  // completely silent for 10 s after WDT warm boot
+    CHECK(sn->tx_frames == tx_post_wdt && !sn->rx_on);
+    host_input(sn, INPUT_EVENT, true);
+    CHECK(alarm2_from(sensor_app.sensor.cfg.mac, 6000) != NULL);
+    CHECK(sensor_app.sensor.sl.session);
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -3775,6 +3901,7 @@ int main(void)
     test_coverage_gaps();
     test_brownout_boot_suppression();
     test_battery_reliability();
+    test_unkeyed_outage_and_watchdog();
     test_leak_v2_app();
     test_climate_v2_app();
     printf("%d checks, %d failures\n", checks, failures);

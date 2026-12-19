@@ -81,3 +81,4 @@
 -Wl,--wrap=sensor_sl_message
 -Wl,--wrap=climate_init
 -Wl,--wrap=climate_present
+-Wl,--wrap=sensor_sl_expedite_event

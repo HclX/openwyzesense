@@ -146,8 +146,9 @@ typedef struct {
         uint8_t sess[16];  // the session key
         uint8_t snonce[8];
         uint32_t tx_ctr, rx_ctr;
-        uint8_t fails;      // hellos / secured reports in a row nobody answered: the backoff
-        uint32_t retry_at;  // no hello before this
+        uint8_t fails;         // hellos / secured reports in a row nobody answered: the backoff
+        bool event_expedited;  // a physical edge report already pulled this backoff step forward once
+        uint32_t retry_at;     // no hello before this
     } sl;
     struct {  // generic downlink command (APP_OWS_CMD 0xC6 -> APP_OWS_CMD_ACK 0xC7)
         bool has_last;

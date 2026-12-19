@@ -93,6 +93,9 @@ void host_boot(host_dev_t *d)
     d->in_head = d->in_tail = 0;
     d->zero_waits = d->max_zero_waits = 0;
     d->reset_pending = false;
+    d->watchdog_ms = 0;
+    d->watchdog_fed_us = 0;
+    d->watchdog_feeds = 0;
     d->in_sbl = false;
     d->event_invert = false;
     d->event_pull = INPUT_PULL_DEFAULT;
@@ -238,7 +241,20 @@ static void step(host_dev_t *d)
     d->wake_us = dev_now_us(d) + (wait ? wait : 1) * 1000ull;
 }
 
-// When something is next due: a frame ending, a device's wake-up
+// Hardware watchdog expiration deadline: 1 x timeout_ms (Stage-1 NMI VECTRESET) in Active/Idle (1.5 MHz), or
+// ~45.78 x timeout_ms in Standby (32.768 kHz LF clock when battery board has RX off and console asleep).
+static uint64_t watchdog_due_us(const host_dev_t *d)
+{
+    if (!d->booted || !d->watchdog_ms) {
+        return UINT64_MAX;
+    }
+    bool standby = d->battery && !d->kept_awake && !d->rx_on && now_us >= d->console_until_us;
+    uint64_t span_us =
+        standby ? ((uint64_t)d->watchdog_ms * 1500ull * 1000000ull / 32768ull) : ((uint64_t)d->watchdog_ms * 1000ull);
+    return d->watchdog_fed_us + span_us;
+}
+
+// When something is next due: a frame ending, a device's wake-up, or a watchdog timeout
 static uint64_t next_due(void)
 {
     uint64_t t = UINT64_MAX;
@@ -255,6 +271,10 @@ static uint64_t next_due(void)
         if (w < t) {
             t = w;
         }
+        uint64_t wdt = watchdog_due_us(&devs[i]);
+        if (wdt < t) {
+            t = wdt;
+        }
     }
     return t;
 }
@@ -265,7 +285,18 @@ static bool step_due(void)
     deliver_due();
     for (size_t i = 0; i < n_devs; i++) {
         host_dev_t *d = &devs[i];
-        if (d->booted && ((d->woken && dev_now_us(d) <= now_us) || d->wake_us <= now_us)) {
+        if (!d->booted) {
+            continue;
+        }
+        if (now_us >= watchdog_due_us(d)) {
+            d->watchdog_resets++;
+            d->resets++;
+            d->reset_source = CHIP_RESET_WARM;
+            host_boot(d);
+            ran = true;
+            continue;
+        }
+        if ((d->woken && dev_now_us(d) <= now_us) || d->wake_us <= now_us) {
             step(d), ran = true;
         }
     }
@@ -612,7 +643,7 @@ bool radio_init(void)
 
 bool radio_rx_start(void)
 {
-    if (!cur->radio_ready) {
+    if (!cur->radio_ready && !radio_init()) {
         return false;
     }
     if (!cur->rx_on) {
@@ -666,7 +697,7 @@ void radio_set_tx_power(uint16_t tx_power)
 // ended; the receiver is off meanwhile and on again after it (for the ACK).
 bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
 {
-    if (!cur->radio_ready || len > RADIO_MAX_FRAME || n_in_flight == IN_FLIGHT) {
+    if ((!cur->radio_ready && !radio_init()) || len > RADIO_MAX_FRAME || n_in_flight == IN_FLIGHT) {
         return false;
     }
     uint64_t start = dev_now_us(cur);
@@ -968,11 +999,16 @@ bool boot_rollback(void)
 
 void chip_watchdog_start(uint32_t timeout_ms)
 {
-    (void)timeout_ms;
+    cur->watchdog_ms = timeout_ms;
+    cur->watchdog_fed_us = dev_now_us(cur);
 }
 
 void chip_watchdog_feed(void)
 {
+    if (cur->watchdog_ms) {
+        cur->watchdog_fed_us = dev_now_us(cur);
+        cur->watchdog_feeds++;
+    }
 }
 
 uint8_t chip_reset_source(void)

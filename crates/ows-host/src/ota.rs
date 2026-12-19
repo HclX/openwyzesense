@@ -348,9 +348,10 @@ impl Ota {
                     step.send.push(host::ows(OWS_SUB_OTA_DATA, &d));
                     cur_k += CHUNK;
                 }
-                let page_base = (page * PAGE_SIZE).min(img.len());
-                let page_len = (img.len() - page_base).min(PAGE_SIZE);
-                page_base + (end_k * page_len) / RELOC_BMAP_LEN
+                // Credit only completed pages prior to `page` while probing the 128 B bitmap:
+                // if relocation hits, the next request advances to `page + 1`; if it misses and
+                // falls back to literal streaming at `page * PAGE_SIZE`, `done` never moves backwards.
+                (page * PAGE_SIZE).min(img.len())
             } else {
                 let (off_u, end) = (off as usize, (off as usize + n).min(img.len()));
                 let mut k = off_u;

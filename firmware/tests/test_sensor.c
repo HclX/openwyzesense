@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common/sensor/sensor_internal.h"
 #include "gateway.h"
 #include "host_proto.h"
 #include "mac154.h"
@@ -856,6 +857,57 @@ static void test_check_in_clears_sl_backoff(void)
     CHECK(s.sl.hello_sent && n_sent == 1);
 }
 
+static void test_sl_backoff_cap_and_event_expedite(void)
+{
+    sensor_t s;
+    sensor_config_t cfg = {.type = SENSOR_LEAK_V2, .fw_version = 0x10};
+    memcpy(cfg.mac, "77A1B2C3", 8);
+    sensor_io_t io = {.tx = on_tx};
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, 1000);
+    s.gw_ours = true;
+    s.gw_features = A6_OURS_SECURE;
+    s.sl.have_key = true;
+    memset(s.sl.key, 0x5A, sizeof s.sl.key);
+
+    // 1. Default 8 h heartbeat must still cap steady-state SL_HELLO backoff at 30 min (1,800,000 ms), not 8 h.
+    uint32_t t = 10000u;
+    const uint32_t expected_waits[] = {500u, 60000u, 300000u, 900000u, 1800000u, 1800000u};
+    for (size_t i = 0; i < sizeof expected_waits / sizeof expected_waits[0]; i++) {
+        sensor_sl_failed(&s, t);
+        CHECK(s.sl.retry_at == t + expected_waits[i]);
+        t = s.sl.retry_at;
+    }
+
+    // 2. Physical leak/contact edges within <60 s of a failure pull retry_at to t_fail + 60 s (and repeated chatter is
+    //    idempotent, never bypassing the 60 s cooldown).
+    uint32_t t_fail = t;
+    sensor_sl_failed(&s, t_fail);
+    CHECK(s.sl.retry_at == t_fail + 1800000u);
+    n_sent = 0;
+    for (uint32_t chatter = 0; chatter < 10; chatter++) {
+        sensor_leak(&s, (chatter & 1u) == 0, false, false, t_fail + 10000u + chatter * 2000u);
+    }
+    CHECK(s.sl.retry_at == t_fail + 60000u);
+    CHECK(sensor_next_event(&s, t_fail + 30000u) == t_fail + 60000u);
+    sensor_tick(&s, t_fail + 30000u);
+    CHECK(n_sent == 0);
+    sensor_tick(&s, t_fail + 60000u);
+    CHECK(s.sl.hello_sent && n_sent == 1);
+
+    // 3. Physical leak alarm >=60 s after the last failure wakes backoff immediately (0 ms delay).
+    t_fail += 65000u;
+    sensor_sl_failed(&s, t_fail);
+    CHECK(s.sl.retry_at == t_fail + 1800000u);
+    uint32_t t_alarm = t_fail + 120000u;  // 2 min after last failed handshake
+    n_sent = 0;
+    sensor_leak(&s, true, false, false, t_alarm);
+    CHECK(s.sl.retry_at == t_alarm);
+    CHECK(sensor_next_event(&s, t_alarm) == t_alarm);
+    sensor_tick(&s, t_alarm);
+    CHECK(s.sl.hello_sent && n_sent == 1);
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -890,6 +942,7 @@ int main(int argc, char **argv)
     test_aux_pending_no_busy_spin();
     test_next_event_overdue_deadline();
     test_check_in_clears_sl_backoff();
+    test_sl_backoff_cap_and_event_expedite();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {
