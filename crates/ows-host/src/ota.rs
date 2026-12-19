@@ -35,8 +35,18 @@ pub const SLOT_BASES: [u32; 2] = [0x01000, 0x0F000];
 pub const SLOT_SIZE: usize = 0xE000;
 pub const PAGE_SIZE: usize = 0x1000;
 pub const CAP_RELOC: u8 = 0x01;
+pub const CAP_DELTA: u8 = 0x02;
+pub const CAPS_DEFAULT: u8 = CAP_RELOC | CAP_DELTA;
 pub const RELOC_BASE: u32 = 0x8000_0000;
 pub const RELOC_BMAP_LEN: usize = 128;
+pub const DELTA_BASE: u32 = 0xC000_0000;
+pub const DELTA_TAG_MASK: u32 = 0xC000_0000;
+pub const DELTA_CRC_MASK: u32 = 0x3FFF;
+pub const DELTA_MAX_LEN: usize = 0x10000;
+pub const DELTA_MODE_RAW: u8 = 0x00;
+pub const DELTA_MODE_RELOC_SPARSE: u8 = 0x01;
+pub const DELTA_MODE_PATCH: u8 = 0x02;
+pub const DELTA_MODE_END: u8 = 0xFF;
 const HOST_REFUSED: u8 = 0xE0;
 const CHUNK: usize = 32;
 const IN_FLIGHT: usize = 8;
@@ -76,41 +86,51 @@ pub fn header(img: &[u8]) -> (u32, u32, u32, u32) {
     (le32(img, 4), le32(img, 8), le32(img, 12), le32(img, 16))
 }
 
+/// Validate a single slot image (`slot` in `0..=1`), returning `(board_id, version, size, crc)`.
+fn validate_slot_image(slot: usize, img: &[u8]) -> Result<(u32, u32, u32, u32), Error> {
+    let bad = |m: String| Err(Error::Ota(m));
+    if slot > 1 {
+        return bad(format!("invalid slot index {slot}"));
+    }
+    let label = ['A', 'B'][slot];
+    if img.len() < OFFSET + 8 {
+        return bad(format!("slot {label} image is too short ({} bytes)", img.len()));
+    }
+    let (board_id, version, size, crc) = header(img);
+    let hdr_slot = le32(img, 20);
+    if le32(img, 0) != MAGIC {
+        return bad(format!("slot {label} image lacks the OWSI header"));
+    }
+    if size < 8 || size as usize > SLOT_SIZE - OFFSET || img.len() != OFFSET + size as usize {
+        return bad(format!("slot {label} image size mismatch (header {size}, actual {})", img.len() - OFFSET));
+    }
+    if crc32fast::hash(&img[OFFSET..]) != crc {
+        return bad(format!("slot {label} image CRC-32 mismatch"));
+    }
+    if hdr_slot != slot as u32 && hdr_slot != 0xFFFF_FFFF {
+        return bad(format!("slot {label} argument holds an image stamped for slot {hdr_slot}"));
+    }
+    let (sp, reset) = (le32(img, OFFSET), le32(img, OFFSET + 4));
+    if !(0x2000_0001..=0x2000_5000).contains(&sp) || sp & 3 != 0 {
+        return bad(format!("slot {label} image has an invalid initial SP {sp:#010x}"));
+    }
+    if infer_slot(reset, size as usize) != Some(slot) {
+        return bad(format!("slot {label} image's reset vector {reset:#010x} is not linked for slot {label}"));
+    }
+    Ok((board_id, version, size, crc))
+}
+
 /// slot_image.validate_builds(): two images, for slot A and slot B, of one build (board ID, version), each whole
 /// (size, CRC32) with a vector table linked for its slot.
 pub fn validate_builds(builds: &[Vec<u8>; 2]) -> Result<(), Error> {
-    let bad = |m: String| Err(Error::Ota(m));
-    let mut meta = Vec::new();
-    for (idx, img) in builds.iter().enumerate() {
-        let label = ['A', 'B'][idx];
-        if img.len() < OFFSET + 8 {
-            return bad(format!("slot {label} image is too short ({} bytes)", img.len()));
-        }
-        let (board_id, version, size, crc) = header(img);
-        let hdr_slot = le32(img, 20);
-        if le32(img, 0) != MAGIC {
-            return bad(format!("slot {label} image lacks the OWSI header"));
-        }
-        if size < 8 || size as usize > SLOT_SIZE - OFFSET || img.len() != OFFSET + size as usize {
-            return bad(format!("slot {label} image size mismatch (header {size}, actual {})", img.len() - OFFSET));
-        }
-        if crc32fast::hash(&img[OFFSET..]) != crc {
-            return bad(format!("slot {label} image CRC-32 mismatch"));
-        }
-        if hdr_slot != idx as u32 && hdr_slot != 0xFFFF_FFFF {
-            return bad(format!("slot {label} argument holds an image stamped for slot {hdr_slot}"));
-        }
-        let (sp, reset) = (le32(img, OFFSET), le32(img, OFFSET + 4));
-        if !(0x2000_0001..=0x2000_5000).contains(&sp) || sp & 3 != 0 {
-            return bad(format!("slot {label} image has an invalid initial SP {sp:#010x}"));
-        }
-        if infer_slot(reset, size as usize) != Some(idx) {
-            return bad(format!("slot {label} image's reset vector {reset:#010x} is not linked for slot {label}"));
-        }
-        meta.push((board_id, version));
-    }
-    if meta[0] != meta[1] {
-        return bad(format!("slot A and B images disagree on (board ID, version): {:?} vs {:?}", meta[0], meta[1]));
+    let (b0, v0, ..) = validate_slot_image(0, &builds[0])?;
+    let (b1, v1, ..) = validate_slot_image(1, &builds[1])?;
+    if (b0, v0) != (b1, v1) {
+        return Err(Error::Ota(format!(
+            "slot A and B images disagree on (board ID, version): {:?} vs {:?}",
+            (b0, v0),
+            (b1, v1)
+        )));
     }
     Ok(())
 }
@@ -138,6 +158,188 @@ pub fn compute_reloc_bitmaps(builds: &[Vec<u8>; 2]) -> Vec<[u8; RELOC_BMAP_LEN]>
         }
     }
     out
+}
+
+/// Pack a 128-byte relocation bitmap into its two-level sparse representation:
+/// `16 B` L1 byte-presence mask (`bit i = 1` iff `bmap[i] != 0`) + `K` non-zero L2 bytes (`16..=144 B`).
+pub fn pack_sparse_bmap(bmap: &[u8; RELOC_BMAP_LEN]) -> Vec<u8> {
+    let mut l1 = [0u8; 16];
+    let mut l2 = Vec::new();
+    for (i, &b) in bmap.iter().enumerate() {
+        if b != 0 {
+            l1[i >> 3] |= 1u8 << (i & 7);
+            l2.push(b);
+        }
+    }
+    let mut out = Vec::with_capacity(16 + l2.len());
+    out.extend_from_slice(&l1);
+    out.extend_from_slice(&l2);
+    out
+}
+
+fn shift_page_words(src: &[u8], bmap: &[u8; RELOC_BMAP_LEN], add_delta: u32) -> Vec<u8> {
+    let mut out = src.to_vec();
+    for w in 0..(out.len() / 4) {
+        if (bmap[w >> 3] & (1u8 << (w & 7))) != 0 {
+            let v = le32(&out, w * 4).wrapping_add(add_delta);
+            out[w * 4..w * 4 + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn flush_literals(ops: &mut Vec<u8>, mut lits: &[u8]) {
+    while !lits.is_empty() {
+        let take = lits.len().min(128);
+        ops.push((take - 1) as u8);
+        ops.extend_from_slice(&lits[..take]);
+        lits = &lits[take..];
+    }
+}
+
+struct ActiveIndex<'a> {
+    base: &'a [u8],
+    limit: usize,
+    head: Vec<u16>,
+    prev: Vec<u16>,
+}
+
+impl<'a> ActiveIndex<'a> {
+    const BUCKETS: usize = 1 << 15;
+
+    fn new(base: &'a [u8]) -> Self {
+        // Restrict COPY_ACTIVE sources strictly to `[OFFSET .. limit)`: `[0 .. OFFSET)` holds `slot_header_t`,
+        // whose `confirmed` and `attempts` words are mutated in-place on live flash after boot.
+        let limit = base.len().min(SLOT_SIZE);
+        let mut head = vec![u16::MAX; Self::BUCKETS];
+        let mut prev = vec![u16::MAX; limit];
+        if limit >= OFFSET + 4 {
+            for (pos, link) in prev.iter_mut().enumerate().take(limit - 3).skip(OFFSET) {
+                let h = Self::hash4(le32(base, pos));
+                *link = head[h];
+                head[h] = pos as u16;
+            }
+        }
+        Self { base, limit, head, prev }
+    }
+
+    fn hash4(v: u32) -> usize {
+        ((v.wrapping_mul(0x9E37_79B1)) >> 17) as usize
+    }
+
+    fn encode_page(&self, pre_page: &[u8]) -> Vec<u8> {
+        let mut ops = Vec::new();
+        let mut lit_start = 0usize;
+        let mut cur = 0usize;
+        while cur + 4 <= pre_page.len() && self.limit >= OFFSET + 4 {
+            let max_copy = 131usize.min(pre_page.len() - cur);
+            let h = Self::hash4(le32(pre_page, cur));
+            let mut cand = self.head[h];
+            let mut best_src = 0usize;
+            let mut best_len = 0usize;
+            let mut probes = 0usize;
+            while cand != u16::MAX && probes < 64 {
+                probes += 1;
+                let src = cand as usize;
+                cand = self.prev[src];
+                let cap = max_copy.min(self.limit - src);
+                if cap <= best_len || self.base[src + best_len] != pre_page[cur + best_len] {
+                    continue;
+                }
+                let mut m = 0usize;
+                while m < cap && self.base[src + m] == pre_page[cur + m] {
+                    m += 1;
+                }
+                if m > best_len {
+                    best_len = m;
+                    best_src = src;
+                    if best_len == max_copy {
+                        break;
+                    }
+                }
+            }
+            // A 3-byte COPY_ACTIVE saves bytes at `>= 4` from a fresh boundary, or `>= 5` when splitting a literal.
+            let min_useful = if cur == lit_start { 4 } else { 5 };
+            if best_len >= min_useful {
+                flush_literals(&mut ops, &pre_page[lit_start..cur]);
+                ops.push(0x80 | ((best_len - 4) as u8));
+                ops.extend_from_slice(&(best_src as u16).to_le_bytes());
+                cur += best_len;
+                lit_start = cur;
+            } else {
+                cur += 1;
+            }
+        }
+        flush_literals(&mut ops, &pre_page[lit_start..]);
+        ops
+    }
+}
+
+/// Encode the whole-image `OTA_CAP_DELTA` stream (`p = 1..pages`, terminated by `0xFF`) for `target_slot` (`0` or `1`),
+/// returning `(stream_bytes, progress_cap_bytes)`.
+pub fn encode_delta_stream(
+    target_builds: &[Vec<u8>; 2],
+    reloc_bmaps: &[[u8; RELOC_BMAP_LEN]],
+    target_slot: usize,
+    active_base: Option<&[u8]>,
+) -> (Vec<u8>, usize) {
+    let target_img = &target_builds[target_slot];
+    let pages = target_img.len().div_ceil(PAGE_SIZE);
+    let span = SLOT_BASES[1].wrapping_sub(SLOT_BASES[0]);
+    let sensor_delta = if target_slot == 1 { span } else { 0u32.wrapping_sub(span) };
+    let inv_delta = 0u32.wrapping_sub(sensor_delta);
+    let mut stream = Vec::new();
+
+    let Some(base) = active_base else {
+        for p in 1..pages {
+            let bmap = reloc_bmaps.get(p).copied().unwrap_or([0u8; RELOC_BMAP_LEN]);
+            stream.push(DELTA_MODE_RELOC_SPARSE);
+            stream.extend_from_slice(&pack_sparse_bmap(&bmap));
+        }
+        stream.push(DELTA_MODE_END);
+        debug_assert!(stream.len() < DELTA_MAX_LEN);
+        return (stream, PAGE_SIZE.min(target_img.len()));
+    };
+
+    let index = ActiveIndex::new(base);
+    let mut first_raw_page = None;
+    for p in 1..pages {
+        let start = p * PAGE_SIZE;
+        let end = (start + PAGE_SIZE).min(target_img.len());
+        let valid_len = end - start;
+        let target_page = &target_img[start..end];
+        let bmap = reloc_bmaps.get(p).copied().unwrap_or([0u8; RELOC_BMAP_LEN]);
+        let sbmap = pack_sparse_bmap(&bmap);
+
+        if end <= base.len() && shift_page_words(&base[start..end], &bmap, sensor_delta) == target_page {
+            stream.push(DELTA_MODE_RELOC_SPARSE);
+            stream.extend_from_slice(&sbmap);
+            continue;
+        }
+
+        let pre_page = shift_page_words(target_page, &bmap, inv_delta);
+        let ops = index.encode_page(&pre_page);
+        if 1 + sbmap.len() + ops.len() + 16 <= valid_len {
+            stream.push(DELTA_MODE_PATCH);
+            stream.extend_from_slice(&sbmap);
+            stream.extend_from_slice(&ops);
+        } else {
+            stream.push(DELTA_MODE_RAW);
+            if first_raw_page.is_none() {
+                first_raw_page = Some(p);
+            }
+        }
+    }
+    stream.push(DELTA_MODE_END);
+    debug_assert!(stream.len() < DELTA_MAX_LEN);
+    let progress_cap = first_raw_page.map_or(target_img.len(), |p| (p * PAGE_SIZE).min(target_img.len()));
+    (stream, progress_cap)
+}
+
+#[derive(Clone)]
+enum BaseEntry {
+    Unique(Vec<u8>),
+    Ambiguous,
 }
 
 /// Which sensors.
@@ -202,6 +404,8 @@ pub struct Ota {
     results: BTreeMap<[u8; 8], Option<Outcome>>,
     last: BTreeMap<[u8; 8], (u8, u32)>,
     refused_all: bool,
+    base_slots: BTreeMap<(u8, u16), BaseEntry>,
+    delta_cache: BTreeMap<(u8, u16), (Vec<u8>, usize)>,
 }
 
 impl Ota {
@@ -239,7 +443,7 @@ impl Ota {
             builds,
             reloc_bmaps,
             offer_body: body,
-            caps: CAP_RELOC,
+            caps: CAPS_DEFAULT,
             caps_confirmed: false,
             ignore_refusals: 0,
             any,
@@ -252,7 +456,51 @@ impl Ota {
             results,
             last: BTreeMap::new(),
             refused_all: false,
+            base_slots: BTreeMap::new(),
+            delta_cache: BTreeMap::new(),
         })
+    }
+
+    /// Override advertised OTA capability bits (defaults to [`CAPS_DEFAULT`] = `CAP_RELOC | CAP_DELTA`).
+    pub fn with_caps(mut self, caps: u8) -> Self {
+        self.caps = caps;
+        self
+    }
+
+    /// Register a known historical `[slot_a, slot_b]` build pair of the same board in the base-image catalog so
+    /// sensors running that build receive intra-page `COPY_ACTIVE` + `LITERAL` bindiff patches (`CAP_DELTA`).
+    pub fn add_base_build(&mut self, base_builds: [Vec<u8>; 2]) -> Result<(), Error> {
+        validate_builds(&base_builds)?;
+        let [slot_a, slot_b] = base_builds;
+        self.add_base_slot(0, slot_a)?;
+        self.add_base_slot(1, slot_b)?;
+        Ok(())
+    }
+
+    /// Register a single validated historical slot image (`active_slot` in `0..=1`) in the base-image catalog.
+    /// If two distinct base images for the same `(active_slot, crc14)` collide, that key degrades safely to pure
+    /// sparse relocation (`MODE_RELOC_SPARSE`) without guessing.
+    pub fn add_base_slot(&mut self, active_slot: usize, img: Vec<u8>) -> Result<(), Error> {
+        let (board_id, _, _, crc) = validate_slot_image(active_slot, &img)?;
+        let target_board = self.build().0;
+        if board_id != target_board {
+            return Err(Error::Ota(format!(
+                "base slot image board ID {board_id:#010x} does not match target board ID {target_board:#010x}"
+            )));
+        }
+        let crc14 = (crc & DELTA_CRC_MASK) as u16;
+        let key = (active_slot as u8, crc14);
+        match self.base_slots.get(&key) {
+            None => {
+                self.base_slots.insert(key, BaseEntry::Unique(img));
+            }
+            Some(BaseEntry::Unique(existing)) if *existing != img => {
+                self.base_slots.insert(key, BaseEntry::Ambiguous);
+            }
+            _ => {}
+        }
+        self.delta_cache.clear();
+        Ok(())
     }
 
     /// The board ID and version offered.
@@ -329,7 +577,48 @@ impl Ota {
             }
             let (slot, off, n) = (r[8], u32::from_be_bytes(r[9..13].try_into().unwrap()), r[13] as usize);
             let Some(img) = self.builds.get(slot as usize) else { return step };
-            let done = if off >= RELOC_BASE {
+            let img_len = img.len();
+            let done = if (off & DELTA_TAG_MASK) == DELTA_BASE {
+                if (self.caps & CAP_DELTA) == 0 || slot > 1 {
+                    return step;
+                }
+                let crc14 = ((off >> 16) & DELTA_CRC_MASK) as u16;
+                let stream_off = (off & 0xFFFF) as usize;
+                let req_n = n.min(DELTA_MAX_LEN - stream_off);
+                if req_n == 0 {
+                    return step;
+                }
+                let key = (slot, crc14);
+                if !self.delta_cache.contains_key(&key) {
+                    let active_slot = 1 - slot;
+                    let active_base = match self.base_slots.get(&(active_slot, crc14)) {
+                        Some(BaseEntry::Unique(b)) => Some(b.as_slice()),
+                        _ => None,
+                    };
+                    let encoded = encode_delta_stream(&self.builds, &self.reloc_bmaps, slot as usize, active_base);
+                    self.delta_cache.insert(key, encoded);
+                }
+                let (stream, progress_cap) = &self.delta_cache[&key];
+                let end_s = stream_off + req_n;
+                let mut cur = stream_off;
+                while cur < end_s {
+                    let chunk_end = (cur + CHUNK).min(end_s);
+                    let wire_off = (off & 0xFFFF_0000) | (cur as u32);
+                    let mut d = Vec::with_capacity(4 + (chunk_end - cur));
+                    d.extend_from_slice(&wire_off.to_be_bytes());
+                    for idx in cur..chunk_end {
+                        d.push(stream.get(idx).copied().unwrap_or(DELTA_MODE_END));
+                    }
+                    step.send.push(host::ows(OWS_SUB_OTA_DATA, &d));
+                    cur = chunk_end;
+                }
+                let p0 = PAGE_SIZE.min(img_len);
+                if stream.is_empty() || *progress_cap <= p0 {
+                    p0
+                } else {
+                    p0 + (end_s.min(stream.len()) * (*progress_cap - p0)) / stream.len()
+                }
+            } else if off >= RELOC_BASE {
                 if (self.caps & CAP_RELOC) == 0 {
                     return step;
                 }
@@ -351,9 +640,9 @@ impl Ota {
                 // Credit only completed pages prior to `page` while probing the 128 B bitmap:
                 // if relocation hits, the next request advances to `page + 1`; if it misses and
                 // falls back to literal streaming at `page * PAGE_SIZE`, `done` never moves backwards.
-                (page * PAGE_SIZE).min(img.len())
+                (page * PAGE_SIZE).min(img_len)
             } else {
-                let (off_u, end) = (off as usize, (off as usize + n).min(img.len()));
+                let (off_u, end) = (off as usize, (off as usize + n).min(img_len));
                 let mut k = off_u;
                 while k < end {
                     let mut d = (k as u32).to_be_bytes().to_vec();
@@ -367,7 +656,7 @@ impl Ota {
                 self.last.insert(mac, (slot, off));
                 self.end = self.end.max(now + Duration::from_secs(60));
             }
-            step.events.push(Event::Progress { mac, slot, done, total: img.len() });
+            step.events.push(Event::Progress { mac, slot, done, total: img_len });
         } else if let Some(r) = p.ows(OWS_SUB_OTA_DONE).filter(|r| r.len() >= 13) {
             let mac: [u8; 8] = r[..8].try_into().unwrap();
             let st = r[8];

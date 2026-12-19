@@ -127,9 +127,11 @@ void sensor_console_ota_offer(const sensor_ota_offer_t *o, const char *why)
     put_u32(o->size[o->slot & 1u]);
     uart_puts(" bytes: ");
     if (!why && o->start_offset) {
-        uint32_t disp = o->start_offset >= OTA_RELOC_BASE
-                            ? ((o->start_offset - OTA_RELOC_BASE) / OTA_RELOC_BMAP_LEN) * OTA_PAGE_BYTES
-                            : o->start_offset;
+        uint32_t disp = ota_is_delta_offset(o->start_offset)
+                            ? OTA_PAGE_BYTES
+                            : (o->start_offset >= OTA_RELOC_BASE
+                                   ? ((o->start_offset - OTA_RELOC_BASE) / OTA_RELOC_BMAP_LEN) * OTA_PAGE_BYTES
+                                   : o->start_offset);
         uart_puts("resume at ");
         put_u32(disp);
     } else {

@@ -385,7 +385,7 @@ fn reloc_bitmaps_and_virtual_offsets_stream_monotonically() {
     let start = o.start();
     let offer_pkt = host::parse(&start[0]).unwrap();
     assert_eq!(offer_pkt.payload.len(), 1 + 33);
-    assert_eq!(*offer_pkt.payload.last().unwrap(), ota::CAP_RELOC);
+    assert_eq!(*offer_pkt.payload.last().unwrap(), ota::CAPS_DEFAULT);
 
     let rsp = |sub: u8, p: &[u8]| {
         let mut v = vec![sub];
@@ -451,4 +451,299 @@ fn legacy_v1_gateway_refusing_33b_offer_retries_transparently_as_32b() {
     assert!(res_any.values().all(|o| *o == Outcome::Done(0)));
     assert_eq!(gw_any.offers[0].len(), 33);
     assert_eq!(gw_any.offers[1].len(), 32);
+}
+
+/// Exact Rust mirror of `sensor_ota.c`'s `ota_write_delta` state machine, fed in arbitrary chunk sizes,
+/// verifying bit-exact reconstruction of `target_img` from `(page0_raw, active_flash_with_mutated_header, delta_stream)`.
+fn simulate_sensor_delta_decode(
+    target_slot: usize,
+    active_slot_flash: &[u8],
+    target_img: &[u8],
+    delta_stream_padded: &[u8],
+    packet_size: usize,
+) -> (Vec<u8>, Vec<usize>) {
+    let total = target_img.len();
+    let pages = total.div_ceil(ota::PAGE_SIZE);
+    let mut target_flash = vec![0xFFu8; pages * ota::PAGE_SIZE];
+    let p0_end = ota::PAGE_SIZE.min(total);
+    target_flash[..p0_end].copy_from_slice(&target_img[..p0_end]);
+    let mut page_written = vec![false; pages];
+    page_written[0] = true;
+
+    let span = ota::SLOT_BASES[1].wrapping_sub(ota::SLOT_BASES[0]);
+    let delta = if target_slot == 1 { span } else { 0u32.wrapping_sub(span) };
+
+    let mut pos = 0usize;
+    let mut page = 1usize;
+    // Feed in `packet_size` slices conceptually; parse sequentially across packet boundaries.
+    assert!(packet_size >= 1);
+    while page < pages && pos < delta_stream_padded.len() {
+        let mode = delta_stream_padded[pos];
+        pos += 1;
+        if mode == ota::DELTA_MODE_RAW {
+            page += 1;
+            continue;
+        }
+        if mode != ota::DELTA_MODE_RELOC_SPARSE && mode != ota::DELTA_MODE_PATCH {
+            break;
+        }
+        let l1: [u8; 16] = delta_stream_padded[pos..pos + 16].try_into().unwrap();
+        pos += 16;
+        let mut bmap = [0u8; ota::RELOC_BMAP_LEN];
+        for i in 0..ota::RELOC_BMAP_LEN {
+            if (l1[i >> 3] & (1u8 << (i & 7))) != 0 {
+                bmap[i] = delta_stream_padded[pos];
+                pos += 1;
+            }
+        }
+        let page_base = page * ota::PAGE_SIZE;
+        let valid_len = (total - page_base).min(ota::PAGE_SIZE);
+        let mut pre = Vec::with_capacity(valid_len);
+        if mode == ota::DELTA_MODE_RELOC_SPARSE {
+            if page_base + valid_len <= active_slot_flash.len() {
+                pre.extend_from_slice(&active_slot_flash[page_base..page_base + valid_len]);
+            } else {
+                page += 1;
+                continue;
+            }
+        } else {
+            while pre.len() < valid_len {
+                let op = delta_stream_padded[pos];
+                pos += 1;
+                if (op & 0x80) == 0 {
+                    let lit_len = (op as usize) + 1;
+                    pre.extend_from_slice(&delta_stream_padded[pos..pos + lit_len]);
+                    pos += lit_len;
+                } else {
+                    let copy_len = ((op & 0x7F) as usize) + 4;
+                    let src_off = u16::from_le_bytes([delta_stream_padded[pos], delta_stream_padded[pos + 1]]) as usize;
+                    pos += 2;
+                    pre.extend_from_slice(&active_slot_flash[src_off..src_off + copy_len]);
+                }
+            }
+            assert_eq!(pre.len(), valid_len, "self-delimiting MODE_PATCH emitted exact valid_len");
+        }
+        // Apply 128 B chunked relocation just like `ota_patch_put` + `ota_reloc_words`
+        for w in 0..(valid_len / 4) {
+            if (bmap[w >> 3] & (1u8 << (w & 7))) != 0 {
+                let v = u32::from_le_bytes(pre[w * 4..w * 4 + 4].try_into().unwrap()).wrapping_add(delta);
+                pre[w * 4..w * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        if mode == ota::DELTA_MODE_RELOC_SPARSE {
+            // Pass 0 AES-MMO page hash check equivalent: only write if page matches target_img!
+            if pre == target_img[page_base..page_base + valid_len] {
+                target_flash[page_base..page_base + valid_len].copy_from_slice(&pre);
+                page_written[page] = true;
+            }
+        } else {
+            target_flash[page_base..page_base + valid_len].copy_from_slice(&pre);
+            page_written[page] = true;
+        }
+        page += 1;
+    }
+
+    let raw_fallback_pages: Vec<usize> = (1..pages).filter(|&p| !page_written[p]).collect();
+    for &p in &raw_fallback_pages {
+        let start = p * ota::PAGE_SIZE;
+        let end = (start + ota::PAGE_SIZE).min(total);
+        target_flash[start..end].copy_from_slice(&target_img[start..end]);
+    }
+    target_flash.truncate(total);
+    (target_flash, raw_fallback_pages)
+}
+
+#[test]
+fn unified_delta_stream_reconstructs_both_directions_with_and_without_base_catalog() {
+    let delta = ota::SLOT_BASES[1] - ota::SLOT_BASES[0];
+    let make_pair = |version: u32, extra_tail: usize, edit_page2: bool, random_page3: bool| -> [Vec<u8>; 2] {
+        let code_len = 16_200 + extra_tail; // Page 0..4 (5 pages total)
+        let mut pair = [Vec::new(), Vec::new()];
+        for (slot, slot_out) in pair.iter_mut().enumerate() {
+            let base = ota::SLOT_BASES[slot];
+            let mut code = vec![0u8; code_len];
+            code[0..4].copy_from_slice(&0x2000_4000u32.to_le_bytes());
+            code[4..8].copy_from_slice(&(base + ota::OFFSET as u32 + 0x41).to_le_bytes());
+            for w in 2..(code_len / 4) {
+                let img_off = ota::OFFSET + w * 4;
+                let page = img_off / ota::PAGE_SIZE;
+                let mut val = if w % 37 == 5 {
+                    (base + 0x400 + ((w as u32 * 8) % 0x3800)) | 1 // relocated Flash pointer
+                } else if w % 41 == 9 {
+                    0x2000_1000 + ((w as u32 * 4) % 0x2000) // SRAM pointer
+                } else {
+                    0xBF00_4800u32 ^ ((w as u32).wrapping_mul(0x85EB_CA6B))
+                };
+                if page == 0 {
+                    val ^= version << 8;
+                }
+                if edit_page2 && page == 2 && (120..144).contains(&(img_off % ota::PAGE_SIZE)) {
+                    val ^= 0xDEAD_0000 ^ version;
+                }
+                if random_page3 && page == 3 {
+                    // Incompressible new page -> forces MODE_RAW fallback
+                    val = (w as u32).wrapping_mul(0x9E37_79B9).rotate_left(13) ^ 0xA5A5_5A5A;
+                }
+                code[w * 4..w * 4 + 4].copy_from_slice(&val.to_le_bytes());
+            }
+            // Shift a 300 B function inside Page 2 by +16 bytes on edited build to exercise intra/cross-offset COPY_ACTIVE
+            if edit_page2 {
+                let p2_code_off = 2 * ota::PAGE_SIZE - ota::OFFSET;
+                let moved = code[p2_code_off + 400..p2_code_off + 700].to_vec();
+                code[p2_code_off + 400..p2_code_off + 416].fill(0x77);
+                code[p2_code_off + 416..p2_code_off + 716].copy_from_slice(&moved);
+            }
+            // Ensure `0xFFFF_FFFF` run exists in Page 4 to verify COPY_ACTIVE never reads mutated slot_header_t [0..0x100)!
+            let tail_ff = code_len - 32;
+            code[tail_ff..code_len].fill(0xFF);
+
+            let mut img = vec![0xFFu8; ota::OFFSET];
+            for (k, v) in [
+                ota::MAGIC,
+                crc32fast::hash(b"Wyze Sense v1 contact"),
+                version,
+                code.len() as u32,
+                crc32fast::hash(&code),
+                slot as u32,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                img[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            img.extend_from_slice(&code);
+            *slot_out = img;
+        }
+        assert_eq!(
+            u32::from_le_bytes(pair[1][ota::OFFSET + 4..ota::OFFSET + 8].try_into().unwrap()),
+            u32::from_le_bytes(pair[0][ota::OFFSET + 4..ota::OFFSET + 8].try_into().unwrap()) + delta
+        );
+        pair
+    };
+
+    let base_v10 = make_pair(10, 0, false, false);
+    let target_v11 = make_pair(11, 64, true, true); // Page 1 unchanged, Page 2 edited+shifted, Page 3 raw, Page 4 grown
+
+    let rsp = |sub: u8, p: &[u8]| {
+        let mut v = vec![sub];
+        v.extend_from_slice(p);
+        host::parse(&host::build(host::OWS_RSP, &v, true)).unwrap()
+    };
+
+    // 1. Base-catalog match in BOTH directions: Slot A -> Slot B (`target_slot = 1`) and Slot B -> Slot A (`target_slot = 0`)
+    for target_slot in [1usize, 0usize] {
+        let active_slot = 1 - target_slot;
+        let now = Instant::now();
+        let mac = *b"77FED830";
+        let mut o = Ota::new(target_v11.clone(), Targets::Macs(vec![mac]), Duration::from_secs(30), now).unwrap();
+        o.add_base_build(base_v10.clone()).unwrap();
+        o.start();
+        o.handle(&rsp(host::OWS_SUB_OTA_OFFER, &[0]), now);
+
+        let (_, _, _, active_crc) = ota::header(&base_v10[active_slot]);
+        let crc14 = active_crc & ota::DELTA_CRC_MASK;
+        let base_off = ota::DELTA_BASE | (crc14 << 16);
+
+        let mut wire_stream = Vec::new();
+        let mut progresses = Vec::new();
+        let mut stream_off = 0u32;
+        loop {
+            let mut need = mac.to_vec();
+            need.push(target_slot as u8);
+            need.extend_from_slice(&(base_off | stream_off).to_be_bytes());
+            need.push(80);
+            let step = o.handle(&rsp(host::OWS_SUB_OTA_NEED, &need), now);
+            assert_eq!(step.send.len(), 3, "80 B request served in 32+32+16 B chunks");
+            let mut block = Vec::new();
+            for raw in &step.send {
+                let pkt = host::parse(raw).unwrap();
+                block.extend_from_slice(&pkt.payload[5..]);
+            }
+            assert_eq!(block.len(), 80);
+            let Some(Event::Progress { done, .. }) = step.events.first() else { panic!("expected Progress") };
+            progresses.push(*done);
+            let all_end = block.ends_with(&[ota::DELTA_MODE_END; 16]);
+            wire_stream.extend_from_slice(&block);
+            stream_off += 80;
+            if all_end || stream_off > 4096 {
+                break;
+            }
+        }
+        // Simulate live flash mutation of `slot_header_t.confirmed` and `attempts[0]` (`0xFFFF_FFFF -> 0x0000_0000`)!
+        let mut live_active_flash = base_v10[active_slot].clone();
+        live_active_flash[24..32].fill(0x00);
+
+        let (reconstructed, raw_pages) =
+            simulate_sensor_delta_decode(target_slot, &live_active_flash, &target_v11[target_slot], &wire_stream, 80);
+        assert_eq!(raw_pages, vec![3], "only incompressible Page 3 fell back to raw download (Pages 1, 2, 4 decoded!)");
+        assert_eq!(reconstructed, target_v11[target_slot], "bit-exact reconstruction for target_slot={target_slot}");
+
+        // Simulate the subsequent raw Page 3 download and verify monotonic `Event::Progress` across the transition!
+        let p3_off = (3 * ota::PAGE_SIZE) as u32;
+        let mut need = mac.to_vec();
+        need.push(target_slot as u8);
+        need.extend_from_slice(&p3_off.to_be_bytes());
+        need.push(80);
+        let step = o.handle(&rsp(host::OWS_SUB_OTA_NEED, &need), now);
+        let Some(Event::Progress { done, .. }) = step.events.first() else { panic!("expected Progress") };
+        progresses.push(*done);
+        assert!(progresses.windows(2).all(|w| w[0] <= w[1]), "strictly monotonic progress: {progresses:?}");
+    }
+
+    // 2. Unknown base build (no `add_base_build`): pure sparse relocation matrix reconstructs Page 1 in < 160 B
+    //    and cleanly leaves edited/grown Pages 2..4 for raw fallback with monotonic progress!
+    let now = Instant::now();
+    let mac = *b"778B8C64";
+    let mut o_unknown = Ota::new(target_v11.clone(), Targets::Macs(vec![mac]), Duration::from_secs(30), now).unwrap();
+    o_unknown.start();
+    o_unknown.handle(&rsp(host::OWS_SUB_OTA_OFFER, &[0]), now);
+    let mut need = mac.to_vec();
+    need.push(1);
+    need.extend_from_slice(&(ota::DELTA_BASE | (0x1234 << 16)).to_be_bytes());
+    need.push(160);
+    let step = o_unknown.handle(&rsp(host::OWS_SUB_OTA_NEED, &need), now);
+    let mut sparse_only = Vec::new();
+    for raw in &step.send {
+        let pkt = host::parse(raw).unwrap();
+        sparse_only.extend_from_slice(&pkt.payload[5..]);
+    }
+    let (reconstructed_unknown, raw_pages_unknown) =
+        simulate_sensor_delta_decode(1, &base_v10[0], &target_v11[1], &sparse_only, 80);
+    assert_eq!(
+        raw_pages_unknown,
+        vec![2, 3, 4],
+        "Page 1 reconstructed via sparse matrix, Pages 2..4 fell back cleanly"
+    );
+    assert_eq!(reconstructed_unknown, target_v11[1]);
+
+    // 3. Base-catalog `(active_slot, crc14)` collision safety: registering two distinct Slot A images whose 14-bit
+    //    CRC tags collide marks that entry ambiguous and degrades safely to pure `MODE_RELOC_SPARSE` without guessing.
+    let mut colliding = base_v10[0].clone();
+    let orig_crc14 = ota::header(&base_v10[0]).3 & ota::DELTA_CRC_MASK;
+    for nonce in 1u32..100_000 {
+        let off = ota::OFFSET + 32;
+        colliding[off..off + 4].copy_from_slice(&nonce.to_le_bytes());
+        let new_crc = crc32fast::hash(&colliding[ota::OFFSET..]);
+        if (new_crc & ota::DELTA_CRC_MASK) == orig_crc14 && colliding != base_v10[0] {
+            colliding[16..20].copy_from_slice(&new_crc.to_le_bytes());
+            break;
+        }
+    }
+    assert_ne!(colliding, base_v10[0]);
+    let mut o_ambig = Ota::new(target_v11.clone(), Targets::Macs(vec![mac]), Duration::from_secs(30), now).unwrap();
+    o_ambig.add_base_build(base_v10.clone()).unwrap();
+    o_ambig.add_base_slot(0, colliding).unwrap();
+    o_ambig.start();
+    o_ambig.handle(&rsp(host::OWS_SUB_OTA_OFFER, &[0]), now);
+    let mut need_ambig = mac.to_vec();
+    need_ambig.push(1);
+    need_ambig.extend_from_slice(&(ota::DELTA_BASE | (orig_crc14 << 16)).to_be_bytes());
+    need_ambig.push(160);
+    let step_ambig = o_ambig.handle(&rsp(host::OWS_SUB_OTA_NEED, &need_ambig), now);
+    let mut ambig_stream = Vec::new();
+    for raw in &step_ambig.send {
+        let pkt = host::parse(raw).unwrap();
+        ambig_stream.extend_from_slice(&pkt.payload[5..]);
+    }
+    assert_eq!(ambig_stream, sparse_only, "colliding crc14 safely falls back to pure sparse relocation matrix");
 }

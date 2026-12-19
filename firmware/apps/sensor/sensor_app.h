@@ -93,6 +93,22 @@ typedef struct {
     uint8_t ota_reloc_filled;
     uint16_t ota_reloc_tried;
     uint8_t ota_reloc_bmap[128];
+    // Ephemeral unified multi-page sparse-reloc + bindiff delta stream state (#183 OTA_CAP_DELTA; appended at end)
+    struct {
+        bool active;
+        bool is_patch;
+        bool skip;
+        uint8_t state;
+        uint8_t page;
+        uint8_t idx;
+        uint8_t fill;
+        uint8_t src_lo;
+        uint16_t op_len;
+        uint16_t out;
+        uint16_t crc14;
+        uint8_t l1[16];
+        uint32_t words[32];
+    } ota_d;
     // OTA build stability (#183): append new fields at the end (checked by tools/slot_layout_check.py).
 } sensor_app_t;
 
