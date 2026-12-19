@@ -172,6 +172,9 @@ static void wdt_nmi_isr(void)
 {
     if (WatchdogIntStatus()) {
         WatchdogUnlock();
+        // Expand reload to 7.5 s before VECTRESET so dual-slot boot_choose() CRC-32 (~150 ms) never re-triggers NMI
+        // while VTOR points at selector_vectors[] (e.g. after `wdt test`'s 150 ms reload when both slots are valid).
+        WatchdogReloadSet(SBL_WDT_RELOAD);
         WatchdogIntClear();
         (void)WatchdogIntStatus();
         WatchdogLock();
