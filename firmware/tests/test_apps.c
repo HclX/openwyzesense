@@ -64,8 +64,12 @@ static struct {
     size_t len[2];
     int corrupt_at;          // >= 0: serve this byte flipped
     int corrupt_reloc_page;  // >= 1: flip bit 0 of this page's 128 B relocation bitmap
-    unsigned needs;          // 0x53F1 0x11 packets seen in total
-    unsigned reloc_needs;    // 0x53F1 0x11 packets seen at >= OTA_RELOC_BASE
+    const uint8_t *delta_stream;
+    size_t delta_len;
+    uint16_t delta_last_crc14;
+    unsigned needs;        // 0x53F1 0x11 packets seen in total
+    unsigned reloc_needs;  // 0x53F1 0x11 packets seen at OTA_RELOC_BASE
+    unsigned delta_needs;  // 0x53F1 0x11 packets seen at OTA_DELTA_BASE
 } host_ota;
 
 static const slot_header_t *header_of(const uint8_t *img)
@@ -94,6 +98,27 @@ static void serve_need(const host_pkt_t *p)
     uint8_t slot = q[8], len = q[13], d[5 + OTA_HOST_CHUNK];
     uint32_t off = ota_be32(q + 9);
     host_ota.needs++;
+    if (ota_is_delta_offset(off)) {
+        host_ota.delta_needs++;
+        host_ota.delta_last_crc14 = (uint16_t)((off >> 16) & OTA_DELTA_CRC_MASK);
+        uint32_t stream_off = off & 0xFFFFu;
+        if (slot > 1 || stream_off + len > OTA_DELTA_MAX_LEN) {
+            return;
+        }
+        d[0] = OWS_SUB_OTA_DATA;
+        for (uint32_t done = 0; done < len;) {
+            uint32_t n = len - done < OTA_HOST_CHUNK ? len - done : OTA_HOST_CHUNK;
+            ota_put_be32(d + 1, (off & 0xFFFF0000u) | (stream_off + done));
+            for (uint32_t i = 0; i < n; i++) {
+                size_t idx = (size_t)stream_off + done + i;
+                d[5 + i] = (host_ota.delta_stream && idx < host_ota.delta_len) ? host_ota.delta_stream[idx]
+                                                                               : (uint8_t)OTA_DELTA_MODE_END;
+            }
+            host_write(HOST_OWS_CMD, d, 5 + n);
+            done += n;
+        }
+        return;
+    }
     if (off >= OTA_RELOC_BASE) {
         host_ota.reloc_needs++;
         if (slot > 1 || !host_ota.img[0] || !host_ota.img[1]) {
@@ -1297,6 +1322,9 @@ static void host_has_reloc_update(uint32_t v, uint32_t size, uint8_t page0_edit,
     host_ota.img[1] = img_new[1];
     host_ota.needs = 0;
     host_ota.reloc_needs = 0;
+    host_ota.delta_needs = 0;
+    host_ota.delta_stream = NULL;
+    host_ota.delta_len = 0;
     host_ota.corrupt_at = -1;
     host_ota.corrupt_reloc_page = 0;
 }
@@ -1395,6 +1423,224 @@ static void test_ota_cross_slot_reloc(void)
     CHECK(host_ota.reloc_needs == 0 && host_ota.needs > 160);
     run(500);
     CHECK(sn->slot == 0 && running_version() == 14 && slot_holds(0, img_new[0], host_ota.len[0]));
+}
+
+static size_t pack_test_page_bmap(uint32_t page, uint8_t bmap_out[OTA_RELOC_BMAP_LEN], uint8_t sparse_out[144])
+{
+    memset(bmap_out, 0, OTA_RELOC_BMAP_LEN);
+    uint32_t page_off = page * OTA_PAGE_BYTES;
+    uint32_t lim_a =
+        host_ota.len[0] - page_off < OTA_PAGE_BYTES ? (uint32_t)(host_ota.len[0] - page_off) : OTA_PAGE_BYTES;
+    uint32_t lim_b =
+        host_ota.len[1] - page_off < OTA_PAGE_BYTES ? (uint32_t)(host_ota.len[1] - page_off) : OTA_PAGE_BYTES;
+    uint32_t words = (lim_a < lim_b ? lim_a : lim_b) / 4u;
+    uint32_t delta = SLOT_B_BASE - SLOT_A_BASE;
+    for (uint32_t w = 0; w < words; w++) {
+        uint32_t wa, wb;
+        memcpy(&wa, host_ota.img[0] + page_off + w * 4u, 4);
+        memcpy(&wb, host_ota.img[1] + page_off + w * 4u, 4);
+        if (wb == wa + delta) {
+            bmap_out[w >> 3] |= (uint8_t)(1u << (w & 7u));
+        }
+    }
+    memset(sparse_out, 0, 16);
+    size_t k = 16;
+    for (uint32_t i = 0; i < OTA_RELOC_BMAP_LEN; i++) {
+        if (bmap_out[i]) {
+            sparse_out[i >> 3] |= (uint8_t)(1u << (i & 7u));
+            sparse_out[k++] = bmap_out[i];
+        }
+    }
+    return k;
+}
+
+static size_t flush_test_lits(uint8_t *dst, const uint8_t *src, size_t n)
+{
+    size_t out = 0;
+    while (n) {
+        size_t take = n > 128u ? 128u : n;
+        dst[out++] = (uint8_t)(take - 1u);
+        memcpy(dst + out, src, take);
+        out += take;
+        src += take;
+        n -= take;
+    }
+    return out;
+}
+
+static size_t build_test_delta_stream(int target_slot, const uint8_t *active_img, size_t active_len,
+                                      const uint8_t *modes, uint8_t *out)
+{
+    size_t total = host_ota.len[target_slot];
+    uint32_t pages = (uint32_t)((total + OTA_PAGE_BYTES - 1u) / OTA_PAGE_BYTES);
+    uint32_t span = (uint32_t)(SLOT_B_BASE - SLOT_A_BASE);
+    uint32_t inv_delta = target_slot == 1 ? (0u - span) : span;
+    size_t pos = 0;
+
+    for (uint32_t p = 1; p < pages; p++) {
+        uint8_t m = modes[p];
+        out[pos++] = m;
+        if (m == OTA_DELTA_MODE_RAW) {
+            continue;
+        }
+        uint8_t bmap[OTA_RELOC_BMAP_LEN], sbmap[144];
+        size_t sb_len = pack_test_page_bmap(p, bmap, sbmap);
+        memcpy(out + pos, sbmap, sb_len);
+        pos += sb_len;
+        if (m == OTA_DELTA_MODE_RELOC_SPARSE) {
+            continue;
+        }
+        uint32_t page_base = p * OTA_PAGE_BYTES;
+        uint32_t valid_len =
+            total - page_base < OTA_PAGE_BYTES ? (uint32_t)(total - page_base) : (uint32_t)OTA_PAGE_BYTES;
+        uint8_t pre[OTA_PAGE_BYTES];
+        memcpy(pre, host_ota.img[target_slot] + page_base, valid_len);
+        for (uint32_t w = 0; w < valid_len / 4u; w++) {
+            if (bmap[w >> 3] & (1u << (w & 7u))) {
+                uint32_t v;
+                memcpy(&v, pre + w * 4u, 4);
+                v += inv_delta;
+                memcpy(pre + w * 4u, &v, 4);
+            }
+        }
+        size_t lit_start = 0, cur = 0;
+        while (cur + 4u <= valid_len && active_img && active_len >= SLOT_IMAGE_OFFSET + 4u) {
+            size_t max_copy = valid_len - cur < 131u ? valid_len - cur : 131u;
+            size_t best_src = 0, best_len = 0;
+            for (size_t s = SLOT_IMAGE_OFFSET; s + 4u <= active_len; s++) {
+                if (memcmp(active_img + s, pre + cur, 4) != 0) {
+                    continue;
+                }
+                size_t cap = active_len - s < max_copy ? active_len - s : max_copy;
+                size_t mlen = 4;
+                while (mlen < cap && active_img[s + mlen] == pre[cur + mlen]) {
+                    mlen++;
+                }
+                if (mlen > best_len) {
+                    best_len = mlen;
+                    best_src = s;
+                    if (best_len == max_copy) {
+                        break;
+                    }
+                }
+            }
+            size_t min_useful = (cur == lit_start) ? 4u : 5u;
+            if (best_len >= min_useful) {
+                pos += flush_test_lits(out + pos, pre + lit_start, cur - lit_start);
+                out[pos++] = (uint8_t)(0x80u | (best_len - 4u));
+                out[pos++] = (uint8_t)(best_src & 0xFFu);
+                out[pos++] = (uint8_t)(best_src >> 8);
+                cur += best_len;
+                lit_start = cur;
+            } else {
+                cur++;
+            }
+        }
+        pos += flush_test_lits(out + pos, pre + lit_start, valid_len - lit_start);
+    }
+    out[pos++] = OTA_DELTA_MODE_END;
+    return pos;
+}
+
+// Unified two-level sparse relocation matrix + COPY_ACTIVE/LITERAL bindiff stream (#183 OTA_CAP_DELTA):
+// verifies multi-page sparse matrix reconstruction, cross-slot pre-unrelocated bindiff patching, live-flash
+// header mutation safety, and stateless skip-resume across mid-stream battery deferral.
+static void test_ota_unified_delta(void)
+{
+    static uint8_t base_snap[SLOT_SIZE];
+    static uint8_t delta_buf[16384];
+    static const uint8_t zero_bmap[OTA_RELOC_BMAP_LEN];
+
+    // 1. Pure sparse relocation matrix (Slot A v14 -> Slot B v15, 12920 B): Pages 1..3 all reconstruct in 2 blocks!
+    boot_ota_world(GW_FLAG_OTA | GW_FLAG_ANNOUNCE);
+    size_t v14_a_len = make_reloc_image(0, img_old, 14, 12920, 14, 0x42, true);
+    host_install_slot(sn, 0, img_old, v14_a_len);
+    memset(sn->flash + SLOT_B_BASE, 0xFF, SLOT_SIZE);
+    host_boot(sn);
+    run(100);
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair(false);
+    run(12000);
+    CHECK(sn->slot == 0 && running_version() == 14 && sensor_app.sensor.sl.session);
+
+    uint32_t erases_v15 = sn->flash_erases;
+    host_has_reloc_update(15, 12920, 15, 0x42);  // Pages 1..3 unchanged except +0xE000 pointers
+    const uint8_t modes_sparse[4] = {0, OTA_DELTA_MODE_RELOC_SPARSE, OTA_DELTA_MODE_RELOC_SPARSE,
+                                     OTA_DELTA_MODE_RELOC_SPARSE};
+    host_ota.delta_len = build_test_delta_stream(1, NULL, 0, modes_sparse, delta_buf);
+    host_ota.delta_stream = delta_buf;
+    CHECK(host_ota.delta_len < 160);  // 3 pages of sparse relocation matrix fit in < 160 B (2 RF blocks!)
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(host_ota.delta_last_crc14 == (header_of(sn->flash + SLOT_A_BASE)->crc & OTA_DELTA_CRC_MASK));
+    CHECK(host_ota.reloc_needs == 0 && host_ota.delta_needs == 2 && host_ota.needs == 52 + 2);
+    CHECK(sn->flash_erases - erases_v15 == 4);
+    CHECK(memcmp(sensor_app.ota_reloc_bmap, zero_bmap, sizeof zero_bmap) == 0);
+    run(500);
+    CHECK(sn->slot == 1 && running_version() == 15 && slot_holds(1, img_new[1], host_ota.len[1]));
+    run(61000);  // confirm v15 in Slot B (`confirmed` word in live flash mutates from 0xFFFFFFFF -> 0x00000000)
+    CHECK(header_of(sn->flash + SLOT_B_BASE)->confirmed == 0);
+
+    // 2. Unified sparse + MODE_PATCH bindiff in reverse (Slot B v15 -> Slot A v16, grown to 13040 B, Page 2 edited):
+    //    Pages 1..3 reconstruct with ZERO raw page downloads despite Page 2 edit, Page 3 growth, and confirmed==0!
+    size_t v15_b_len = host_ota.len[1];
+    memcpy(base_snap, img_new[1], v15_b_len);  // unmutated .img on disk (confirmed == 0xFFFFFFFF)
+    n_got = sn_len = 0;
+    memset(sn->flash + SLOT_A_BASE, 0xFF, SLOT_SIZE);
+    uint32_t erases_v16 = sn->flash_erases;
+    host_has_reloc_update(16, 13040, 16, 0x99);
+    const uint8_t modes_patch[4] = {0, OTA_DELTA_MODE_RELOC_SPARSE, OTA_DELTA_MODE_PATCH, OTA_DELTA_MODE_PATCH};
+    host_ota.delta_len = build_test_delta_stream(0, base_snap, v15_b_len, modes_patch, delta_buf);
+    host_ota.delta_stream = delta_buf;
+    CHECK(host_ota.delta_len < 480);  // all 3 pages (including edited Page 2 & grown Page 3) fit in <= 6 RF blocks!
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(host_ota.delta_last_crc14 == (header_of(sn->flash + SLOT_B_BASE)->crc & OTA_DELTA_CRC_MASK));
+    CHECK(host_ota.reloc_needs == 0 && host_ota.needs == 52 + host_ota.delta_needs);
+    CHECK(sn->flash_erases - erases_v16 == 4);
+    run(500);
+    CHECK(sn->slot == 0 && running_version() == 16 && slot_holds(0, img_new[0], host_ota.len[0]));
+
+    // 3. Mid-stream battery deferral + stateless skip-resume across MODE_PATCH + selective MODE_RAW fallback:
+    //    Page 1 = PATCH, Page 2 = PATCH, Page 3 = RAW. Defer as soon as Page 1 completes in flash (before Page 2
+    //    finishes); on resume, Page 0 is skipped, Page 1's MODE_PATCH opcodes fast-forward with 0 extra flash erases,
+    //    Page 2 patches via bindiff, and ONLY Page 3 downloads raw!
+    size_t v16_a_len = host_ota.len[0];
+    memcpy(base_snap, img_new[0], v16_a_len);
+    n_got = sn_len = 0;
+    memset(sn->flash + SLOT_B_BASE, 0xFF, SLOT_SIZE);
+    uint32_t erases_v17 = sn->flash_erases;
+    host_has_reloc_update(17, 13040, 17, 0x55);
+    const uint8_t modes_mixed[4] = {0, OTA_DELTA_MODE_PATCH, OTA_DELTA_MODE_PATCH, OTA_DELTA_MODE_RAW};
+    size_t mixed_len = build_test_delta_stream(1, base_snap, v16_a_len, modes_mixed, delta_buf);
+    host_ota.delta_len = mixed_len;
+    host_ota.delta_stream = delta_buf;
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    while (!slot_hash_page_matches(sn->flash + SLOT_B_BASE, 1)) {
+        run(10);
+    }
+    uint32_t erases_at_defer = sn->flash_erases - erases_v17;
+    sn->battery_mv = 1750;
+    CHECK(ota_result(30000) == OTA_DEFERRED_BATTERY);
+    CHECK(erases_at_defer == 2);  // exact Page 0 + Page 1 erased before deferral; Page 2 not yet touched!
+    run(500);
+
+    sn->battery_mv = 3000;
+    n_got = sn_len = 0;
+    host_ota.needs = 0;
+    host_ota.delta_needs = 0;
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    // Resume skipped Page 0 completely, replayed delta stream + raw Page 3 only (13 blocks for 1008 B tail)!
+    CHECK(host_ota.needs == host_ota.delta_needs + 13);
+    CHECK(sn->flash_erases - erases_v17 == 4);  // exact 1 erase per page 0..3 across deferral + resume!
+    run(500);
+    CHECK(sn->slot == 1 && running_version() == 17 && slot_holds(1, img_new[1], host_ota.len[1]));
 }
 
 // Refused: not newer than what runs. Accepted without a button press on a normal A1 check-in.
@@ -3885,6 +4131,7 @@ int main(void)
     test_ota_battery();
     test_ota_resumable();
     test_ota_cross_slot_reloc();
+    test_ota_unified_delta();
     test_ota_refused();
     test_ota_off_and_not_a_slot_image();
     test_sniffer_max_frame();

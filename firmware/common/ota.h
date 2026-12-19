@@ -41,26 +41,55 @@ enum { APP_OTA_OFFER = 0x10, APP_OTA_REQUEST = 0x11, APP_OTA_BLOCK = 0x12, APP_O
 
 // Optional 25th offer byte (OTA capabilities negotiated end-to-end across host <-> gateway <-> sensor, #183):
 #define OTA_CAP_RELOC      0x01u  // ephemeral per-page 128 B word-relocation bitmap at OTA_RELOC_BASE + page * 128
-#define OTA_CAPS_SUPPORTED OTA_CAP_RELOC
+#define OTA_CAP_DELTA      0x02u  // unified whole-image sparse-reloc + COPY_ACTIVE/LITERAL stream at OTA_DELTA_BASE
+#define OTA_CAPS_SUPPORTED (OTA_CAP_RELOC | OTA_CAP_DELTA)
 
 // Virtual offset window for ephemeral per-page 1,024-bit (128 B) relocation bitmaps (pages 1..13, never stored in .img)
 #define OTA_RELOC_BASE     0x80000000u
 #define OTA_RELOC_BMAP_LEN 128u
 #define OTA_PAGE_BYTES     4096u
 
+// Self-identifying linear virtual offset window for unified sparse-reloc + bindiff stream (#183):
+//   0xC0000000 | ((active_slot_crc32 & 0x3FFF) << 16) | stream_off_16
+#define OTA_DELTA_BASE     0xC0000000u
+#define OTA_DELTA_TAG_MASK 0xC0000000u
+#define OTA_DELTA_CRC_MASK 0x3FFFu
+#define OTA_DELTA_MAX_LEN  0x10000u
+
+enum {
+    OTA_DELTA_MODE_RAW = 0x00,
+    OTA_DELTA_MODE_RELOC_SPARSE = 0x01,
+    OTA_DELTA_MODE_PATCH = 0x02,
+    OTA_DELTA_MODE_END = 0xFF,
+};
+
 static inline uint32_t ota_reloc_offset(uint8_t page)
 {
     return OTA_RELOC_BASE + (uint32_t)page * OTA_RELOC_BMAP_LEN;
 }
 
-// Remaining valid bytes in the current linear transfer segment ([0..total) raw image, or one page's 128 B relocation
-// bitmap when allow_reloc is true). Returns 0 when off == total (transfer complete) or out of bounds.
-static inline uint32_t ota_segment_rem(uint32_t off, uint32_t total, bool allow_reloc)
+static inline uint32_t ota_delta_offset(uint32_t active_crc14)
+{
+    return OTA_DELTA_BASE | ((active_crc14 & OTA_DELTA_CRC_MASK) << 16);
+}
+
+static inline bool ota_is_delta_offset(uint32_t off)
+{
+    return (off & OTA_DELTA_TAG_MASK) == OTA_DELTA_BASE;
+}
+
+// Remaining valid bytes in the current linear transfer segment ([0..total) raw image, [OTA_DELTA_BASE..+64K) unified
+// delta stream when OTA_CAP_DELTA is negotiated, or one page's 128 B relocation bitmap when OTA_CAP_RELOC is set).
+// Returns 0 when off == total (transfer complete) or out of bounds.
+static inline uint32_t ota_segment_rem(uint32_t off, uint32_t total, uint8_t caps)
 {
     if (off < total) {
         return total - off;
     }
-    if (!allow_reloc || off < OTA_RELOC_BASE) {
+    if (ota_is_delta_offset(off)) {
+        return (caps & OTA_CAP_DELTA) ? (OTA_DELTA_MAX_LEN - (off & 0xFFFFu)) : 0u;
+    }
+    if (!(caps & OTA_CAP_RELOC) || off < OTA_RELOC_BASE) {
         return 0;
     }
     uint32_t p = (off - OTA_RELOC_BASE) / OTA_RELOC_BMAP_LEN;

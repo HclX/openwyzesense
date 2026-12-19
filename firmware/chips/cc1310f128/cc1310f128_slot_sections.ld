@@ -42,6 +42,7 @@ SECTIONS
 
         *radio.c.obj(.text* .rodata*)
         *sensor_cmd.c.obj(.text* .rodata*)
+        *sensor_ota.c.obj(.text.sensor_app_ota_open_window .text.sensor_app_ota_close_window .text.sensor_app_get_ows_info .text.sensor_app_ota_check)
 
         KEEP(*(.init))
         KEEP(*(.fini))
@@ -94,6 +95,9 @@ SECTIONS
         *board.c.obj(.text*)
         *slot_hash.c.obj(.text* .rodata*)
         *boot_hal.c.obj(.text*)
+        *shtc3.c.obj(.text* .rodata*)
+        *climate.c.obj(.text.climate_present)
+        *sensor_ota.c.obj(.text.ota_reloc_words .text.ota_patch_put)
     } > FLASH
 
     .ARM.exidx : ALIGN(4) { *(.ARM.exidx* .gnu.linkonce.armexidx.*) } > FLASH
@@ -131,7 +135,6 @@ SECTIONS
     {
         /* Cooler protocol/NV helpers first, high-churn inputs/config/OTA at the bottom of Zone 2 */
         *climate.c.obj(.text* .rodata*)
-        *shtc3.c.obj(.text* .rodata*)
         *sensor_seclink.c.obj(.text.sensor_is_secured .text.sensor_sl_hello .text.sensor_sl_failed .text.sensor_sl_message)
         *sensor_nv.c.obj(.text.sensor_app_save .text.sensor_app_dbm_to_tx_power .text.sensor_app_apply_tx_power)
         *sensor_nv.c.obj(.text.sensor_app_eff_low_bat_warn_mv .text.sensor_app_eff_low_bat_clear_mv)
@@ -141,8 +144,6 @@ SECTIONS
         *libows_common.a:sensor_ota.c.obj(.text.sensor_ota_request .text.sensor_ota_send_done .text.sensor_ota_finish)
         *libows_common.a:sensor_ota.c.obj(.text.sensor_ota_ended .text.sensor_ota_no_block)
         *libows_common.a:sensor_ota.c.obj(.text.sensor_ota_offered .text.sensor_ota_block)
-        *sensor_ota.c.obj(.text.sensor_app_ota_open_window .text.sensor_app_ota_close_window)
-        *sensor_ota.c.obj(.text.sensor_app_get_ows_info .text.sensor_app_ota_end .text.sensor_app_ota_check)
         *sensor_ota.c.obj(.text.sensor_app_ota_offer .text.sensor_app_ota_write)
         *sensor_inputs.c.obj(.text.sensor_app_sync_leak_fields .text.sensor_app_sync_probe_input)
         *sensor_inputs.c.obj(.text.sensor_app_apply_event_cfg .text.sensor_app_update_event_power)
@@ -161,7 +162,7 @@ SECTIONS
         *sensor_seclink.c.obj(.text*)
         *sensor_nv.c.obj(.text*)
         *libows_common.a:sensor_ota.c.obj(.text*)
-        *sensor_ota.c.obj(.text*)
+        *sensor_ota.c.obj(.text.ota_try_reloc_page .text.ota_write_delta .text.ota_next_work)
         *sensor_inputs.c.obj(.text*)
         *sensor_cfg.c.obj(.text.sensor_app_on_ows_cmd)
         *sensor_cfg.c.obj(.text*)

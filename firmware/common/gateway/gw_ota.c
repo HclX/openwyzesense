@@ -203,7 +203,7 @@ void gw_ota_request(gateway_t *gw, uint16_t src, const uint8_t *pt)
         return;
     }
     uint32_t total = SLOT_IMAGE_OFFSET + ows_get_be32(gw->ota.offer + 8 + (size_t)8 * slot);
-    uint32_t rem = ota_segment_rem(off, total, (gw->ota.caps & OTA_CAP_RELOC) != 0);
+    uint32_t rem = ota_segment_rem(off, total, gw->ota.caps);
     if (!rem) {
         return;
     }

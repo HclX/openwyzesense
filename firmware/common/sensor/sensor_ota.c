@@ -90,8 +90,7 @@ bool sensor_ota_offered(sensor_t *s, const uint8_t *pt, size_t n, bool sealed, u
     }
     s->ota.active = true;
     s->ota.total = SLOT_IMAGE_OFFSET + o.size[o.slot];
-    bool allow_reloc = (o.caps & OTA_CAP_RELOC) != 0;
-    s->ota.offset = (o.start_offset == s->ota.total || ota_segment_rem(o.start_offset, s->ota.total, allow_reloc) > 0)
+    s->ota.offset = (o.start_offset == s->ota.total || ota_segment_rem(o.start_offset, s->ota.total, o.caps) > 0)
                         ? o.start_offset
                         : 0;
     s->ota.rounds = 0;
@@ -110,8 +109,7 @@ bool sensor_ota_block(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
     }
     uint32_t off = ows_get_be32(pt + 1);
     uint8_t len = pt[5];
-    bool allow_reloc = (s->ota.offer.caps & OTA_CAP_RELOC) != 0;
-    uint32_t rem = s->ota.active ? ota_segment_rem(off, s->ota.total, allow_reloc) : 0;
+    uint32_t rem = s->ota.active ? ota_segment_rem(off, s->ota.total, s->ota.offer.caps) : 0;
     if (off != s->ota.offset || !len || len > OTA_BLOCK || 6u + len > n || len > rem) {
         return false;
     }

@@ -186,6 +186,7 @@ STRUCT_FIELDS: dict[str, list[str]] = {
         'ota_reloc_filled',
         'ota_reloc_tried',
         'ota_reloc_bmap',
+        'ota_d',
     ],
 }
 
