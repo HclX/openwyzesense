@@ -38,9 +38,10 @@ Inside the AAA battery bay (2×4 pad grid at the positive end):
 - **Heartbeat (`0xA1`)**: Same 17-byte layout with opcode `0xA1`; polls ~10× 0.7 s apart after each `0xA1` (no `0xB0` seen on stock).
 - **RF**: GFSK 50 kbps, `centerFreq = 915 MHz`, `CMD_FS = 920 MHz`, `syncWord = 0x0055904E`, `txPower = 0xA73F` (`+14 dBm`).
 
-## Open Bench Verification Before Porting
+## Bench Status (`77BD514D`)
 
-1. Confirm **`DIO3` vs `DIO12`** on hardware (button press vs magnet).
-2. Decide `MODE_CONF` (`DCDC_RECHARGE = 1` as stock, vs `0`) and default `txPower` (`+12` vs `+14 dBm`) on a single 1.5 V AAA boost rail.
-3. Trace/measure AAA battery-byte scaling (`0x29` at 44% in air captures).
-4. Preserve Page 29 (`0x1D000`) when flashing — never erase it.
+- **Verified**: Dual-slot boot (Slot A `v0.2.24+1` / `137217`), Page 29 factory MAC (`0x1D000`), **`DIO12` pairing button**, **`DIO3` reed/hall switch** (magnet open/close), pairing and secured link.
+- **Open**:
+  1. **Battery ADC pin not wired yet**: `AON_BATMON` reports boosted `VDDS` (`raw = 114` / `3.56 V`, `100%`), whereas the single AAA measured **`1.344 V`** on a multimeter (stock firmware reported `raw = 42` -> `1.3125 V`, 1 LSB away). Trace the battery-sense ADC DIO from the stock `contact_v2/77BD514D` dump and configure `BOARD_BATTERY_ADC_DIO` / `BOARD_BATTERY_ADC_INPUT`.
+  2. Decide `MODE_CONF` (`DCDC_RECHARGE = 1` as stock, vs `0`) and default `txPower` (`+12` vs `+14 dBm`) on a single 1.5 V AAA boost rail.
+  3. Preserve Page 29 (`0x1D000`) when flashing — never erase it.

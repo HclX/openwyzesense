@@ -39,8 +39,7 @@ Unplug the 2×AAA battery header before probing: **`C`** (TCKC), **`M`** (TMSC),
 
 ## Bench Status (`77BD52EE`)
 
-- **Verified**: `DIO11` LED, `DIO8` `W216B` PIR enable, `DIO9`/`DIO10` motion detection, `DIO5` button (short + long press), Page 29 factory MAC (`0x1D000`), pairing and secured link.
+- **Verified**: `DIO11` LED, `DIO8` `W216B` PIR enable, `DIO9`/`DIO10` motion detection (via `sensor_pir` + TX blanking, stable after OTA `v0.2.24+1` / `137217`), `DIO5` button (short + long press), Page 29 factory MAC (`0x1D000`), pairing and secured link, and **`DIO7` (`AUXIO0`) ADC battery sensing** (`raw = 86` -> `2.6875 V` / `63%`, vs `2.72 V` multimeter reading — 1 LSB of `1/32 V`, confirming 1:1 direct scaling with fixed 4.3 V reference).
 - **Open**:
-  1. Confirm `DIO7` (`AUXIO0`) ADC battery readings track actual 2×AAA voltage on hardware (stock uses `ADC[7]`, not `AON_BATMON`, because `VDDS` reads a regulated `~3.56 V`).
-  2. Measure stock `DIO12`/`DIO13` voltages for the default sensitivity mode if tuning is needed.
-  3. Preserve Page 29 (`0x1D000`) when flashing — never erase it.
+  1. Measure stock `DIO12`/`DIO13` voltages for the default sensitivity mode if tuning is needed.
+  2. Preserve Page 29 (`0x1D000`) when flashing — never erase it.
