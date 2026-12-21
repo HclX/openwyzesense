@@ -128,7 +128,7 @@ static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap
     (void)gap_us;
 #else
     sensor_app_t *a = ctx;
-    if (a->sensor.cfg.type == SENSOR_MOTION_V1) {
+    if (a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) {
         sensor_app_blank_event_input(a, PIR_TX_BLANK_MS);
     }
     radio_tx(frame, len, gap_us);
