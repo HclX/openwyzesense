@@ -20,7 +20,7 @@ static uint8_t mv_to_raw(uint32_t mv)  // the reports' battery byte: 1/32 V
     return (uint8_t)(r > 255u ? 255u : r);
 }
 
-#if !OWS_PASSIVE
+#if !OWS_PASSIVE && !(defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0)
 // After a frame: what the battery read under its load (#75, docs/design/low-battery.md).
 static void battery_loaded(sensor_app_t *a, uint32_t mv)
 {
@@ -79,9 +79,13 @@ static void read_batmon(sensor_app_t *a)
     int t = chip_temperature_c();
     a->sensor.temp_raw = (uint8_t)(t < 0 ? 0 : t > 255 ? 255 : t);
     a->idle_mv = bat_mv();
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    a->sensor.battery_raw = mv_to_raw(a->idle_mv);
+#else
     if (!a->have_loaded) {
         a->sensor.battery_raw = mv_to_raw(a->idle_mv);
     }
+#endif
 }
 
 void sensor_app_send_bat_debug(sensor_app_t *a, uint32_t delay_ms)
@@ -129,11 +133,8 @@ static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap
     }
     radio_tx(frame, len, gap_us);
 #if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
-    uint32_t tx_min = board_battery_adc_mv();
-    battery_loaded(a, tx_min);
+    // Avoid blocking 10.9 ms inside the RF TX path; ADC is sampled in read_batmon() / bat_debug.
     a->dbg_tx_count++;
-    a->dbg_tx_min_mv = (uint16_t)tx_min;
-    a->dbg_tx_post_mv = (uint16_t)tx_min;
 #else
     uint32_t tx_min = radio_tx_min_mv();
     battery_loaded(a, tx_min);
