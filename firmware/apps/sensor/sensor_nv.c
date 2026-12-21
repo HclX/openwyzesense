@@ -147,6 +147,9 @@ void sensor_app_set_type(sensor_t *s, uint8_t type)
             s->cfg.fw_version = 0x0F;
             extra = a3_climate2;
             break;
+        case SENSOR_MOTION_V2:
+            s->cfg.fw_version = 0x12;
+            break;
         case SENSOR_MOTION_V1:
             s->cfg.fw_version = 0x19;
             break;

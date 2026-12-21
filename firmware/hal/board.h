@@ -44,6 +44,9 @@ uint16_t board_tx_power(void);
 // Whether this board's CCFG forces VDDR_HH (1.95 V), which is required for +14 dBm (0xA73F).
 bool board_allows_tx_power_14dbm(void);
 
+// Optional raw battery voltage in mV from an external ADC pin (0 if the board uses AON_BATMON / VDDS).
+uint32_t board_battery_adc_mv(void);
+
 // Debugging a new board: the DIOs in mask become inputs (pull: BOARD_PULL_*); their levels (bit n: DIO n). The host
 // board: 0. Not for pins in use (the console, LEDs).
 enum { BOARD_PULL_UP, BOARD_PULL_NONE, BOARD_PULL_DOWN };

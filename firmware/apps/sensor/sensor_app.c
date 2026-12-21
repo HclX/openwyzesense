@@ -52,6 +52,15 @@ static void battery_loaded(sensor_app_t *a, uint32_t mv)
 }
 #endif
 
+static uint32_t bat_mv(void)
+{
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    return board_battery_adc_mv();
+#else
+    return chip_battery_mv();
+#endif
+}
+
 // The battery for decisions (the OTA gate): the lower of idle and the last frame's loaded reading.
 uint32_t sensor_app_battery_mv(const sensor_app_t *a)
 {
@@ -60,16 +69,16 @@ uint32_t sensor_app_battery_mv(const sensor_app_t *a)
         return a->fake_bat_mv;
     }
 #endif
-    uint32_t idle = chip_battery_mv();
+    uint32_t idle = bat_mv();
     return a->have_loaded && a->last_loaded_mv < idle ? a->last_loaded_mv : idle;
 }
 
-// Report bytes 10 / 11 from BATMON: temperature in degC, battery in 1/32 V (idle until first TX load reading).
+// Report bytes 10 / 11 from BATMON (or board ADC): temperature in degC, battery in 1/32 V.
 static void read_batmon(sensor_app_t *a)
 {
     int t = chip_temperature_c();
     a->sensor.temp_raw = (uint8_t)(t < 0 ? 0 : t > 255 ? 255 : t);
-    a->idle_mv = chip_battery_mv();
+    a->idle_mv = bat_mv();
     if (!a->have_loaded) {
         a->sensor.battery_raw = mv_to_raw(a->idle_mv);
     }
@@ -78,7 +87,7 @@ static void read_batmon(sensor_app_t *a)
 void sensor_app_send_bat_debug(sensor_app_t *a, uint32_t delay_ms)
 {
     uint8_t d[16];
-    uint32_t idle = chip_battery_mv();
+    uint32_t idle = bat_mv();
     int t = chip_temperature_c();
     uint32_t fmin = chip_flash_min_mv();
     d[0] = 0x01;  // battery profiler tag
@@ -119,11 +128,19 @@ static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap
         sensor_app_blank_event_input(a, PIR_TX_BLANK_MS);
     }
     radio_tx(frame, len, gap_us);
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    uint32_t tx_min = board_battery_adc_mv();
+    battery_loaded(a, tx_min);
+    a->dbg_tx_count++;
+    a->dbg_tx_min_mv = (uint16_t)tx_min;
+    a->dbg_tx_post_mv = (uint16_t)tx_min;
+#else
     uint32_t tx_min = radio_tx_min_mv();
     battery_loaded(a, tx_min);
     a->dbg_tx_count++;
     a->dbg_tx_min_mv = (uint16_t)tx_min;
     a->dbg_tx_post_mv = (uint16_t)chip_battery_mv();
+#endif
 #endif
 }
 

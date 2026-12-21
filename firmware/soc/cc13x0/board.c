@@ -9,7 +9,13 @@
 
 #include <ti/devices/DeviceFamily.h>
 // clang-format off: a TI include path, not a division
+#include DeviceFamily_constructPath(driverlib/aux_wuc.h)
 #include DeviceFamily_constructPath(driverlib/gpio.h)
+#include DeviceFamily_constructPath(driverlib/rom.h)
+#include DeviceFamily_constructPath(inc/hw_adi.h)
+#include DeviceFamily_constructPath(inc/hw_adi_4_aux.h)
+#include DeviceFamily_constructPath(inc/hw_aux_anaif.h)
+#include DeviceFamily_constructPath(inc/hw_aux_wuc.h)
 #include DeviceFamily_constructPath(driverlib/ioc.h)
 #include DeviceFamily_constructPath(driverlib/osc.h)
 #include DeviceFamily_constructPath(driverlib/prcm.h)
@@ -247,6 +253,9 @@ void board_init(void)
     uart_init(BOARD_UART_RX, BOARD_UART_TX);
 #endif
     input_init(input_dio, input_low, input_pull, BOARD_INPUT_EVENT_ALT_DIO, BOARD_INPUT_EVENT_ENABLE_DIO);
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    IOCPortConfigureSet((uint32_t)BOARD_BATTERY_ADC_DIO, IOC_PORT_GPIO, IOC_NO_IOPULL | IOC_INPUT_DISABLE);
+#endif
 #if BOARD_CLIMATE_SDA_DIO >= 0
     climate_init(BOARD_CLIMATE_SDA_DIO, BOARD_CLIMATE_SCL_DIO, BOARD_CLIMATE_PWR_DIO);
 #endif
@@ -354,6 +363,33 @@ uint16_t board_tx_power(void)
 bool board_allows_tx_power_14dbm(void)
 {
     return BOARD_FORCE_VDDR_HH != 0;
+}
+
+uint32_t board_battery_adc_mv(void)
+{
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    AUXWUCClockEnable(AUX_WUC_ADI_CLOCK | AUX_WUC_ANAIF_CLOCK | AUX_WUC_ADC_CLOCK);
+    HapiSelectADCCompBInput(BOARD_BATTERY_ADC_INPUT);
+    HWREGB(AUX_ADI4_BASE + ADI_O_SET + ADI_4_AUX_O_ADCREF0) = ADI_4_AUX_ADCREF0_EN_M;
+    HWREG(AUX_WUC_BASE + AUX_WUC_O_ADCCLKCTL) = AUX_WUC_ADCCLKCTL_REQ_M;
+    while (!(HWREG(AUX_WUC_BASE + AUX_WUC_O_ADCCLKCTL) & AUX_WUC_ADCCLKCTL_ACK_M)) {
+    }
+    HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL) = AUX_ANAIF_ADCCTL_START_SRC_NO_EVENT0 | AUX_ANAIF_ADCCTL_CMD_EN;
+    HWREGB(AUX_ADI4_BASE + ADI_O_SET + ADI_4_AUX_O_ADC0) =
+        (15u << ADI_4_AUX_ADC0_SMPL_CYCLE_EXP_S) | ADI_4_AUX_ADC0_EN_M | ADI_4_AUX_ADC0_RESET_N_M;
+    HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCTRIG) = AUX_ANAIF_ADCTRIG_START_M;
+    while (HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCFIFOSTAT) & AUX_ANAIF_ADCFIFOSTAT_EMPTY_M) {
+    }
+    uint32_t raw = HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCFIFO);
+    HWREGB(AUX_ADI4_BASE + ADI_O_CLR + ADI_4_AUX_O_ADC0) = ADI_4_AUX_ADC0_EN_M | ADI_4_AUX_ADC0_RESET_N_M;
+    HWREGB(AUX_ADI4_BASE + ADI_O_CLR + ADI_4_AUX_O_ADCREF0) = ADI_4_AUX_ADCREF0_EN_M;
+    HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL) = AUX_ANAIF_ADCCTL_CMD_DIS;
+    HWREG(AUX_WUC_BASE + AUX_WUC_O_ADCCLKCTL) = 0;
+    AUXWUCClockDisable(AUX_WUC_ADC_CLOCK | AUX_WUC_ANAIF_CLOCK | AUX_WUC_ADI_CLOCK);
+    return (raw * 4300u) >> 12;
+#else
+    return 0u;
+#endif
 }
 
 uint32_t boot_board(void)

@@ -15,6 +15,8 @@ ows_product(sensor-motion-v1    sensor   wyze_motion_v1   SENSOR_TYPE 0x02 SLOTS
 ows_product(sensor-contact-v1   sensor   wyze_contact_v1  SENSOR_TYPE 0x01 SLOTS)    # its MAC: the unit's CCFG
 ows_product(sensor-leak-v2      sensor   wyze_leak        SENSOR_TYPE 0x03 SLOTS)    # its MAC: Page 29 (0x1D000)
 ows_product(sensor-climate-v2   sensor   wyze_climate     SENSOR_TYPE 0x07 SLOTS)    # its MAC: Page 29 (0x1D000)
+ows_product(sensor-motion-v2    sensor   wyze_motion_v2   SENSOR_TYPE 0x0F SLOTS)    # its MAC: Page 29 (0x1D000)
+ows_product(sensor-contact-v2   sensor   wyze_contact_v2  SENSOR_TYPE 0x0E SLOTS)    # its MAC: Page 29 (0x1D000)
 
 # Tools
 ows_product(sniffer-launchpad   sniffer  launchxl_cc1310)
