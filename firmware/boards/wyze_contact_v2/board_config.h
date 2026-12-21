@@ -25,4 +25,7 @@
 #define BOARD_HAS_FACTORY_MAC         1         // 8 ASCII hex MAC at Flash Page 29 (0x1D000)
 #define BOARD_MAC_ADDR                0x1D000u
 #define BOARD_TX_POWER                0xB818u   // +12 dBm (standard VDDR; stock uses +14 dBm 0xA73F)
+#define BOARD_LOW_BAT_WARN_MV         1150      // single 1.5 V AAA (avoid default 2625 mV 3V-cell threshold)
+#define BOARD_BATTERY_ADC_DIO         10        // raw 1xAAA sense pin (stock ADC[4]; VDDS is boosted to ~3.56 V)
+#define BOARD_BATTERY_ADC_INPUT       0x0Du     // ADC_COMPB_IN_AUXIO3 (DIO10 on 5x5 RHB)
 #define BOARD_LOW_POWER               1         // single AAA cell (internally boosted): standby between events
