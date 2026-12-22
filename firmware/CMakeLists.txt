@@ -15,7 +15,7 @@ add_library(ows_common STATIC
     common/gateway/gateway.c common/gateway/gw_table.c common/gateway/gw_seclink.c common/gateway/gw_ota.c
     common/gateway/gw_rf.c common/gateway/gw_host.c
     common/sensor/sensor.c common/sensor/sensor_ota.c common/sensor/sensor_seclink.c common/sensor/sensor_pir.c
-    common/sensor/sensor_cmd.c
+    common/sensor/sensor_cmd.c common/sensor/sensor_profile.c
     common/nvstore.c common/ccfg_check.c common/boot_slot.c common/slot_hash.c common/seclink.c common/shtc3.c)
 target_include_directories(ows_common PUBLIC common common/gateway common/sensor)
 target_compile_definitions(ows_common PUBLIC OWS_MOTION_SUMMARY=$<BOOL:${OWS_MOTION_SUMMARY}>)

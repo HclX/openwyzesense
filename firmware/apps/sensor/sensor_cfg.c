@@ -7,11 +7,11 @@
 #include "chip.h"
 #include "endian.h"
 #include "input.h"
+#include "sensor_profile.h"
 
 static bool valid_sensor_type(uint8_t t)
 {
-    return t == 0 || t == SENSOR_CONTACT_V1 || t == SENSOR_MOTION_V1 || t == SENSOR_LEAK_V2 || t == SENSOR_CLIMATE_V2 ||
-           t == SENSOR_CONTACT_V2 || t == SENSOR_MOTION_V2;
+    return t == 0 || sensor_profile_find(t) != NULL;
 }
 
 static uint16_t clamp_u16(uint16_t v, uint16_t lo, uint16_t hi)

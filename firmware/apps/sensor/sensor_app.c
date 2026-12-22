@@ -12,6 +12,7 @@
 #include "endian.h"
 #include "input.h"
 #include "nv_page.h"
+#include "sensor_profile.h"
 #include "timeutil.h"
 
 static uint8_t mv_to_raw(uint32_t mv)  // the reports' battery byte: 1/32 V
@@ -142,7 +143,7 @@ static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap
     (void)gap_us;
 #else
     sensor_app_t *a = ctx;
-    if (a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) {
+    if (sensor_profile(a->sensor.cfg.type)->flags & SENSOR_PROF_TX_BLANK) {
         sensor_app_blank_event_input(a, PIR_TX_BLANK_MS);
     }
 #if BOARD_HAS_BAT_ADC
@@ -197,7 +198,7 @@ static void on_joined(void *ctx, bool ok)
     if (ok) {
         sensor_app_led_blink(a, LED_BLINK_MS, 3);
 #if BOARD_HAS_CLIMATE
-        if (climate_present() && s->cfg.type == SENSOR_CLIMATE_V2 && !a->climate_sampling) {
+        if (climate_present() && sensor_profile(s->cfg.type)->kind == SENSOR_KIND_CLIMATE && !a->climate_sampling) {
             a->climate_at = a->now_ms + CLIMATE_SAMPLE_MS;
         }
 #endif
@@ -280,7 +281,7 @@ void sensor_app_init(sensor_app_t *a)
     }
 #if BOARD_HAS_EVENT
     sensor_app_sync_probe_input(a);
-    if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+    if (sensor_profile(a->sensor.cfg.type)->kind == SENSOR_KIND_LEAK) {
         sensor_app_sync_leak_fields(a);
     } else {
         // A PIR pin high at the start is no motion yet: sensor_pir() reports it, and its end, from the next edge

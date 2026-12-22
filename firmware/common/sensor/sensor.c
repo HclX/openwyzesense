@@ -9,6 +9,7 @@
 #include "mac154.h"
 #include "ota.h"
 #include "seclink.h"
+#include "sensor_profile.h"
 #include "timeutil.h"
 #include "wyze_app.h"
 
@@ -33,11 +34,6 @@
 #define CLIMATE_DELTA_CENTI 50              // E8 when temperature moves 0.5 degC ...
 #define CLIMATE_DELTA_HUM   3               // ... or humidity 3 % from the last E8 sent
 
-static bool is_v2_contact_or_motion(uint8_t type)
-{
-    return type == SENSOR_CONTACT_V2 || type == SENSOR_MOTION_V2;
-}
-
 static bool is_joining(const sensor_t *s)
 {
     return s->state == SENSOR_SCANNING || s->state == SENSOR_ASSOCIATING || s->state == SENSOR_HANDSHAKE;
@@ -54,7 +50,7 @@ uint32_t sensor_heartbeat_ms(const sensor_t *s)
         return s->cfg.heartbeat_ms;
     }
     // v1 contact: not in the logs; assumed like v1 motion
-    return s->cfg.type == SENSOR_MOTION_V1 || s->cfg.type == SENSOR_CONTACT_V1 ? HEARTBEAT_V1_MS : HEARTBEAT_MS;
+    return (sensor_profile(s->cfg.type)->flags & SENSOR_PROF_V1_TIMING) ? HEARTBEAT_V1_MS : HEARTBEAT_MS;
 }
 
 void sensor_init(sensor_t *s, const sensor_config_t *cfg, const sensor_io_t *io)
@@ -295,7 +291,7 @@ void sensor_queue_report(sensor_t *s, uint8_t msg, uint32_t now)
         q->data[1] = 0;
         q->data[2] = 0;
     }
-    if (msg != APP_STATUS) {
+    if (msg != APP_STATUS && sensor_profile(s->cfg.type)->sl_cooldown_m > 0) {
         sensor_sl_expedite_event(s, now);
     }
     if (s->state == SENSOR_JOINED) {
@@ -349,7 +345,7 @@ void sensor_join(sensor_t *s, uint32_t now)
 {
     // the counter restarts at a join for the v2 contact (3 captured joins) and v1 motion (1); climate continues
     // it (2); others: not captured (FACTS.md §4)
-    if (s->cfg.type == SENSOR_CONTACT_V2 || s->cfg.type == SENSOR_MOTION_V1) {
+    if (sensor_profile(s->cfg.type)->flags & SENSOR_PROF_RESET_CTR) {
         s->counter = 0;
     }
     memset(&s->ota, 0, sizeof s->ota);
@@ -457,16 +453,17 @@ static void join_done(sensor_t *s, bool ok, uint32_t now)
         return;
     }
     // first reports, as the stock sensors send them: v2 contact/motion A2 then A1; leak EA then A1; climate A1 then E8
-    if (s->cfg.type == SENSOR_CLIMATE_V2) {
+    const sensor_profile_t *prof = sensor_profile(s->cfg.type);
+    if (prof->kind == SENSOR_KIND_CLIMATE) {
         sensor_queue_report(s, APP_STATUS, now);
         sensor_queue_report(s, APP_CLIMATE, now);
         if (s->climate[0] || s->climate[1] || s->climate[2]) {
             s->sent_climate = true;
         }
     } else {
-        if (s->cfg.type == SENSOR_LEAK_V2) {
+        if (prof->kind == SENSOR_KIND_LEAK) {
             sensor_queue_report(s, APP_ALARM2, now);
-        } else if (is_v2_contact_or_motion(s->cfg.type)) {
+        } else if (prof->flags & SENSOR_PROF_JOIN_REPORT) {
             sensor_queue_report(s, APP_EVENT, now);
         }
         sensor_queue_report(s, APP_STATUS, now);
@@ -540,7 +537,7 @@ static void on_ack_data(sensor_t *s, const mac_frame_t *m, uint32_t now)
         if (msg == APP_STATUS) {  // after A1: poll for the time / for commands
             s->next_heartbeat = now + sensor_heartbeat_ms(s);
             // the stock v2 sensors poll on for a B0; our gateway sends them none, and says so when it has something
-            bool many = s->check_in || (is_v2_contact_or_motion(s->cfg.type) && !s->gw_ours);
+            bool many = s->check_in || ((sensor_profile(s->cfg.type)->flags & SENSOR_PROF_JOIN_REPORT) && !s->gw_ours);
             s->check_in = false;
             s->polls_left = many ? JOIN_POLLS : 1;
             sensor_schedule(s, ACT_POLL, now + (many ? 560u : 800u));
@@ -1009,7 +1006,7 @@ void sensor_tick(sensor_t *s, uint32_t now)
             s->unsynced = 0;  // nothing measured yet: the first sample goes anyway
         }
         sensor_queue_report(s, s->unsynced ? state_report(s) : APP_STATUS, now);
-        uint8_t period = (s->cfg.type == SENSOR_MOTION_V1 || s->cfg.type == SENSOR_CONTACT_V1) ? 6 : 12;
+        uint8_t period = (sensor_profile(s->cfg.type)->flags & SENSOR_PROF_V1_TIMING) ? 6 : 12;
         if (s->gw_ours && !s->low_battery && s->stock_b0_streak < 3 && ++s->heartbeat_info_count >= period) {
             s->heartbeat_info_count = 0;
             sensor_request_ows_info(s, 1500, now);

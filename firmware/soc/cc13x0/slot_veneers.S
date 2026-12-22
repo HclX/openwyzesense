@@ -139,8 +139,12 @@ __wrap_\sym:
     /* --- Slot 85: Zone 3 (Hot-Core) entry point called from Zone 2 (#205) --- */
     VENEER sensor_app_ota_bat_low
 
-    /* --- Slots 86..95 (10 reserved slots = 40 B, total 96 slots = 384 B): append future cross-zone veneers here --- */
-    .rept 10
+    /* --- Slots 86..87: Zone 3 sensor_profile table helpers (#197) --- */
+    VENEER sensor_profile_find
+    VENEER sensor_profile
+
+    /* --- Slots 88..95 (8 reserved slots = 32 B, total 96 slots = 384 B): append future cross-zone veneers here --- */
+    .rept 8
     VENEER_UNUSED
     .endr
 

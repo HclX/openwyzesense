@@ -1,6 +1,8 @@
 // Sensor inputs: debounce, button short/long press, PIR blanking, leak probe/pulsing, and SHTC3 climate sampling.
 #include "sensor_app_internal.h"
 
+#include "sensor_profile.h"
+
 #include "chip.h"
 #include "climate.h"
 #include "input.h"
@@ -57,7 +59,7 @@ void sensor_app_apply_event_cfg(sensor_app_t *a)
         a->in[INPUT_EVENT].level = v;
         a->in[INPUT_EVENT].seen = v;
         a->in[INPUT_EVENT].since = a->now_ms;
-        if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+        if (sensor_profile(a->sensor.cfg.type)->kind == SENSOR_KIND_LEAK) {
             sensor_app_sync_leak_fields(a);
         } else {
             a->sensor.state_byte = v;
@@ -213,7 +215,7 @@ void sensor_app_unblank_if_due(sensor_app_t *a)
         }  // else still high: level stays low, so sensor_app_poll_inputs() reports the rise
         in->seen = v;
         in->since = a->now_ms;
-        if ((a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) && !v) {
+        if ((sensor_profile(a->sensor.cfg.type)->flags & SENSOR_PROF_TX_BLANK) && !v) {
             // Clear pir.pin_high if a short PIR pulse already ended while blanked after TX.
             sensor_pir(&a->sensor, false, a->now_ms);
         }
@@ -241,16 +243,17 @@ static void report_leak_state(sensor_app_t *a)
 static void on_input(sensor_app_t *a, int input, bool level)
 {
     sensor_console_input(input, level);
+    const sensor_profile_t *prof = sensor_profile(a->sensor.cfg.type);
 #if BOARD_HAS_PROBE
     if (input == INPUT_PROBE_PRESENT) {
         sensor_app_sync_probe_input(a);
-        if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+        if (prof->kind == SENSOR_KIND_LEAK) {
             report_leak_state(a);
         }
         return;
     }
     if (input == INPUT_PROBE_EVENT) {
-        if (a->sensor.cfg.type == SENSOR_LEAK_V2 &&
+        if (prof->kind == SENSOR_KIND_LEAK &&
             (!input_present(INPUT_PROBE_PRESENT) || a->in[INPUT_PROBE_PRESENT].level)) {
             report_leak_state(a);
         }
@@ -259,10 +262,10 @@ static void on_input(sensor_app_t *a, int input, bool level)
 #endif
 #if BOARD_HAS_EVENT
     if (input == INPUT_EVENT) {
-        if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
+        if (prof->kind == SENSOR_KIND_LEAK) {
             report_leak_state(a);
         } else if (a->sensor.state == SENSOR_JOINED) {
-            if (a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) {
+            if (prof->kind == SENSOR_KIND_MOTION) {
                 sensor_pir(&a->sensor, level, a->now_ms);
             } else {
                 sensor_event(&a->sensor, level, a->now_ms);
@@ -367,8 +370,8 @@ bool sensor_app_climate_want_sample(const sensor_app_t *a)
 {
 #if BOARD_HAS_CLIMATE
     return climate_present() &&
-           (a->climate_print_next ||
-            (a->sensor.cfg.type == SENSOR_CLIMATE_V2 && (a->sensor.state == SENSOR_JOINED || !a->climate_have_sample)));
+           (a->climate_print_next || (sensor_profile(a->sensor.cfg.type)->kind == SENSOR_KIND_CLIMATE &&
+                                      (a->sensor.state == SENSOR_JOINED || !a->climate_have_sample)));
 #else
     (void)a;
     return false;
@@ -399,7 +402,7 @@ void sensor_app_climate_step(sensor_app_t *a)
             return;
         }
         a->climate_have_sample = true;
-        if (s->cfg.type == SENSOR_CLIMATE_V2) {
+        if (sensor_profile(s->cfg.type)->kind == SENSOR_KIND_CLIMATE) {
             if (s->state == SENSOR_JOINED) {
                 sensor_climate_sample(s, cc, hum, a->now_ms);
             } else {

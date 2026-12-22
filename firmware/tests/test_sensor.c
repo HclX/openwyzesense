@@ -14,6 +14,7 @@
 #include "ota.h"
 #include "seclink.h"
 #include "sensor.h"
+#include "sensor_profile.h"
 #include "shtc3.h"
 #include "wyze_app.h"
 
@@ -1195,6 +1196,51 @@ static void test_resync_without_end(void)
     CHECK(!s.sl.session && s.sl.retry_at == t + 7200000u);
 }
 
+static void test_sensor_profile_and_motion_backoff(void)
+{
+    CHECK(sensor_profile_find(0xFF) == NULL);
+    CHECK(sensor_profile(0xFF)->type == SENSOR_CONTACT_V1);
+
+    // Policy check across all 6 supported types.
+    const uint8_t fast_types[] = {SENSOR_CONTACT_V1, SENSOR_CONTACT_V2, SENSOR_LEAK_V2};
+    for (size_t i = 0; i < sizeof fast_types; i++) {
+        const sensor_profile_t *p = sensor_profile_find(fast_types[i]);
+        CHECK(p != NULL && p->sl_cooldown_m == 1);
+    }
+    const uint8_t slow_types[] = {SENSOR_MOTION_V1, SENSOR_MOTION_V2, SENSOR_CLIMATE_V2};
+    for (size_t i = 0; i < sizeof slow_types; i++) {
+        const sensor_profile_t *p = sensor_profile_find(slow_types[i]);
+        CHECK(p != NULL && p->sl_cooldown_m == 0);
+    }
+
+    // Motion PIR edges during an offline 30-min backoff must NOT pull retry_at forward.
+    sensor_t s;
+    sensor_config_t cfg = {.type = SENSOR_MOTION_V1, .fw_version = 0x19};
+    memcpy(cfg.mac, "778C2962", 8);
+    sensor_io_t io = {.tx = on_tx};
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, 1000);
+    s.gw_ours = true;
+    s.gw_features = A6_OURS_SECURE;
+    s.sl.have_key = true;
+    memset(s.sl.key, 0x5A, sizeof s.sl.key);
+    uint32_t t = 10000u;
+    for (int i = 0; i < 6; i++) {
+        sensor_sl_failed(&s, t);
+        t = s.sl.retry_at;
+    }
+    uint32_t expected_retry = t;
+    CHECK(expected_retry > 10000u + 1800000u);
+    n_sent = 0;
+    sensor_pir(&s, true, t - 1200000u);  // 10 min after failure, 20 min before retry_at
+    CHECK(s.sl.retry_at == expected_retry);
+    CHECK(!s.sl.event_expedited);
+    sensor_tick(&s, t - 1200000u);
+    CHECK(n_sent == 0);
+    sensor_tick(&s, expected_retry);
+    CHECK(s.sl.hello_sent && n_sent == 1);
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -1238,6 +1284,7 @@ int main(int argc, char **argv)
     test_queue_keeps_the_event();
     test_pending_without_end();
     test_resync_without_end();
+    test_sensor_profile_and_motion_backoff();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {
