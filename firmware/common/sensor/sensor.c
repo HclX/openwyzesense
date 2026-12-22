@@ -562,11 +562,13 @@ bool sensor_on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
                 return false;
             }
             s->clock_ms = ows_get_be48(pt + 3);
-            if (n >= 10 && pt[9]) {  // stock motion_v1 (0x406c): B0[9] is PIR clear timeout in seconds (0x28 = 40 s)
+            uint16_t feats = 0;
+            bool ours = app_is_ours(pt, n, &feats);
+            // OWS gateways keep B0[9]=0x28 for legacy stock sensors; only stock gateways override OWS PIR_CLEAR_MS.
+            if (!ours && n >= 10 && pt[9]) {
                 s->pir.clear_ms = (uint32_t)pt[9] * 1000u;
             }
-            uint16_t feats = 0;
-            if (app_is_ours(pt, n, &feats)) {
+            if (ours) {
                 s->stock_b0_streak = 0;
                 bool newly_ours = !s->gw_ours;
                 s->gw_ours = true;

@@ -562,7 +562,7 @@ static void test_motion_v1_pir(void)
     sensor_restore(&s, 0x65FE, 0x0F0F, 0x0002, 5, 1000);
     n_sent = 0;
 
-    // 1. Single PIR pulse at t=1000 ms (pin goes low at 1100 ms): A2(1) immediately, clears A2(0) at +40 s (41000 ms).
+    // 1. Single PIR pulse at t=1000 ms (pin goes low at 1100 ms): A2(1) immediately, clears A2(0) at +300 s (301000 ms).
     uint32_t now = 1000;
     sensor_pir(&s, true, now);
     sensor_tick(&s, now);
@@ -571,17 +571,25 @@ static void test_motion_v1_pir(void)
     CHECK(pt[0] == APP_EVENT && pt[9] == SENSOR_MOTION_V1 && pt[14] == 1);
     ack_last_tx(&s, now + 5);
     sensor_pir(&s, false, now + 100);
-    CHECK(run(&s, &now, 40990) == 0 && s.pir.active);
-    CHECK(sensor_next_event(&s, now) == 41000);
-    CHECK(run(&s, &now, 41020) == 1 && !s.pir.active);
+#if OWS_MOTION_SUMMARY
+    for (uint32_t ms = 121020; ms <= 241020; ms += 120000) {
+        CHECK(run(&s, &now, ms) == 1 && s.pir.active);
+        decrypt_last(pt, &n);
+        CHECK(pt[0] == APP_MOTION_SUMMARY);
+        ack_last_tx(&s, now);
+    }
+#endif
+    CHECK(run(&s, &now, 300990) == 0 && s.pir.active);
+    CHECK(sensor_next_event(&s, now) == 301000);
+    CHECK(run(&s, &now, 301020) == 1 && !s.pir.active);
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_EVENT && pt[14] == 0 && s.counter == 7);
     ack_last_tx(&s, now);
     CHECK(sensor_next_event(&s, now) == s.next_heartbeat);
 
     // 2. Saturating 300 pulses in bucket 0 + retriggering pulses at +35 s, +70 s, +105 s:
-    //    0xAB summary at +120 s (still active!), clears 40 s after +105 s pulse (+145 s).
-    uint32_t t0 = 200000;
+    //    optional 0xAB summary at +120 s (still active!), clears 300 s after +105 s pulse (+405 s).
+    uint32_t t0 = 500000;
     now = t0;
     for (int i = 0; i < 300; i++) {
         sensor_pir(&s, true, t0 + (uint32_t)i);
@@ -603,23 +611,36 @@ static void test_motion_v1_pir(void)
     CHECK(pt[0] == APP_MOTION_SUMMARY && !memcmp(pt + 1, "777A9A46", 8) && pt[9] == SENSOR_MOTION_V1);
     CHECK(pt[10] == 255 && pt[10 + 3] == 1 && pt[10 + 7] == 1 && pt[10 + 10] == 1 && pt[22] == 0x01);
     ack_last_tx(&s, now);
+    for (uint32_t ms = 240020; ms <= 360020; ms += 120000) {
+        CHECK(run(&s, &now, t0 + ms) == 1 && s.pir.active);
+        decrypt_last(pt, &n);
+        CHECK(pt[0] == APP_MOTION_SUMMARY);
+        ack_last_tx(&s, now);
+    }
 #else
     CHECK(run(&s, &now, t0 + 120020) == 0 && s.pir.active);  // OWS_MOTION_SUMMARY=OFF: silent at +120 s
 #endif
-    CHECK(run(&s, &now, t0 + 144990) == 0 && s.pir.active);
-    CHECK(run(&s, &now, t0 + 145020) == 1 && !s.pir.active);  // clears 40 s after +105 s pulse
+    CHECK(run(&s, &now, t0 + 404990) == 0 && s.pir.active);
+    CHECK(run(&s, &now, t0 + 405020) == 1 && !s.pir.active);  // clears 300 s after +105 s pulse
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_EVENT && pt[14] == 0);
     ack_last_tx(&s, now);
 
-    // 3. B0[9] updates the PIR clear timeout dynamically (e.g. 60 s).
-    uint8_t b0_pt[16] = {APP_TIME_SYNC, 0, 0, 0, 0, 0, 0, 0x10, 0x00, 60};
+    // 3. An OWS gateway's B0[9]=0x28 (legacy stock default) must NOT override OWS PIR_CLEAR_MS;
+    //    a stock gateway's B0[9] (e.g. 60 s) still overrides it.
+    uint8_t ow_b0_pt[16];
+    size_t ow_n = app_mark_ours(ow_b0_pt, app_build_time_sync(ow_b0_pt, 0x1000ull), A6_OURS_OTA);
     uint8_t ct[16], f[32];
+    aes128_ecb_encrypt(app_key, ow_b0_pt, ct, ow_n);
+    size_t flen = mac_build_data(f, 0x42, 0x65FE, 0x0002, 0x0F0F, ct, ow_n, false);
+    sensor_rx(&s, f, flen, now);
+    CHECK(s.pir.clear_ms == 0u);
+    uint8_t b0_pt[16] = {APP_TIME_SYNC, 0, 0, 0, 0, 0, 0, 0x10, 0x00, 60};
     aes128_ecb_encrypt(app_key, b0_pt, ct, 16);
-    size_t flen = mac_build_data(f, 0x42, 0x65FE, 0x0002, 0x0F0F, ct, 16, false);
+    flen = mac_build_data(f, 0x42, 0x65FE, 0x0002, 0x0F0F, ct, 16, false);
     sensor_rx(&s, f, flen, now);
     CHECK(s.pir.clear_ms == 60000u);
-    uint32_t t1 = 400000;
+    uint32_t t1 = 1000000;
     now = t1;
     sensor_pir(&s, true, now);
     sensor_tick(&s, now);

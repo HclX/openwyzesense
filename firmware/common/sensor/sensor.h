@@ -163,7 +163,7 @@ typedef struct {
         uint16_t old_pan, old_coord, old_short;
         uint16_t new_pan, new_coord, new_short;
     } net_mig;
-    struct {  // SENSOR_MOTION_V1 PIR: 12 x 10 s pulse buckets (0xAB) + retriggerable clear (default 40 s, B0[9])
+    struct {  // Motion sensor PIR: optional 12 x 10 s buckets (0xAB) + retriggerable clear (default 5 min, stock B0[9])
         bool active;
         bool pin_high;
         uint8_t idx;
@@ -173,7 +173,7 @@ typedef struct {
         uint32_t bucket_at;
         uint32_t summary_at;
         uint32_t clear_at;
-        uint32_t clear_ms;  // 0: default PIR_CLEAR_MS (40 s), else B0[9] * 1000
+        uint32_t clear_ms;  // 0: default PIR_CLEAR_MS (5 min), else stock gateway B0[9] * 1000
     } pir;
     // OTA build stability (#183): append new fields at the end (checked by tools/slot_layout_check.py).
 } sensor_t;
@@ -190,7 +190,7 @@ void sensor_leave(sensor_t *s);
 void sensor_restore(sensor_t *s, uint16_t pan, uint16_t coord, uint16_t short_addr, uint16_t counter, uint32_t now_ms);
 
 // Reports. sensor_event: contact open / motion active (A2); sensor_pir: v1 motion PIR pulse (A2=1 on trigger,
-// 12 x 10 s buckets -> 0xAB summary, retriggerable clear -> A2=0, default 40 s or B0[9]); sensor_leak: leak state
+// 12 x 10 s buckets -> optional 0xAB summary, retriggerable clear -> A2=0, default 5 min or stock B0[9]); sensor_leak: leak state
 // (EA subtype 0x12: wet, probe_wet, probe_available); sensor_climate: E8; sensor_status: A1.
 void sensor_event(sensor_t *s, bool active, uint32_t now_ms);
 void sensor_pir(sensor_t *s, bool active, uint32_t now_ms);
