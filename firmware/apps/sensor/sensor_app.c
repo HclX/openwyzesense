@@ -365,18 +365,18 @@ static void bat_debug_step(sensor_app_t *a, uint32_t bat_dbg_ms)
 static void rx_watchdog_and_radio_power(sensor_app_t *a)
 {
     sensor_t *s = &a->sensor;
-    if (sensor_listening(s)) {
+    bool listening = sensor_listening(s);
+    if (listening) {
         if (!a->rx_active) {
             a->rx_active = true;
             a->rx_on_since_ms = a->now_ms;
         } else if (board_battery() && (uint32_t)(a->now_ms - a->rx_on_since_ms) >= MAX_RX_ON_MS) {
             sensor_abort_rx(s, a->now_ms);
-            a->rx_active = false;
+            listening = false;
         }
-    } else {
-        a->rx_active = false;
     }
-    if (sensor_listening(s)) {
+    a->rx_active = listening;
+    if (listening) {
         radio_rx_start();
     } else {
         radio_rx_stop();
@@ -428,7 +428,9 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (long_wait < input_wait) {
         input_wait = long_wait;
     }
+#if BOARD_HAS_CLIMATE
     sensor_app_climate_step(a);
+#endif
 
     uint32_t bat_dbg_ms = sensor_app_eff_bat_debug_ms(a);
     bat_debug_step(a, bat_dbg_ms);
@@ -470,9 +472,11 @@ uint32_t sensor_app_step(sensor_app_t *a)
         time_min_wait(&wait, a->now_ms, a->event_pulse_at);
     }
 #endif
+#if BOARD_HAS_CLIMATE
     if (a->climate_sampling || sensor_app_climate_want_sample(a)) {
         time_min_wait(&wait, a->now_ms, a->climate_at);
     }
+#endif
     if (bat_dbg_ms && s->state == SENSOR_JOINED) {
         time_min_wait(&wait, a->now_ms, a->next_bat_debug_ms);
     }

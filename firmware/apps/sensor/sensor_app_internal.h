@@ -75,14 +75,14 @@
 
 #define CHIP_FLASH_MIN_MV 1800u  // CC1310 silicon flash erase/write floor on VDDS (backstop on boosted boards)
 
-#define CLIMATE_SAMPLE_MS     27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
-#define PIR_TX_BLANK_MS       2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX
-#define MAX_DEBOUNCE_MS       5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
-#define MIN_PULSE_MS          500u    // minimum periodic front-end enable (DIO7) sampling period
-#define MAX_PULSE_MS          60000u
-#define LEAK_PULSE_SETTLE_MS  10u     // settle delay after raising DIO7 before sampling leak/probe pins
-#define MIN_HEARTBEAT_SEC     30u     // minimum runtime heartbeat override (30 s)
-#define MAX_HEARTBEAT_SEC     18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
+#define CLIMATE_SAMPLE_MS    27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
+#define PIR_TX_BLANK_MS      2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX
+#define MAX_DEBOUNCE_MS      5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
+#define MIN_PULSE_MS         500u    // minimum periodic front-end enable (DIO7) sampling period
+#define MAX_PULSE_MS         60000u
+#define LEAK_PULSE_SETTLE_MS 10u     // settle delay after raising DIO7 before sampling leak/probe pins
+#define MIN_HEARTBEAT_SEC    30u     // minimum runtime heartbeat override (30 s)
+#define MAX_HEARTBEAT_SEC    18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
 #ifndef BOARD_MIN_LOW_BAT_WARN_MV
 #define BOARD_MIN_LOW_BAT_WARN_MV 1700u  // configurable floor for experiments; default stays LOW_BAT_WARN_MV
 #endif
@@ -91,8 +91,8 @@
 #ifndef BOARD_MIN_OTA_MIN_MV
 #define BOARD_MIN_OTA_MIN_MV 1700u  // configurable floor (below CC1310 1.8 V spec, test-only); default OTA_MIN_MV
 #endif
-#define MIN_OTA_MIN_MV BOARD_MIN_OTA_MIN_MV
-#define MAX_OTA_MIN_MV 3000u
+#define MIN_OTA_MIN_MV        BOARD_MIN_OTA_MIN_MV
+#define MAX_OTA_MIN_MV        3000u
 #define MIN_BAT_DEBUG_SEC     30u
 #define MAX_BAT_DEBUG_SEC     3600u
 #define MAX_BAT_DEBUG_BACK_MS 3600000u  // max offline backoff (1 h) for 0xC5 bat_debug
@@ -112,7 +112,8 @@
 #define OTA_MIN_MV BOARD_OTA_MIN_MV
 #endif
 #ifndef BOARD_OTA_BAT_HYSTERESIS_MV
-#define BOARD_OTA_BAT_HYSTERESIS_MV 150u  // after a battery defer, require OTA_MIN_MV + hysteresis before resuming (#134)
+#define BOARD_OTA_BAT_HYSTERESIS_MV \
+    150u  // after a battery defer, require OTA_MIN_MV + hysteresis before resuming (#134)
 #endif
 #define OTA_BAT_HYSTERESIS_MV BOARD_OTA_BAT_HYSTERESIS_MV
 
