@@ -67,17 +67,31 @@
 #define BOARD_HAS_PULSE BOARD_HAS_PROBE
 #endif
 
-#define CLIMATE_SAMPLE_MS     27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
-#define PIR_TX_BLANK_MS       2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX
-#define MAX_DEBOUNCE_MS       5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
-#define MIN_PULSE_MS          500u    // minimum periodic front-end enable (DIO7) sampling period
-#define MAX_PULSE_MS          60000u
-#define LEAK_PULSE_SETTLE_MS  10u     // settle delay after raising DIO7 before sampling leak/probe pins
-#define MIN_HEARTBEAT_SEC     30u     // minimum runtime heartbeat override (30 s)
-#define MAX_HEARTBEAT_SEC     18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
-#define MIN_LOW_BAT_WARN_MV   1700u   // configurable floor for experiments; default stays LOW_BAT_WARN_MV
-#define MAX_LOW_BAT_WARN_MV   3200u
-#define MIN_OTA_MIN_MV        1700u  // configurable floor (below CC1310 1.8 V spec, test-only); default OTA_MIN_MV
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+#define BOARD_HAS_BAT_ADC 1
+#else
+#define BOARD_HAS_BAT_ADC 0
+#endif
+
+#define CHIP_FLASH_MIN_MV 1800u  // CC1310 silicon flash erase/write floor on VDDS (backstop on boosted boards)
+
+#define CLIMATE_SAMPLE_MS    27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
+#define PIR_TX_BLANK_MS      2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX
+#define MAX_DEBOUNCE_MS      5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
+#define MIN_PULSE_MS         500u    // minimum periodic front-end enable (DIO7) sampling period
+#define MAX_PULSE_MS         60000u
+#define LEAK_PULSE_SETTLE_MS 10u     // settle delay after raising DIO7 before sampling leak/probe pins
+#define MIN_HEARTBEAT_SEC    30u     // minimum runtime heartbeat override (30 s)
+#define MAX_HEARTBEAT_SEC    18000u  // 5 h max: strictly below 6 h GW_DOWNLINK_MS so commands never starve
+#ifndef BOARD_MIN_LOW_BAT_WARN_MV
+#define BOARD_MIN_LOW_BAT_WARN_MV 1700u  // configurable floor for experiments; default stays LOW_BAT_WARN_MV
+#endif
+#define MIN_LOW_BAT_WARN_MV BOARD_MIN_LOW_BAT_WARN_MV
+#define MAX_LOW_BAT_WARN_MV 3200u
+#ifndef BOARD_MIN_OTA_MIN_MV
+#define BOARD_MIN_OTA_MIN_MV 1700u  // configurable floor (below CC1310 1.8 V spec, test-only); default OTA_MIN_MV
+#endif
+#define MIN_OTA_MIN_MV        BOARD_MIN_OTA_MIN_MV
 #define MAX_OTA_MIN_MV        3000u
 #define MIN_BAT_DEBUG_SEC     30u
 #define MAX_BAT_DEBUG_SEC     3600u
@@ -91,18 +105,27 @@
 #define OTA_WINDOW_MS         (5u * 60 * 1000)
 #define OTA_POLL_EVERY_MS     10000u  // in the window: an update staged after the press is still found within this
 
-#ifndef OTA_MIN_MV
-#define OTA_MIN_MV \
-    1800u  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX loaded min)
+#ifndef BOARD_OTA_MIN_MV
+#define BOARD_OTA_MIN_MV 1800u  // no flash erase / write below this (CC1310 flash min is 1.8 V; battery_mv() is TX min)
 #endif
-#define OTA_BAT_HYSTERESIS_MV 150u  // after a battery defer, require OTA_MIN_MV + 150 mV before resuming (#134)
+#ifndef OTA_MIN_MV
+#define OTA_MIN_MV BOARD_OTA_MIN_MV
+#endif
+#ifndef BOARD_OTA_BAT_HYSTERESIS_MV
+#define BOARD_OTA_BAT_HYSTERESIS_MV \
+    150u  // after a battery defer, require OTA_MIN_MV + hysteresis before resuming (#134)
+#endif
+#define OTA_BAT_HYSTERESIS_MV BOARD_OTA_BAT_HYSTERESIS_MV
 
 #ifndef BOARD_LOW_BAT_WARN_MV
 #define BOARD_LOW_BAT_WARN_MV 2625u  // stock 0x54: loaded readings below this, LOW_BAT_STREAK in a row, set the flag
 #endif
-#define LOW_BAT_WARN_MV  BOARD_LOW_BAT_WARN_MV
-#define LOW_BAT_STREAK   3u
-#define LOW_BAT_CLEAR_MV 2800u   // a loaded reading at or above this clears it (a new cell; stock latches it forever)
+#define LOW_BAT_WARN_MV BOARD_LOW_BAT_WARN_MV
+#define LOW_BAT_STREAK  3u
+#ifndef BOARD_LOW_BAT_CLEAR_MV
+#define BOARD_LOW_BAT_CLEAR_MV 2800u  // a loaded reading at or above this clears it (a new cell; stock latches forever)
+#endif
+#define LOW_BAT_CLEAR_MV BOARD_LOW_BAT_CLEAR_MV
 #define LOADED_WINDOW_MS 10000u  // frames this close are one exchange: its lowest reading is the one reported
 
 // Persistent items in Page 30 OWNV:
@@ -116,6 +139,18 @@
 
 // Core app helpers (sensor_app.c)
 uint32_t sensor_app_battery_mv(const sensor_app_t *a);
+#if BOARD_HAS_BAT_ADC
+uint32_t chip_battery_mv(void);  // already declared in chip.h; kept explicit for inline guard below
+#endif
+static inline uint32_t sensor_app_rail_mv_if_low(void)
+{
+#if BOARD_HAS_BAT_ADC
+    uint32_t v = chip_battery_mv();
+    return v < CHIP_FLASH_MIN_MV ? v : 0u;
+#else
+    return 0u;
+#endif
+}
 void sensor_app_led_blink(sensor_app_t *a, uint16_t half_ms, uint8_t count);
 void sensor_app_join(sensor_app_t *a);
 void sensor_app_send_bat_debug(sensor_app_t *a, uint32_t delay_ms);

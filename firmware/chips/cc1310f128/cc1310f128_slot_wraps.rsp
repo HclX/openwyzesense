@@ -33,6 +33,7 @@
 -Wl,--wrap=sensor_set_heartbeat_ms
 -Wl,--wrap=sensor_status
 -Wl,--wrap=sensor_app_apply_event_cfg
+-Wl,--wrap=board_battery_adc_mv
 -Wl,--wrap=sensor_app_apply_tx_power
 -Wl,--wrap=sensor_app_blank_event_input
 -Wl,--wrap=sensor_app_check_long_press

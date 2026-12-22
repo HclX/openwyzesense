@@ -61,7 +61,7 @@ uint32_t sensor_app_eff_low_bat_warn_mv(const sensor_app_t *a)
 
 uint32_t sensor_app_eff_low_bat_clear_mv(const sensor_app_t *a)
 {
-    return a->low_bat_warn_mv ? (uint32_t)a->low_bat_warn_mv + 150u : (uint32_t)LOW_BAT_CLEAR_MV;
+    return a->low_bat_warn_mv ? (uint32_t)a->low_bat_warn_mv + OTA_BAT_HYSTERESIS_MV : (uint32_t)LOW_BAT_CLEAR_MV;
 }
 
 uint32_t sensor_app_eff_ota_min_mv(const sensor_app_t *a)
@@ -146,6 +146,9 @@ void sensor_app_set_type(sensor_t *s, uint8_t type)
         case SENSOR_CLIMATE_V2:
             s->cfg.fw_version = 0x0F;
             extra = a3_climate2;
+            break;
+        case SENSOR_MOTION_V2:
+            s->cfg.fw_version = 0x12;
             break;
         case SENSOR_MOTION_V1:
             s->cfg.fw_version = 0x19;

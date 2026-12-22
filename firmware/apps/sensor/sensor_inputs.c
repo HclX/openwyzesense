@@ -198,7 +198,7 @@ void sensor_app_unblank_if_due(sensor_app_t *a)
         a->in[INPUT_EVENT].level = v;
         a->in[INPUT_EVENT].seen = v;
         a->in[INPUT_EVENT].since = a->now_ms;
-        if (a->sensor.cfg.type == SENSOR_MOTION_V1 && !v) {
+        if ((a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) && !v) {
             // Clear pir.pin_high if a short PIR pulse already ended while blanked after TX.
             sensor_pir(&a->sensor, false, a->now_ms);
         }
@@ -239,7 +239,7 @@ static void on_input(sensor_app_t *a, int input, bool level)
         if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
             report_leak_state(a);
         } else if (a->sensor.state == SENSOR_JOINED) {
-            if (a->sensor.cfg.type == SENSOR_MOTION_V1) {
+            if (a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) {
                 sensor_pir(&a->sensor, level, a->now_ms);
             } else {
                 sensor_event(&a->sensor, level, a->now_ms);
@@ -258,7 +258,12 @@ static void on_input(sensor_app_t *a, int input, bool level)
         a->button_down_ms = a->in[INPUT_BUTTON].since;
         a->long_press_done = false;
     } else if (!a->long_press_done && a->in[INPUT_BUTTON].since - a->button_down_ms <= SHORT_PRESS_MAX_MS) {
+#if BOARD_HAS_BAT_ADC
+        if (a->sensor.low_battery || sensor_app_battery_mv(a) < sensor_app_eff_ota_min_mv(a) ||
+            sensor_app_rail_mv_if_low()) {
+#else
         if (a->sensor.low_battery || chip_battery_mv() < sensor_app_eff_ota_min_mv(a)) {
+#endif
             sensor_app_led_blink(a, LED_BLINK_MS, 2);
         } else {
             sensor_app_led_blink(a, LED_BLINK_MS, 1);

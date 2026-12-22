@@ -533,6 +533,17 @@ uint32_t chip_battery_mv(void)
     return cur->battery_mv;
 }
 
+uint32_t board_battery_adc_mv(void)
+{
+    return 0u;
+}
+
+uint32_t board_battery_adc_tx(int phase)
+{
+    (void)phase;
+    return 0u;
+}
+
 bool chip_can_enter_sbl(void)
 {
     return cur->ccfg_page[HOST_CCFG_OFF + 0x33] == 0xC5;

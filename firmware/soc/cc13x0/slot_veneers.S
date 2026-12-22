@@ -134,9 +134,10 @@ __wrap_\sym:
 
     /* --- Slot 83: Zone 2 (Hot-Mid) entry point added in PR #186 --- */
     VENEER sensor_sl_expedite_event
+    VENEER board_battery_adc_mv
 
-    /* --- Slots 84..95 (12 reserved slots = 48 B, total 96 slots = 384 B): append future cross-zone veneers here --- */
-    .rept 12
+    /* --- Slots 85..95 (11 reserved slots = 44 B, total 96 slots = 384 B): append future cross-zone veneers here --- */
+    .rept 11
     VENEER_UNUSED
     .endr
 

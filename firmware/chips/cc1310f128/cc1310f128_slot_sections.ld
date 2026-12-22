@@ -92,7 +92,7 @@ SECTIONS
         *board.c.obj(.text.board_console_awake .text.board_keep_awake .text.board_pin_levels)
         *board.c.obj(.rodata*)
         *board.c.obj(.text.board_init .text.board_console_touch .text.board_console_sleep)
-        *board.c.obj(.text*)
+        *board.c.obj(.text.ms_to_ticks .text.debug_window_over .text.undo_cpu_only_reset)
         *slot_hash.c.obj(.text* .rodata*)
         *boot_hal.c.obj(.text*)
         *shtc3.c.obj(.text* .rodata*)
@@ -135,6 +135,7 @@ SECTIONS
     {
         /* Cooler protocol/NV helpers first, high-churn inputs/config/OTA at the bottom of Zone 2 */
         *climate.c.obj(.text* .rodata*)
+        *board.c.obj(.text.board_battery_adc_mv .text.adc_enable_common .text.adc_disable_common .text.adc_read_sample_mv .text.board_battery_adc_tx)
         *sensor_seclink.c.obj(.text.sensor_is_secured .text.sensor_sl_hello .text.sensor_sl_failed .text.sensor_sl_message)
         *sensor_nv.c.obj(.text.sensor_app_save .text.sensor_app_dbm_to_tx_power .text.sensor_app_apply_tx_power)
         *sensor_nv.c.obj(.text.sensor_app_eff_low_bat_warn_mv .text.sensor_app_eff_low_bat_clear_mv)
