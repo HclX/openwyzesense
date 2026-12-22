@@ -853,9 +853,8 @@ static void on_ack_timeout(sensor_t *s, uint32_t now)
         sensor_ota_no_block(s, now);
         return;
     }
-    if (s->step == ACT_HELLO ||
-        (s->sl.session && (s->step == ACT_REPORT || s->step == ACT_OWS_INFO ||
-                           (s->step == ACT_OWS_DEBUG && ++s->dbg_miss >= 3u)))) {
+    if (s->step == ACT_HELLO || (s->sl.session && (s->step == ACT_REPORT || s->step == ACT_OWS_INFO ||
+                                                   (s->step == ACT_OWS_DEBUG && ++s->dbg_miss >= 3u)))) {
         s->dbg_miss = 0;
         // nobody took the hello or the sealed report (a gateway without its key, or gone): keep the reports
         if (s->step == ACT_REPORT && s->n_queued && s->queued[0].msg != APP_MOTION_SUMMARY &&

@@ -129,13 +129,13 @@ typedef struct {
     uint32_t acks;         // frames of ours ACKed since the start (the app: has it talked to its gateway)
     bool check_in;         // the A1 queued by sensor_check_in: JOIN_POLLS polls after it, any type
     bool gw_ours;          // the gateway's A6/B0 said it is ours (wyze_app.h A6_OURS_*)
-    uint8_t dbg_miss;      // consecutive ACT_OWS_DEBUG ACK timeouts while sl.session is up (#193)
     uint16_t gw_features;  // ... and these features
     bool info_pending;     // APP_OWS_INFO (0xC4) scheduled for info_at
     uint32_t info_at;
     uint8_t heartbeat_info_count;
     uint8_t stock_b0_streak;  // RAM-only backoff if 0xB0 lacks "OW" (never erases NV gw_ours)
     bool debug_pending;       // APP_OWS_DEBUG (0xC5) scheduled for debug_at
+    uint8_t dbg_miss;         // consecutive ACT_OWS_DEBUG ACK timeouts (#193); fills padding so sensor_t stays 520 B
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];
