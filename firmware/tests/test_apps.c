@@ -4048,6 +4048,10 @@ static void test_unkeyed_outage_and_watchdog(void)
     host_input(sn, INPUT_EVENT, true);
     CHECK(alarm2_from(sensor_app.sensor.cfg.mac, 6000) != NULL);
     CHECK(sensor_app.sensor.sl.session);
+    // Regression (#193 Bug 2): once SL session recovers and a sealed frame is ACKed, dbg_no_ack_streak resets
+    // and next_bat_debug_ms pulls back to <= 1 normal period instead of staying stuck at the 1 h outage backoff.
+    CHECK(sensor_app.dbg_no_ack_streak == 0);
+    CHECK((uint32_t)(sensor_app.next_bat_debug_ms - sensor_app.now_ms) <= 30000u);
     host_input(sn, INPUT_EVENT, false);
     run(4000);
     pk0 = n_got;
@@ -4056,6 +4060,22 @@ static void test_unkeyed_outage_and_watchdog(void)
     run(3000);
     CHECK(find_ows_event(pk0, OWS_SUB_SENSOR_DEBUG) != NULL);
     CHECK(sensor_app.dbg_no_ack_streak == 0);
+
+    // Regression (#193 Bug 1): dropping an ACT_OWS_DEBUG (0xC5) telemetry packet (e.g. during concurrent OTA
+    // airtime saturation) must NOT tear down a healthy secured-link session.
+    uint32_t acks_before = sensor_app.sensor.acks;
+    gw->radio_broken = true;
+    gw->radio_ready = false;
+    gw->rx_on = false;
+    sensor_app.next_bat_debug_ms = sensor_app.now_ms;
+    sn->woken = true;
+    run(3000);
+    gw->radio_broken = false;
+    gw->radio_ready = true;
+    gw->rx_on = true;
+    gw->rx_since_us = host_now_us();
+    CHECK(sensor_app.sensor.sl.session);
+    CHECK(sensor_app.sensor.acks == acks_before);
 
     // 2. Transient radio_init() failure at boot on a battery sensor does NOT permanently halt the sensor:
     //    it drops into Standby with !halted and self-heals via lazy radio_init() once the battery rests.

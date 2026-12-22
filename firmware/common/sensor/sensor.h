@@ -135,6 +135,7 @@ typedef struct {
     uint8_t heartbeat_info_count;
     uint8_t stock_b0_streak;  // RAM-only backoff if 0xB0 lacks "OW" (never erases NV gw_ours)
     bool debug_pending;       // APP_OWS_DEBUG (0xC5) scheduled for debug_at
+    uint8_t dbg_miss;         // consecutive ACT_OWS_DEBUG ACK timeouts (#193); fills padding so sensor_t stays 520 B
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];

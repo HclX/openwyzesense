@@ -515,6 +515,7 @@ static void on_ack(sensor_t *s, const mac_frame_t *m, uint32_t now)
     uint8_t sent_cmd = 0;
     s->radio_phase = SENSOR_RADIO_IDLE;
     s->acks++;
+    s->dbg_miss = 0;
     if (s->net_mig.pending && !sensor_is_secured(s)) {
         sensor_net_mig_commit(s, now);
     }
@@ -852,8 +853,9 @@ static void on_ack_timeout(sensor_t *s, uint32_t now)
         sensor_ota_no_block(s, now);
         return;
     }
-    if (s->step == ACT_HELLO ||
-        ((s->step == ACT_REPORT || s->step == ACT_OWS_INFO || s->step == ACT_OWS_DEBUG) && s->sl.session)) {
+    if (s->step == ACT_HELLO || (s->sl.session && (s->step == ACT_REPORT || s->step == ACT_OWS_INFO ||
+                                                   (s->step == ACT_OWS_DEBUG && ++s->dbg_miss >= 3u)))) {
+        s->dbg_miss = 0;
         // nobody took the hello or the sealed report (a gateway without its key, or gone): keep the reports
         if (s->step == ACT_REPORT && s->n_queued && s->queued[0].msg != APP_MOTION_SUMMARY &&
             s->queued[0].msg != APP_STATUS) {
