@@ -6,18 +6,22 @@ dongle running our gateway firmware and a CC1310 LaunchPad running our sensor fi
 
     uv run python tools/bench_secure_test.py
     uv run python tools/bench_secure_test.py --dongle-mac 77A85A36 --sensor-mac 77FED830
-    uv run python tools/bench_secure_test.py --with-ota --fw-dir build/fw-seclink-batdbg/firmware --restore-slot
+    uv run python tools/bench_secure_test.py --with-ota --fw-dir build/fw/firmware --restore-slot
 
 Test cases:
-  1. pair_secure         Push K_net (0x53F0 0x07), pair LaunchPad -> A6_OURS_SECURE + SL_SESSION + NV secure bit
-  2. sealed_events       Trigger open/close A2 events -> delivered to host as 0x5319 alarms over sealed SL_FRAME
-  3. sealed_downlink     Queue OWS_CMD_PING + OWS_CMD_REQ_INFO -> FP=1 -> sealed C6 -> sealed C7 + C4 SENSOR_INFO
-  4. sensor_restart      OWS_CMD_REBOOT over sealed link -> NV key preserved, fresh SL_HELLO/SL_SESSION on next report
-  5. gw_restart_repush   Gateway ROM reset (RAM cleared) -> NV secure bit persisted, re-push K_net -> automatic resync
-  6. wrong_key_reject    Gateway ROM reset + wrong K_net -> events rejected; re-push right K_net -> session recovers
-  7. sealed_ota          (--with-ota) Buttonless sealed V1 OTA + mid-OTA PING + OWS_CMD_ROLLBACK + 2nd rollback refused
-  8. sealed_ota_delta    (--with-ota) Buttonless sealed OTA_CAP_DELTA (sparse matrix + MODE_PATCH bindiff, 0 raw pages
-                         above Page 0) + mid-OTA sealed PING + authenticated OWS_CMD_ROLLBACK + 2nd rollback refused
+  1. pair_secure             Push K_net (0x53F0 0x07), pair LaunchPad -> A6_OURS_SECURE + SL_SESSION + NV secure bit
+  2. sealed_events           Trigger open/close A2 events -> delivered to host as 0x5319 alarms over sealed SL_FRAME
+  3. sealed_downlink         Queue OWS_CMD_PING + OWS_CMD_REQ_INFO -> FP=1 -> sealed C6 -> sealed C7 + C4 SENSOR_INFO
+  4. sealed_cfg_tlv          Encrypted runtime TLV config round-trip over sealed link
+  5. sensor_restart          OWS_CMD_REBOOT over sealed link -> NV key preserved, fresh SL_HELLO/SL_SESSION
+  6. gw_restart_repush       Gateway ROM reset (RAM cleared) -> NV secure bit persisted, re-push K_net -> resync
+  7. wrong_key_reject        Gateway ROM reset + wrong K_net -> events rejected; re-push right K_net -> recovers
+  8. checkin_backoff_clear   Short-press check-in ('ota' console cmd) clears SL_HELLO backoff immediately (#175)
+  9. unkeyed_outage_and_wdt  Unkeyed outage (bat_debug=30s + fake low Vdd) + RF reopen + hardware WDT recovery
+ 10. sealed_ota              (--with-ota) Sealed V1 OTA + mid-OTA PING + OWS_CMD_ROLLBACK + 2nd rollback refused
+ 11. sealed_ota_delta        (--with-ota) Sealed OTA_CAP_DELTA + mid-OTA PING + authenticated rollback
+ Optional:
+  -  motion_offline_backoff  (--with-motion-backoff) Offline motion PIR edges must not expedite SL_HELLO backoff
 """
 
 import argparse
@@ -100,12 +104,37 @@ def nv_sensor_flags(link, mac):
     return None
 
 
-def pair_launchpad(ser, link, mac, expect_secure=True):
+def case_motion_offline_backoff(ctx):
+    """Verify motion PIR triggers during an offline outage do not expedite SL_HELLO backoff (PR #197)."""
+    ser, mac, right_key = ctx['ser'], ctx['mac'], ctx['net_key']
+    link = reopen_after_gw_restart(ctx, push_key=right_key)
+    pair_launchpad(ser, link, mac, expect_secure=True, sensor_type=0x02)
+    try:
+        link = reopen_after_gw_restart(ctx, push_key=None)
+        ser.cmd('pir 1', wait_s=0.2)
+        ser.cmd('pir 0', wait_s=0.2)
+        # Advance past first two backoff steps (500 ms, 60 s) so sensor sits in a long backoff (>=5 min).
+        time.sleep(6.0)
+        _, tx0 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+        time.sleep(65.0)
+        _, tx1 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+        ser.cmd('pir 1', wait_s=0.2)
+        ser.cmd('pir 0', wait_s=0.2)
+        time.sleep(5.0)
+        _, tx2 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+        assert tx2 == tx1, f'motion PIR expedited offline SL_HELLO backoff: tx {tx1} -> {tx2} (baseline {tx0})'
+        print(f'  motion offline backoff held: tx unchanged ({tx1} -> {tx2}) across PIR trigger after 65 s')
+    finally:
+        link = reopen_after_gw_restart(ctx, push_key=right_key)
+        pair_launchpad(ser, link, mac, expect_secure=True, sensor_type=CONTACT)
+
+
+def pair_launchpad(ser, link, mac, expect_secure=True, sensor_type=CONTACT):
     """Pair the LaunchPad bench sensor to the gateway and wait for join completion."""
     if mac in link.sensors():
         link.call(host.DELETE_SENSOR, mac)
     ser.cmd('leave', wait_s=0.4)
-    ser.cmd(f'type {CONTACT:02X}', wait_s=0.3)
+    ser.cmd(f'type {sensor_type:02X}', wait_s=0.3)
 
     assert link.call(host.SET_SCAN, b'\x01')[0]['payload'] == b'', 'SET_SCAN(1) failed'
     try:
@@ -641,6 +670,7 @@ CASE_FUNCS = {
     'unkeyed_outage_and_wdt': case_unkeyed_outage_and_wdt,
     'sealed_ota': case_sealed_ota,
     'sealed_ota_delta': case_sealed_ota_delta,
+    'motion_offline_backoff': case_motion_offline_backoff,
 }
 
 
@@ -653,8 +683,13 @@ def main():
     ap.add_argument('--fw-dir', default=None, help='Firmware dir with sensor-launchpad-slot-{a,b}.raw for sealed_ota')
     ap.add_argument('--board-name', default='LAUNCHXL-CC1310', help='Board name stamped into OTA slot images')
     ap.add_argument('--cases', default=None, help=f'Comma-separated subset of: {",".join(ALL_CASES)}')
-    ap.add_argument('--with-ota', action='store_true', help='Include sealed_ota (~4.5 min)')
-    ap.add_argument('--restore-slot', action='store_true', help='Restore original slot via OpenOCD after sealed_ota')
+    ap.add_argument('--with-ota', action='store_true', help='Include sealed_ota and sealed_ota_delta')
+    ap.add_argument(
+        '--with-motion-backoff',
+        action='store_true',
+        help='Include optional motion_offline_backoff case (requires PR #197 sensor_profile)',
+    )
+    ap.add_argument('--restore-slot', action='store_true', help='Erase original slot via OpenOCD after sealed_ota')
     ap.add_argument('--keep-secured', action='store_true', help='Leave sensor paired in secured mode on exit')
     ap.add_argument('--net-key', default=None, help='16-byte network key as 32 hex chars (default: random)')
     args = ap.parse_args()
@@ -666,11 +701,14 @@ def main():
             ap.error(f'unknown case(s): {", ".join(unknown)}')
     else:
         selected = list(ALL_CASES if args.with_ota else DEFAULT_CASES)
+        if args.with_motion_backoff and 'motion_offline_backoff' not in selected:
+            selected.append('motion_offline_backoff')
 
-    fw_dir = pathlib.Path(args.fw_dir) if args.fw_dir else (ROOT / 'build' / 'fw-seclink-batdbg' / 'firmware')
+    fw_dir = pathlib.Path(args.fw_dir) if args.fw_dir else (ROOT / 'build' / 'fw' / 'firmware')
     if not (fw_dir / 'sensor-launchpad-slot-a.raw').exists():
-        alt = ROOT / 'build' / 'fw' / 'firmware'
-        fw_dir = alt if (alt / 'sensor-launchpad-slot-a.raw').exists() else None
+        if args.with_ota or any(c in ('sealed_ota', 'sealed_ota_delta') for c in selected):
+            raise RuntimeError(f'missing {fw_dir / "sensor-launchpad-slot-a.raw"} (required for --with-ota)')
+        fw_dir = None
 
     ser, sinfo = bench_test.detect_sensor_tty(args.sensor_tty, expected_mac=args.sensor_mac)
     link, gw_mac = open_gateway(args.dongle, expected_mac=args.dongle_mac)

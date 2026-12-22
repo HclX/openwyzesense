@@ -23,9 +23,12 @@ Test cases:
  11. ota_delta_matrix  Full OTA matrix (#183): refusal guards, CAP_RELOC corrupt-bmap recovery, CAP_DELTA unknown-base
                        sparse matrix, known-base MODE_PATCH (shift + size growth/shrink + dirty slot), corrupt-patch
                        AES-MMO self-healing + BAD_CRC guard, and mid-delta-stream battery defer + reboot skip-resume
+ 12. motion_profile    Slow (~7 min): switches LaunchPad to SENSOR_MOTION_V1, verifies no 0xAB summary after +120 s
+                       (OWS_MOTION_SUMMARY=OFF), OWS B0[9]=0x28 does not shorten clear, and 0xA2=0 clears after 300 s
 """
 
 import argparse
+import contextlib
 import glob
 import os
 import pathlib
@@ -44,7 +47,7 @@ sys.path.insert(0, str(ROOT / 'reference'))
 
 import host_link  # noqa: E402
 import slot_image  # noqa: E402
-from wyzesense_ref import host  # noqa: E402
+from wyzesense_ref import app, host  # noqa: E402
 
 ALL_CASES = [
     'idle_a2',
@@ -58,6 +61,7 @@ ALL_CASES = [
     'ota_mid_cmd',
     'ota_resumable',
     'ota_delta_matrix',
+    'motion_profile',
 ]
 OTA_CASES = ('ota_mid_cmd', 'ota_resumable', 'ota_delta_matrix')
 
@@ -1064,6 +1068,98 @@ def case_cfg_tlv(ser, link, mac, _ctx):
     assert rsp_rst and rsp_rst['status'] == host.OWS_CMD_OK
 
 
+def pair_sensor_as_type(ser, link, mac, sensor_type):
+    """Re-pair the LaunchPad bench sensor with an explicit sensor_type byte (plaintext mode)."""
+    if mac in link.sensors():
+        link.call(host.DELETE_SENSOR, mac)
+    ser.cmd('leave', wait_s=0.4)
+    ser.cmd(f'type {sensor_type:02X}', wait_s=0.3)
+
+    assert link.call(host.SET_SCAN, b'\x01')[0]['payload'] == b'', 'SET_SCAN(1) failed'
+    try:
+        ser.write(b'join\r\n')
+        scan = link.wait_for(host.SCAN_RESULT, 15)
+        assert scan and scan[0]['payload'][1:9] == mac, f'no SCAN_RESULT for {mac.decode()}: {scan!r}'
+        assert link.call(host.GET_R1, mac + app.R1_TOKEN, timeout=10), 'no R1 reply'
+    finally:
+        link.call(host.SET_SCAN, b'\x00')
+
+    assert link.call(host.VERIFY_SENSOR, mac + b'\xff\x04')[0]['payload'] == b'', 'VERIFY_SENSOR failed'
+    deadline = time.time() + 20.0
+    last_info = ''
+    while time.time() < deadline:
+        collect_host(link, 0.5)
+        last_info = ser.cmd('info', wait_s=0.4)
+        if 'state 4' in last_info:
+            return last_info
+    raise AssertionError(f'sensor did not reach state 4 after re-pairing as 0x{sensor_type:02X}: {last_info!r}')
+
+
+def case_motion_profile(ser, link, mac, ctx):
+    """Verify OWS motion defaults on real silicon: no 0xAB at +120 s and full 300 s clear (ignores OWS B0[9]=0x28)."""
+    orig_type = ctx.get('orig_type', 0x01)
+    pair_sensor_as_type(ser, link, mac, 0x02)  # SENSOR_MOTION_V1
+    try:
+        # Let post-join A1/B0 (with OWS B0[9]=0x28) settle so clear timing proves B0[9] did not override 300 s.
+        collect_host(link, 4.0)
+
+        def alarms_of(pkts, msg_type):
+            out = []
+            for p in pkts:
+                if p['cmd'] == host.ALARM:
+                    pt = host.parse_alarm(p['payload'])['plaintext']
+                    if pt[0] == msg_type and pt[1:9] == mac:
+                        out.append(pt)
+            return out
+
+        t0 = time.monotonic()
+        _, pkts = trigger_and_pump(ser, link, 'pir 1', 1.5)
+        ser.cmd('pir 0', wait_s=0.2)
+        assert any(pt[14] == 1 for pt in alarms_of(pkts, 0xA2)), 'missing initial 0xA2=1 on motion trigger'
+
+        # Retrigger at +35 s, +70 s, +105 s; watch past +125 s for any unwanted 0xAB summary.
+        ab_seen = []
+        early_clear = []
+        last_pulse = t0
+        for target_s in (35.0, 70.0, 105.0):
+            while time.monotonic() < t0 + target_s:
+                pkts = collect_host(link, min(2.0, t0 + target_s - time.monotonic()))
+                ab_seen.extend(alarms_of(pkts, 0xAB))
+                early_clear.extend(pt for pt in alarms_of(pkts, 0xA2) if pt[14] == 0)
+            ser.cmd('pir 1', wait_s=0.2)
+            ser.cmd('pir 0', wait_s=0.2)
+            last_pulse = time.monotonic()
+
+        # Verify silent past +125 s (no 0xAB summary under OWS_MOTION_SUMMARY=OFF).
+        while time.monotonic() < t0 + 125.0:
+            pkts = collect_host(link, min(2.0, t0 + 125.0 - time.monotonic()))
+            ab_seen.extend(alarms_of(pkts, 0xAB))
+            early_clear.extend(pt for pt in alarms_of(pkts, 0xA2) if pt[14] == 0)
+        assert not ab_seen, f'unexpected 0xAB motion summary under OWS_MOTION_SUMMARY=OFF: {len(ab_seen)} pkt(s)'
+        assert not early_clear, 'motion cleared early before 300 s (did OWS B0[9]=0x28 override PIR_CLEAR_MS?)'
+        print('  +125 s: 0 0xAB summaries, still active (no premature 40 s clear)')
+
+        # Wait up to 290 s after last pulse: must still be active.
+        hold_until = last_pulse + 290.0
+        print(f'  waiting until +290 s after last pulse ({hold_until - time.monotonic():.0f} s left)...', flush=True)
+        while time.monotonic() < hold_until:
+            pkts = collect_host(link, min(5.0, hold_until - time.monotonic()))
+            early_clear.extend(pt for pt in alarms_of(pkts, 0xA2) if pt[14] == 0)
+            assert not early_clear, f'motion cleared prematurely at +{time.monotonic() - last_pulse:.1f} s'
+
+        # Wait until +320 s after last pulse: 0xA2=0 clear MUST arrive.
+        deadline = last_pulse + 320.0
+        cleared_at = None
+        while time.monotonic() < deadline and cleared_at is None:
+            pkts = collect_host(link, min(1.0, deadline - time.monotonic()))
+            if any(pt[14] == 0 for pt in alarms_of(pkts, 0xA2)):
+                cleared_at = time.monotonic() - last_pulse
+        assert cleared_at is not None, 'motion did not clear with 0xA2=0 within 320 s after last pulse'
+        print(f'  0xA2=0 cleared at +{cleared_at:.1f} s after last pulse (expected ~300 s)')
+    finally:
+        pair_sensor_as_type(ser, link, mac, orig_type)
+
+
 CASE_FUNCS = {
     'idle_a2': case_idle_a2,
     'unknown_mac': case_unknown_mac,
@@ -1076,6 +1172,7 @@ CASE_FUNCS = {
     'ota_mid_cmd': case_ota_mid_cmd,
     'ota_resumable': case_ota_resumable,
     'ota_delta_matrix': case_ota_delta_matrix,
+    'motion_profile': case_motion_profile,
 }
 
 
@@ -1094,6 +1191,7 @@ def main():
     )
     ap.add_argument('--board-name', default='LAUNCHXL-CC1310', help='Board name stamped into temporary OTA slot images')
     ap.add_argument('--skip-ota', action='store_true', help='Skip ota_mid_cmd (~25 s fast regression)')
+    ap.add_argument('--require-ota', action='store_true', help='Fail instead of skipping if OTA images are missing')
     ap.add_argument('--cases', default=None, help=f'Comma-separated subset of: {",".join(ALL_CASES)}')
     ap.add_argument('--restore-slot', action='store_true', help='Erase upgraded slot via OpenOCD after ota_mid_cmd')
     args = ap.parse_args()
@@ -1108,6 +1206,8 @@ def main():
 
     fw_dir = pathlib.Path(args.fw_dir) if args.fw_dir else (ROOT / 'build' / 'fw' / 'firmware')
     if not (fw_dir / 'sensor-launchpad-slot-a.raw').exists():
+        if args.require_ota:
+            raise RuntimeError(f'missing {fw_dir / "sensor-launchpad-slot-a.raw"} (--require-ota)')
         fw_dir = None
         if any(c in selected for c in OTA_CASES) and not args.cases:
             print('Note: no sensor-launchpad-slot-{a,b}.raw found; skipping OTA cases (pass --fw-dir to include them).')
@@ -1115,6 +1215,7 @@ def main():
 
     ser, sinfo = detect_sensor_tty(args.sensor_tty, expected_mac=args.sensor_mac)
     link = host_link.HostLink(args.dongle)
+    orig_flags = None
     try:
         print(f'=== Bench HIL Setup (dongle={link.port}, sensor={ser.path}) ===')
         hs = link.handshake()
@@ -1122,6 +1223,7 @@ def main():
         if args.dongle_mac and gw_mac != args.dongle_mac.upper():
             raise RuntimeError(f'gateway MAC mismatch: got {gw_mac}, expected {args.dongle_mac.upper()}')
         bi = link.build_info()
+        orig_flags, _ = link.flags(None)
         wanted = host.FLAG_DEDUP | host.FLAG_OTA | host.FLAG_ANNOUNCE
         flags_on, flags_sup = link.flags(wanted)
         assert flags_on == wanted, f'failed to enable gateway flags: on={flags_on:#x} sup={flags_sup:#x}'
@@ -1135,7 +1237,12 @@ def main():
         assert link.sensor_cmd(mac, 0, host.OWS_CMD_CANCEL) == 0x00
         collect_host(link, 0.3)
 
-        ctx = {'fw_dir': fw_dir, 'board_name': args.board_name, 'restore_slot': args.restore_slot}
+        ctx = {
+            'fw_dir': fw_dir,
+            'board_name': args.board_name,
+            'restore_slot': args.restore_slot,
+            'orig_type': sinfo['type'],
+        }
         for idx, name in enumerate(selected, 1):
             print(f'\n=== [{idx}/{len(selected)}] {name} ===')
             CASE_FUNCS[name](ser, link, mac, ctx)
@@ -1143,6 +1250,9 @@ def main():
 
         print(f'\nALL {len(selected)}/{len(selected)} BENCH HIL CASES PASSED!')
     finally:
+        if orig_flags is not None:
+            with contextlib.suppress(Exception):
+                link.flags(orig_flags)
         link.close()
         ser.close()
 
