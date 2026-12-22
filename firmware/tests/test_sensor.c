@@ -597,11 +597,15 @@ static void test_motion_v1_pir(void)
         sensor_pir(&s, true, now);
         sensor_pir(&s, false, now + 50);
     }
+#if OWS_MOTION_SUMMARY
     CHECK(run(&s, &now, t0 + 120020) == 1 && s.pir.active);  // summary at +120 s, still active!
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_MOTION_SUMMARY && !memcmp(pt + 1, "777A9A46", 8) && pt[9] == SENSOR_MOTION_V1);
     CHECK(pt[10] == 255 && pt[10 + 3] == 1 && pt[10 + 7] == 1 && pt[10 + 10] == 1 && pt[22] == 0x01);
     ack_last_tx(&s, now);
+#else
+    CHECK(run(&s, &now, t0 + 120020) == 0 && s.pir.active);  // OWS_MOTION_SUMMARY=OFF: silent at +120 s
+#endif
     CHECK(run(&s, &now, t0 + 144990) == 0 && s.pir.active);
     CHECK(run(&s, &now, t0 + 145020) == 1 && !s.pir.active);  // clears 40 s after +105 s pulse
     decrypt_last(pt, &n);

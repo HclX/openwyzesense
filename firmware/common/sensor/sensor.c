@@ -211,6 +211,7 @@ void sensor_send_report_msg(sensor_t *s, const uint8_t *pt, size_t n, uint32_t n
 static void send_report(sensor_t *s, const sensor_queued_t *q, uint32_t now)
 {
     uint8_t pt[24], n = 0;
+#if OWS_MOTION_SUMMARY
     if (q->msg == APP_MOTION_SUMMARY) {
         pt[n++] = APP_MOTION_SUMMARY;
         memcpy(pt + n, s->cfg.mac, 8);
@@ -222,6 +223,7 @@ static void send_report(sensor_t *s, const sensor_queued_t *q, uint32_t now)
         sensor_send_report_msg(s, pt, n, now);
         return;
     }
+#endif
     if (q->msg == APP_ALARM2) {
         s->counter++;
         pt[n++] = APP_ALARM2;
@@ -857,7 +859,10 @@ static void on_ack_timeout(sensor_t *s, uint32_t now)
                                                    (s->step == ACT_OWS_DEBUG && ++s->dbg_miss >= 3u)))) {
         s->dbg_miss = 0;
         // nobody took the hello or the sealed report (a gateway without its key, or gone): keep the reports
-        if (s->step == ACT_REPORT && s->n_queued && s->queued[0].msg != APP_MOTION_SUMMARY &&
+        if (s->step == ACT_REPORT && s->n_queued &&
+#if OWS_MOTION_SUMMARY
+            s->queued[0].msg != APP_MOTION_SUMMARY &&
+#endif
             s->queued[0].msg != APP_STATUS) {
             s->counter--;  // send_report advanced it for this event; it goes again with the same number
         }

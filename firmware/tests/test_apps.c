@@ -2482,6 +2482,7 @@ static void test_motion_v1_pir_and_ota(void)
     CHECK(event_alarms(from, 1) == 1 && event_alarms(from, 0) == 0);
     CHECK(host_rx_on_us(sn) == rx_on_before);
 
+#if OWS_MOTION_SUMMARY
     // At 120 s from initial trigger: gateway forwards 0xAB (23 B plaintext) with exact 12 buckets; still active!
     const pkt_t *ab = alarm_from(mac, APP_MOTION_SUMMARY, 10000);
     static const uint8_t want_buckets[12] = {1, 2, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0};
@@ -2490,6 +2491,11 @@ static void test_motion_v1_pir_and_ota(void)
         CHECK(!memcmp(ab->p + 8 + 10, want_buckets, 12));
     }
     CHECK(event_alarms(from, 0) == 0 && sensor_app.sensor.pir.active);
+#else
+    // OWS_MOTION_SUMMARY=OFF: no 0xAB summary at +120 s; motion stays active until +145 s clear.
+    CHECK(!alarm_from(mac, APP_MOTION_SUMMARY, 10000));
+    CHECK(event_alarms(from, 0) == 0 && sensor_app.sensor.pir.active);
+#endif
 
     // At 40 s after the last pulse (+105 s + 40 s = +145 s): 0xA2 (state=0) clears motion
     const pkt_t *a0 = alarm_from(mac, APP_EVENT, 35000);
