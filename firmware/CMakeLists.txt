@@ -129,7 +129,7 @@ set_source_files_properties(
     APPEND PROPERTY COMPILE_OPTIONS "-fno-ipa-sra;-fno-ipa-cp")
 
 # The hardware interface (hal/) on the CC13x0: everything but the board-specific part (soc/cc13x0/board.c)
-add_library(soc_cc13x0 STATIC soc/cc13x0/radio.c soc/cc13x0/phy_settings.c soc/cc13x0/uart.c soc/cc13x0/nv_flash.c
+add_library(soc_cc13x0 STATIC soc/cc13x0/phy_settings.c soc/cc13x0/uart.c soc/cc13x0/nv_flash.c
             soc/cc13x0/clock.c soc/cc13x0/chip.c soc/cc13x0/input.c soc/cc13x0/climate.c soc/cc13x0/ccfg_flash.c
             soc/cc13x0/boot_hal.c)
 target_include_directories(soc_cc13x0 PUBLIC hal soc/cc13x0)
@@ -170,7 +170,7 @@ function(ows_board board)
         return()
     endif()
     set(dir "${CMAKE_CURRENT_SOURCE_DIR}/boards/${board}")
-    add_library(board_${board} STATIC soc/cc13x0/board.c)
+    add_library(board_${board} STATIC soc/cc13x0/board.c soc/cc13x0/radio.c)
     if(NOT OWS_LOW_POWER STREQUAL "")
         target_compile_definitions(board_${board} PRIVATE OWS_LOW_POWER=${OWS_LOW_POWER})
     endif()

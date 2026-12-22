@@ -32,6 +32,9 @@
 #define BOARD_MAC_ADDR                0x1D000u
 #define BOARD_TX_POWER                0xB818u   // +12 dBm (standard VDDR; stock uses +14 dBm 0xA73F)
 #define BOARD_LOW_BAT_WARN_MV         2063      // stock motion_v2 threshold 0x42/32.0 = 2.0625 V (2xAAA)
+#define BOARD_LOW_BAT_CLEAR_MV        2213      // clear low_bat on fresh 2xAAA (warn + 150 mV)
+#define BOARD_OTA_MIN_MV              1800      // aggressive 2xAAA loaded flash/OTA floor (0.90 V/cell; VDDS >= 1.8 V)
+#define BOARD_OTA_BAT_HYSTERESIS_MV   150       // resume at 1950 mV after a battery defer
 #define BOARD_BATTERY_ADC_DIO         7         // raw 2xAAA sense pin (VDDS is regulated at ~3.56 V)
 #define BOARD_BATTERY_ADC_INPUT       0x10u     // ADC_COMPB_IN_AUXIO0 (DIO7 on 5x5 RHB)
 #define BOARD_LOW_POWER               1         // 2xAAA cells: standby between events

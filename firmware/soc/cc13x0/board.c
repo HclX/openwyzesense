@@ -29,6 +29,7 @@
 #include <ti/drivers/power/PowerCC26XX.h>
 #include <ti/drivers/rf/RF.h>
 
+#include "clock.h"
 #include "input.h"
 #include "radio.h"
 #include "uart.h"
@@ -365,37 +366,120 @@ bool board_allows_tx_power_14dbm(void)
     return BOARD_FORCE_VDDR_HH != 0;
 }
 
-uint32_t board_battery_adc_mv(void)
-{
 #if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+static uint8_t adc_tx_state;  // 0: idle, 1: 1 conversion in flight, 2: done for this frame
+static uint32_t adc_tx_min_mv;
+static uint32_t adc_last_mv;
+
+static void adc_disable_common(void)
+{
+    // Match TI driverlib AUXADCDisable() (driverlib/aux_adc.c:87-107) byte-for-byte:
+    // disable ref & ADC0, clear scaling, flush FIFO (EN -> FLUSH -> EN), gate ADCCLK, then disable ADCCTL.
+    HWREGB(AUX_ADI4_BASE + ADI_O_CLR + ADI_4_AUX_O_ADCREF0) =
+        ADI_4_AUX_ADCREF0_EN_M | ADI_4_AUX_ADCREF0_REF_ON_IDLE_M | ADI_4_AUX_ADCREF0_SRC_M;
+    HWREGB(AUX_ADI4_BASE + ADI_O_CLR + ADI_4_AUX_O_ADC0) =
+        ADI_4_AUX_ADC0_EN_M | ADI_4_AUX_ADC0_RESET_N_M | ADI_4_AUX_ADC0_SMPL_MODE_M | ADI_4_AUX_ADC0_SMPL_CYCLE_EXP_M;
+    HWREGB(AUX_ADI4_BASE + ADI_O_CLR + ADI_4_AUX_O_ADC1) = ADI_4_AUX_ADC1_SCALE_DIS_M;
+    HWREGBITW(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL, 1) = 1;  // CMD: EN(1) -> FLUSH(3)
+    HWREGBITW(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL, 1) = 0;  // CMD: FLUSH(3) -> EN(1)
+    HWREG(AUX_WUC_BASE + AUX_WUC_O_ADCCLKCTL) = 0;
+    HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL) = 0;
+    AUXWUCClockDisable(AUX_WUC_ADC_CLOCK | AUX_WUC_ANAIF_CLOCK | AUX_WUC_ADI_CLOCK);
+}
+
+static bool adc_enable_common(void)
+{
     AUXWUCClockEnable(AUX_WUC_ADI_CLOCK | AUX_WUC_ANAIF_CLOCK | AUX_WUC_ADC_CLOCK);
     HapiSelectADCCompBInput(BOARD_BATTERY_ADC_INPUT);
     HWREGB(AUX_ADI4_BASE + ADI_O_SET + ADI_4_AUX_O_ADCREF0) = ADI_4_AUX_ADCREF0_EN_M;
     HWREG(AUX_WUC_BASE + AUX_WUC_O_ADCCLKCTL) = AUX_WUC_ADCCLKCTL_REQ_M;
+    uint32_t t0 = clock_now_ms();
     while (!(HWREG(AUX_WUC_BASE + AUX_WUC_O_ADCCLKCTL) & AUX_WUC_ADCCLKCTL_ACK_M)) {
+        if ((uint32_t)(clock_now_ms() - t0) > 5u) {
+            adc_disable_common();
+            return false;
+        }
     }
     HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL) = AUX_ANAIF_ADCCTL_START_SRC_NO_EVENT0 | AUX_ANAIF_ADCCTL_CMD_EN;
     // Match TI driverlib AUXADCEnableSync ordering: configure sample time before releasing reset/enable.
     HWREGB(AUX_ADI4_BASE + ADI_O_SET + ADI_4_AUX_O_ADC0) = (15u << ADI_4_AUX_ADC0_SMPL_CYCLE_EXP_S);
     HWREGB(AUX_ADI4_BASE + ADI_O_SET + ADI_4_AUX_O_ADC0) = ADI_4_AUX_ADC0_EN_M | ADI_4_AUX_ADC0_RESET_N_M;
     HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCTRIG) = AUX_ANAIF_ADCTRIG_START_M;
-    while (HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCFIFOSTAT) & AUX_ANAIF_ADCFIFOSTAT_EMPTY_M) {
-    }
+    return true;
+}
+
+static uint32_t adc_read_sample_mv(void)
+{
     uint32_t raw = HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCFIFO);
-    // Match TI driverlib AUXADCDisable cleanup: clear sample-time bits and flush FIFO before stopping clock.
-    HWREGB(AUX_ADI4_BASE + ADI_O_CLR + ADI_4_AUX_O_ADC0) =
-        ADI_4_AUX_ADC0_EN_M | ADI_4_AUX_ADC0_RESET_N_M | ADI_4_AUX_ADC0_SMPL_CYCLE_EXP_M;
-    HWREGB(AUX_ADI4_BASE + ADI_O_CLR + ADI_4_AUX_O_ADCREF0) = ADI_4_AUX_ADCREF0_EN_M;
-    HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL) = AUX_ANAIF_ADCCTL_START_SRC_NO_EVENT0 | AUX_ANAIF_ADCCTL_CMD_FLUSH;
-    HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCCTL) = AUX_ANAIF_ADCCTL_CMD_DIS;
-    HWREG(AUX_WUC_BASE + AUX_WUC_O_ADCCLKCTL) = 0;
-    AUXWUCClockDisable(AUX_WUC_ADC_CLOCK | AUX_WUC_ANAIF_CLOCK | AUX_WUC_ADI_CLOCK);
-    // Nominal uncalibrated 4.3 V fixed-reference full scale (verify gain/divider on hardware).
+    // Nominal uncalibrated 4.3 V fixed-reference full scale (verified 1:1 on contact_v2 & motion_v2).
     return (raw * 4300u) >> 12;
+}
+#endif
+
+uint32_t board_battery_adc_mv(void)
+{
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    if (adc_tx_state == 1) {
+        return adc_last_mv;
+    }
+    if (!adc_enable_common()) {
+        return adc_last_mv;
+    }
+    uint32_t t0 = clock_now_ms();
+    while (HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCFIFOSTAT) & AUX_ANAIF_ADCFIFOSTAT_EMPTY_M) {
+        if ((uint32_t)(clock_now_ms() - t0) > 30u) {
+            adc_disable_common();
+            return adc_last_mv;
+        }
+    }
+    uint32_t mv = adc_read_sample_mv();
+    adc_disable_common();
+    if (mv) {
+        adc_last_mv = mv;
+    }
+    return adc_last_mv;
 #else
     return 0u;
 #endif
 }
+
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+uint32_t board_battery_adc_tx(int phase)
+{
+    if (phase == 0) {
+        adc_tx_min_mv = 0u;
+        adc_tx_state = 0u;
+        return 0u;
+    }
+    if (phase == 1) {
+        if (adc_tx_state == 0u) {
+            adc_tx_state = adc_enable_common() ? 1u : 2u;
+        } else if (adc_tx_state == 1u &&
+                   !(HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCFIFOSTAT) & AUX_ANAIF_ADCFIFOSTAT_EMPTY_M)) {
+            uint32_t mv = adc_read_sample_mv();
+            adc_disable_common();
+            adc_tx_state = 2u;
+            if (mv) {
+                adc_tx_min_mv = mv;
+                adc_last_mv = mv;
+            }
+        }
+        return 0u;
+    }
+    if (adc_tx_state == 1u) {
+        if (!(HWREG(AUX_ANAIF_BASE + AUX_ANAIF_O_ADCFIFOSTAT) & AUX_ANAIF_ADCFIFOSTAT_EMPTY_M)) {
+            uint32_t mv = adc_read_sample_mv();
+            if (mv) {
+                adc_tx_min_mv = mv;
+                adc_last_mv = mv;
+            }
+        }
+        adc_disable_common();
+        adc_tx_state = 2u;
+    }
+    return adc_tx_min_mv;
+}
+#endif
 
 uint32_t boot_board(void)
 {

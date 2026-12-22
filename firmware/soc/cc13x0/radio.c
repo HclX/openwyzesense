@@ -4,13 +4,16 @@
 
 #include <string.h>
 
+#include "board.h"
 #include "chip.h"
 #include "phy_settings.h"
 // clang-format off: a TI include path, not a division
 #include DeviceFamily_constructPath(driverlib/rf_common_cmd.h)
 #include DeviceFamily_constructPath(driverlib/rf_data_entry.h)
+#if !(defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0)
 #include DeviceFamily_constructPath(driverlib/aon_batmon.h)
 #include DeviceFamily_constructPath(inc/hw_aon_batmon.h)
+#endif
 // clang-format on
 #include <ti/drivers/dpl/HwiP.h>
 
@@ -23,7 +26,9 @@
 
 static RF_Object rf_object;
 static RF_Handle rf;
+#if !(defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0)
 static uint32_t tx_min_raw = UINT32_MAX;  // BATMON's lowest reading during the last frame (3.8 fixed-point V)
+#endif
 static RF_CmdHandle rx_cmd;
 static bool rx_on;
 static bool rx_wanted;          // caller wants RX active (radio_rx_start vs radio_rx_stop)
@@ -374,6 +379,21 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
         phy_cmd_tx.startTrigger.triggerType = TRIG_NOW;
         last_start = RF_getCurrentTime();
     }
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    // Boosted boards measure the raw cell via AUXADC while the PA is active (VDDS stays regulated at ~3.56 V).
+    (void)board_battery_adc_tx(0);
+    phy_cmd_tx.status = 0x0000;
+    RF_CmdHandle h = RF_postCmd(rf, (RF_Op *)&phy_cmd_tx, RF_PriorityNormal, NULL, 0);
+    if (h >= 0) {
+        const volatile uint16_t *status = &phy_cmd_tx.status;
+        uint32_t t0 = clock_now_ms();
+        while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 400u) {  // < DONE_OK; at most 400 ms
+            if (*status == 0x0002) {                                           // ACTIVE
+                (void)board_battery_adc_tx(1);
+            }
+        }
+        (void)board_battery_adc_tx(2);
+#else
     // the battery under load (#75): BATMON measures continuously while the frame is on the air (status ACTIVE: the
     // PA on; a report is ~86 ms), and the lowest reading is kept. The CPU stays busy meanwhile (~1-2 mA beside the
     // radio's 13-20 mA); BATMON goes back to its usual 32-cycle period after
@@ -398,6 +418,7 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
             }
         }
         HWREG(AON_BATMON_BASE + AON_BATMON_O_MEASCFG) = meascfg;
+#endif
         if (*status < 0x0400) {
             // the radio core never finished it (#85: a beacon stuck ACTIVE for hours, RF_pendCmd waiting with it):
             // aborted; if the core does not answer even that, a restart, whose start-up resets the RF core (board.c)
@@ -427,5 +448,9 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
 
 uint32_t radio_tx_min_mv(void)
 {
+#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
+    return board_battery_adc_tx(2);
+#else
     return tx_min_raw == UINT32_MAX ? 0 : (tx_min_raw * 1000u) >> 8;  // 3.8 fixed-point volts
+#endif
 }

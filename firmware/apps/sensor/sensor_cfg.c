@@ -264,7 +264,7 @@ static uint8_t cfg_commit(sensor_app_t *a, const cfg_stage_t *st)
         return OWS_CMD_OK;
     }
     // Guard flash write using the PRE-UPDATE voltage floor so a CFG_SET can never authorize itself.
-    if (sensor_app_battery_mv(a) < sensor_app_eff_ota_min_mv(a)) {
+    if (sensor_app_battery_mv(a) < sensor_app_eff_ota_min_mv(a) || sensor_app_rail_mv_if_low()) {
         return OWS_CMD_REFUSED;
     }
     bool type_changed = st->cfg_type != a->cfg_type;
@@ -421,7 +421,7 @@ uint8_t sensor_app_on_ows_cmd(void *ctx, uint8_t op, const uint8_t *data, uint8_
             if (sensor_is_secured(&a->sensor) && !sealed) {
                 return OWS_CMD_REFUSED;
             }
-            if (sensor_app_battery_mv(a) < sensor_app_eff_ota_min_mv(a)) {
+            if (sensor_app_battery_mv(a) < sensor_app_eff_ota_min_mv(a) || sensor_app_rail_mv_if_low()) {
                 return OWS_CMD_REFUSED;
             }
             uint32_t target_ver = 0;

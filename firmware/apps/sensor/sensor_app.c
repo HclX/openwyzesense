@@ -20,7 +20,7 @@ static uint8_t mv_to_raw(uint32_t mv)  // the reports' battery byte: 1/32 V
     return (uint8_t)(r > 255u ? 255u : r);
 }
 
-#if !OWS_PASSIVE && !(defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0)
+#if !OWS_PASSIVE
 // After a frame: what the battery read under its load (#75, docs/design/low-battery.md).
 static void battery_loaded(sensor_app_t *a, uint32_t mv)
 {
@@ -61,7 +61,8 @@ static uint32_t bat_mv(void)
 #endif
 }
 
-// The battery for decisions (the OTA gate): the lower of idle and the last frame's loaded reading.
+// The battery for decisions (the OTA/flash gate): the lower of idle and the last frame's loaded reading.
+// On boards with BOARD_BATTERY_ADC_DIO, both are raw cell voltages; VDDS is checked separately as a backstop.
 uint32_t sensor_app_battery_mv(const sensor_app_t *a)
 {
 #if OWS_SENSOR_CONSOLE
@@ -79,13 +80,9 @@ static void read_batmon(sensor_app_t *a)
     int t = chip_temperature_c();
     a->sensor.temp_raw = (uint8_t)(t < 0 ? 0 : t > 255 ? 255 : t);
     a->idle_mv = bat_mv();
-#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
-    a->sensor.battery_raw = mv_to_raw(a->idle_mv);
-#else
     if (!a->have_loaded) {
         a->sensor.battery_raw = mv_to_raw(a->idle_mv);
     }
-#endif
 }
 
 void sensor_app_send_bat_debug(sensor_app_t *a, uint32_t delay_ms)
@@ -131,11 +128,17 @@ static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap
     if (a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) {
         sensor_app_blank_event_input(a, PIR_TX_BLANK_MS);
     }
-    radio_tx(frame, len, gap_us);
-#if defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0
-    // Avoid blocking 10.9 ms inside the RF TX path; ADC is sampled in read_batmon() / bat_debug.
+#if BOARD_HAS_BAT_ADC
+    bool ok = radio_tx(frame, len, gap_us);
+    uint32_t tx_min = ok ? radio_tx_min_mv() : 0u;
+    battery_loaded(a, tx_min);
     a->dbg_tx_count++;
+    if (tx_min) {
+        a->dbg_tx_min_mv = (uint16_t)tx_min;
+    }
+    a->dbg_tx_post_mv = (uint16_t)chip_battery_mv();
 #else
+    radio_tx(frame, len, gap_us);
     uint32_t tx_min = radio_tx_min_mv();
     battery_loaded(a, tx_min);
     a->dbg_tx_count++;
@@ -244,8 +247,8 @@ void sensor_app_init(sensor_app_t *a)
     sensor_init(&a->sensor, &cfg, &io);
     sensor_app_set_type(&a->sensor, OWS_SENSOR_TYPE);
     read_batmon(a);
-    // Avoid a boot-time 4 KB flash erase (nv_open compaction/format) on a brownout reset or weak coin cell.
-    bool nv_ro = brownout || (board_battery() && a->idle_mv < OTA_MIN_MV);
+    // Avoid a boot-time 4 KB flash erase (nv_open compaction/format) on a brownout reset, weak cell, or weak rail.
+    bool nv_ro = brownout || (board_battery() && (a->idle_mv < OTA_MIN_MV || sensor_app_rail_mv_if_low()));
     a->nv_ok = nv_ro ? nv_page_open_ro(&a->nv) : nv_page_open(&a->nv);
     if (a->nv_ok) {
         sensor_app_restore_cfg(a);
@@ -288,7 +291,7 @@ void sensor_app_init(sensor_app_t *a)
     }
     if (board_battery()) {
         bool cold_boot = (rst == CHIP_RESET_PWR_ON || rst == CHIP_RESET_PIN);
-        uint32_t boot_mv = chip_battery_mv();
+        uint32_t boot_mv = a->idle_mv;
         if (quiet_boot) {
             // Supply brownout (#159) or watchdog/clock-loss reset: do not blink the ~3.5 mA LED or immediately TX,
             // or a weak cell will collapse below BOD again and loop forever.
@@ -296,7 +299,7 @@ void sensor_app_init(sensor_app_t *a)
             if (cold_boot) {
                 sensor_app_led_blink(a, LED_BLINK_MS, 5);
             }
-        } else if (boot_mv < sensor_app_eff_ota_min_mv(a)) {
+        } else if (boot_mv < sensor_app_eff_ota_min_mv(a) || sensor_app_rail_mv_if_low()) {
             // Below absolute operating floor (default 1800 mV): only give a brief 2-blink
             // low-battery warning on cold power-on (human inserted a dead cell); stay dark on
             // unattended software/OTA/watchdog resets so the LED never drains the battery.

@@ -285,6 +285,7 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
     sensor_app_t *a = ctx;
     uint32_t mv = sensor_app_battery_mv(a);  // the lower of idle and loaded (#75)
     uint32_t min_mv = sensor_app_eff_ota_min_mv(a) + (a->ota_bat_deferred ? OTA_BAT_HYSTERESIS_MV : 0u);
+    uint32_t rail_low = sensor_app_rail_mv_if_low();
     int slot = boot_running_slot();
     uint8_t dst = slot == 0 ? 1u : 0u;
     o->slot = dst;  // the build for the slot not running
@@ -299,7 +300,7 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
         why = OTA_WHY("another board");
     } else if (o->version <= boot_running_version()) {
         why = OTA_WHY("not newer");
-    } else if (mv < min_mv) {
+    } else if (mv < min_mv || rail_low) {
         why = OTA_WHY("battery low");
         low_bat = true;
     }
@@ -336,7 +337,7 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
         return OTA_DONE_OK;
     }
     if (low_bat) {
-        a->sensor.ota.detail = (uint16_t)mv;
+        a->sensor.ota.detail = (uint16_t)(mv < min_mv ? mv : rail_low);
         return OTA_DEFERRED_BATTERY;
     }
     return OTA_DONE_REFUSED;
@@ -346,10 +347,12 @@ uint8_t sensor_app_ota_write(void *ctx, uint32_t off, const uint8_t *data, size_
 {
     sensor_app_t *a = ctx;
     uint32_t mv = sensor_app_battery_mv(a);
-    if (mv < sensor_app_eff_ota_min_mv(a)) {
+    uint32_t min_mv = sensor_app_eff_ota_min_mv(a);
+    uint32_t rail_low = sensor_app_rail_mv_if_low();
+    if (mv < min_mv || rail_low) {
         sensor_console_puts("ota deferred: battery low\r\n");
         a->ota_bat_deferred = true;
-        a->sensor.ota.detail = (uint16_t)mv;
+        a->sensor.ota.detail = (uint16_t)(mv < min_mv ? mv : rail_low);
         return OTA_DEFERRED_BATTERY;
     }
     uint32_t total = SLOT_IMAGE_OFFSET + a->ota_offer_size;

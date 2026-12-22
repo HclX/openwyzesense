@@ -258,7 +258,12 @@ static void on_input(sensor_app_t *a, int input, bool level)
         a->button_down_ms = a->in[INPUT_BUTTON].since;
         a->long_press_done = false;
     } else if (!a->long_press_done && a->in[INPUT_BUTTON].since - a->button_down_ms <= SHORT_PRESS_MAX_MS) {
+#if BOARD_HAS_BAT_ADC
+        if (a->sensor.low_battery || sensor_app_battery_mv(a) < sensor_app_eff_ota_min_mv(a) ||
+            sensor_app_rail_mv_if_low()) {
+#else
         if (a->sensor.low_battery || chip_battery_mv() < sensor_app_eff_ota_min_mv(a)) {
+#endif
             sensor_app_led_blink(a, LED_BLINK_MS, 2);
         } else {
             sensor_app_led_blink(a, LED_BLINK_MS, 1);

@@ -46,6 +46,9 @@ bool board_allows_tx_power_14dbm(void);
 
 // Optional raw battery voltage in mV from an external ADC pin (0 if the board uses AON_BATMON / VDDS).
 uint32_t board_battery_adc_mv(void);
+// Non-blocking external ADC sampling hook invoked inside radio_tx() (no-op returning 0 when no ADC pin).
+// phase: 0=reset for new frame, 1=begin/poll while PA is ACTIVE, 2=end (idempotent) and return min mV.
+uint32_t board_battery_adc_tx(int phase);
 
 // Debugging a new board: the DIOs in mask become inputs (pull: BOARD_PULL_*); their levels (bit n: DIO n). The host
 // board: 0. Not for pins in use (the console, LEDs).
