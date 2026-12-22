@@ -13,7 +13,7 @@
 #define PIR_BUCKET_MS  10000u   // stock motion_v1: twelve 10 s PIR pulse buckets
 #define PIR_SUMMARY_MS 120000u  // stock motion_v1 v0.0.0.25: 0xAB summary every 120 s while active
 #endif
-#define PIR_CLEAR_MS 40000u  // stock motion_v1: 0xA2 (0) clear 40 s (0x28) after last PIR pulse
+#define PIR_CLEAR_MS 300000u  // default 5 min clear after last PIR pulse (stock gateway B0[9] overrides)
 
 static uint32_t pir_clear_ms(const sensor_t *s)
 {

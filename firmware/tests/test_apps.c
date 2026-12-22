@@ -2430,7 +2430,7 @@ static void test_zero_ladder_migration(void)
     CHECK(a && a->p[8 + 14] == 1);
 }
 
-// TASK-13: sensor-motion-v1 PIR power (DIO11), RF-TX 2 s IRQ blanking, 40 s retriggerable clear + 0xAB + dual-slot OTA
+// TASK-13: sensor-motion-v1 PIR power (DIO11), RF-TX 2 s IRQ blanking, 5 min retriggerable clear + optional 0xAB + dual-slot OTA
 static void pir_pulse(void)
 {
     host_input(sn, INPUT_EVENT, true);
@@ -2497,8 +2497,8 @@ static void test_motion_v1_pir_and_ota(void)
     CHECK(event_alarms(from, 0) == 0 && sensor_app.sensor.pir.active);
 #endif
 
-    // At 40 s after the last pulse (+105 s + 40 s = +145 s): 0xA2 (state=0) clears motion
-    const pkt_t *a0 = alarm_from(mac, APP_EVENT, 35000);
+    // At 300 s (5 min) after the last pulse (+105 s + 300 s = +405 s): 0xA2 (state=0) clears motion
+    const pkt_t *a0 = alarm_from(mac, APP_EVENT, 300000);
     CHECK(a0 && a0->p[8 + 14] == 0 && !sensor_app.sensor.pir.active);
 
     // Dual-slot OTA updates sensor-motion-v1 into Slot B while preserving SENSOR_MOTION_V1 in NV and PIR power on
@@ -3868,7 +3868,7 @@ static void test_brownout_boot_suppression(void)
 // 5. Unsecured bat_debug backs off exponentially when the gateway is offline and recovers when ACKed.
 static void test_battery_reliability(void)
 {
-    // 1. Short PIR pulse during 2 s TX blanking must clear after 40 s (no stuck-active 0xAB storm).
+    // 1. Short PIR pulse during 2 s TX blanking must clear after 300 s (no stuck-active loop).
     boot_world();
     sn->battery = true;
     host_boot(sn);
@@ -3885,7 +3885,7 @@ static void test_battery_reliability(void)
     host_input(sn, INPUT_EVENT, false);  // PIR drops LOW while blanked (< 2 s pulse)
     run(2500);                           // blanking expires: must sync pin_high = false
     CHECK(!sensor_app.event_blanked && !sensor_app.sensor.pir.pin_high);
-    CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_EVENT, 45000) != NULL);  // A2(0) clear after 40 s
+    CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_EVENT, 305000) != NULL);  // A2(0) clear after 300 s
     run(500);  // finish MAC ACK to A2(0) before sampling idle RX baseline
     CHECK(!sensor_app.sensor.pir.active && !sensor_app.sensor.pir.pin_high && !sn->rx_on);
     CHECK(event_alarms(pk0, 1) >= 1 && event_alarms(pk0, 0) >= 1);
