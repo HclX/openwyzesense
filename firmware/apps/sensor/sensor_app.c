@@ -77,7 +77,7 @@ static void read_batmon(sensor_app_t *a)
 
 void sensor_app_send_bat_debug(sensor_app_t *a, uint32_t delay_ms)
 {
-    uint8_t d[16] = {0};
+    uint8_t d[16];
     uint32_t idle = chip_battery_mv();
     int t = chip_temperature_c();
     uint32_t fmin = chip_flash_min_mv();
@@ -89,6 +89,7 @@ void sensor_app_send_bat_debug(sensor_app_t *a, uint32_t delay_ms)
     ows_put_be16(d + 9, a->dbg_tx_count);
     d[11] = (uint8_t)(int8_t)t;
     d[12] = (uint8_t)((a->sensor.low_battery ? 1u : 0u) | (a->have_loaded ? 2u : 0u));
+    d[13] = d[14] = d[15] = 0;
     sensor_send_debug(&a->sensor, d, sizeof d, delay_ms, a->now_ms);
 }
 
@@ -306,12 +307,21 @@ void sensor_app_init(sensor_app_t *a)
 static void bat_debug_step(sensor_app_t *a, uint32_t bat_dbg_ms)
 {
     sensor_t *s = &a->sensor;
-    if (!bat_dbg_ms || s->state != SENSOR_JOINED || !time_reached(a->now_ms, a->next_bat_debug_ms)) {
+    if (!bat_dbg_ms || s->state != SENSOR_JOINED) {
         return;
     }
     bool secured = sensor_is_secured(s);
+    bool acked = s->acks != a->dbg_last_acks && (!secured || s->sl.session);
+    if (!time_reached(a->now_ms, a->next_bat_debug_ms)) {
+        if (a->dbg_no_ack_streak && acked) {
+            a->dbg_no_ack_streak = 0;
+            a->dbg_last_acks = s->acks;
+            a->next_bat_debug_ms = a->now_ms + bat_dbg_ms;
+        }
+        return;
+    }
     uint32_t next_delay = bat_dbg_ms;
-    if (!a->dbg_sent || (s->acks != a->dbg_last_acks && (!secured || s->sl.session))) {
+    if (!a->dbg_sent || acked) {
         a->dbg_no_ack_streak = 0;
         a->dbg_last_acks = s->acks;
     } else {
@@ -388,7 +398,9 @@ uint32_t sensor_app_step(sensor_app_t *a)
     }
 
     sensor_app_unblank_if_due(a);
+#if BOARD_HAS_PULSE || BOARD_INPUT_EVENT_ENABLE_DIO >= 0
     sensor_app_pulse_prepare(a);
+#endif
     uint32_t input_wait = sensor_app_poll_inputs(a);
     uint32_t long_wait = sensor_app_check_long_press(a);
     sensor_console_watch_step(a, &input_wait);
@@ -400,7 +412,9 @@ uint32_t sensor_app_step(sensor_app_t *a)
     uint32_t bat_dbg_ms = sensor_app_eff_bat_debug_ms(a);
     bat_debug_step(a, bat_dbg_ms);
     sensor_tick(s, a->now_ms);
+#if BOARD_HAS_PULSE || BOARD_INPUT_EVENT_ENABLE_DIO >= 0
     sensor_app_pulse_finish(a);
+#endif
 
     // Refresh now_ms after blocking radio_tx()/flash ops so sleep calculations and RX ceilings stay accurate.
     a->now_ms = clock_now_ms();
@@ -430,9 +444,11 @@ uint32_t sensor_app_step(sensor_app_t *a)
     if (a->event_blanked) {
         time_min_wait(&wait, a->now_ms, a->event_blank_until);
     }
+#if BOARD_HAS_PULSE
     if (sensor_app_pulse_can_sleep(a) && (!a->event_powered || (a->event_pulse_active && !a->event_pulse_settled))) {
         time_min_wait(&wait, a->now_ms, a->event_pulse_at);
     }
+#endif
     if (a->climate_sampling || sensor_app_climate_want_sample(a)) {
         time_min_wait(&wait, a->now_ms, a->climate_at);
     }

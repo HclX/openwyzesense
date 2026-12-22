@@ -129,6 +129,7 @@ typedef struct {
     uint32_t acks;         // frames of ours ACKed since the start (the app: has it talked to its gateway)
     bool check_in;         // the A1 queued by sensor_check_in: JOIN_POLLS polls after it, any type
     bool gw_ours;          // the gateway's A6/B0 said it is ours (wyze_app.h A6_OURS_*)
+    uint8_t dbg_miss;      // consecutive ACT_OWS_DEBUG ACK timeouts while sl.session is up (#193)
     uint16_t gw_features;  // ... and these features
     bool info_pending;     // APP_OWS_INFO (0xC4) scheduled for info_at
     uint32_t info_at;
