@@ -324,6 +324,15 @@ sequenceDiagram
     Sensor->>GW: Initial 0xA1 (Status) / 0xE8 (Climate)
 ```
 
+**The host ends up with the current state** (`sensor_t.unsynced`, #199, #200). A report nobody ACKs is given up after
+its resends. If it carried the state (`0xA2`; leak `0xEA`; climate `0xE8`), the state *as it is then* goes again after
+1, 5 and 15 min, and after that in place of the `0xA1` of each heartbeat, so a long outage costs no more than plain
+heartbeats. The first one ACKed is followed by the `0xA1` it stood in for. The same happens at a start of a joined
+sensor, since the state may have changed while it was off or in a reset: 3 s after the start, or 5 min after a brownout
+or a watchdog reset (`QUIET_BOOT_REPORT_MS`), so that a weak cell is not pulled down again. A motion sensor starts as
+"no motion"; a climate sensor's first sample goes anyway. On a secured link the report itself stays queued until there
+is a session (`docs/design/security.md`). An ACK means the gateway has it; it does not mean the host does (#201).
+
 ---
 
 ## 5. Host Protocol & Gateway Design (`firmware/common/gateway.c`, `host_proto.c`)

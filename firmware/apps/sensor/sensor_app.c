@@ -265,9 +265,15 @@ void sensor_app_init(sensor_app_t *a)
     if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
         sensor_app_sync_leak_fields(a);
     } else {
-        a->sensor.state_byte = a->in[INPUT_EVENT].level;
+        // A PIR pin high at the start is no motion yet: sensor_pir() reports it, and its end, from the next edge
+        a->sensor.state_byte = a->in[INPUT_EVENT].level && a->sensor.cfg.type != SENSOR_MOTION_V1 &&
+                               a->sensor.cfg.type != SENSOR_MOTION_V2;
     }
     a->joined_at_boot = a->sensor.state == SENSOR_JOINED;
+    if (a->joined_at_boot) {  // the state may have changed while we were off or resetting: the first heartbeat has it
+        a->sensor.unsynced = 1;
+        a->sensor.next_heartbeat = a->now_ms + (quiet_boot ? QUIET_BOOT_REPORT_MS : BOOT_REPORT_MS);
+    }
     sensor_console_boot_banner(cfg.mac);
 
     if (!radio_init()) {

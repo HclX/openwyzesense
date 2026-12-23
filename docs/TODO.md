@@ -43,6 +43,9 @@ the evidence.
 - `TASK-03`, `TASK-05`: `test_hw.py` and `test_hw_tx.py` on the LaunchPad.
 - `TASK-04`: `test_hw_sensor.py`; on a coin cell, fast magnet toggles while the gateway is out of reach: the settled
   state is never dropped or inverted.
+- #199, #200: on a battery sensor without the secured link, move the magnet with the gateway unplugged, plug it in
+  within 5 min: the state arrives without touching the sensor (by 6 min after the change). Take the cell out, move the
+  magnet, put it back: the new state arrives within 10 s. `bench_test.py --cases reboot` checks the second by console.
 - `TASK-06`: a contact gateway keeps `BL_CONFIG` `0xC5FE0AC5`; `/contact/flash` refuses an image with a bad
   `BL_CONFIG`.
 - `TASK-07`: `test_hw_tx.py::test_gateway_keeps_its_table_in_flash` and a 35-cycle pair / delete loop (real page 30

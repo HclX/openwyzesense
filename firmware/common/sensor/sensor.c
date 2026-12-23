@@ -293,6 +293,31 @@ void sensor_queue_report(sensor_t *s, uint8_t msg, uint32_t now)
     }
 }
 
+// The report that carries the state: the one the type sends when it changes.
+static uint8_t state_report(const sensor_t *s)
+{
+    return s->cfg.type == SENSOR_CLIMATE_V2 ? APP_CLIMATE : s->cfg.type == SENSOR_LEAK_V2 ? APP_ALARM2 : APP_EVENT;
+}
+
+// Nobody took a report: if it had the state, it goes again in 1, 5 and 15 min, then with each heartbeat (in place
+// of its A1, so that a long outage costs no more than before).
+static void report_lost(sensor_t *s, uint8_t msg, uint32_t now)
+{
+    static const uint8_t RETRY_MIN[] = {1, 5, 15};
+    if (msg != state_report(s)) {
+        return;
+    }
+    if (s->unsynced < sizeof RETRY_MIN) {
+        uint32_t at = now + RETRY_MIN[s->unsynced] * 60000u;
+        if (time_before(at, s->next_heartbeat)) {
+            s->next_heartbeat = at;
+        }
+    }
+    if (s->unsynced < UINT8_MAX) {
+        s->unsynced++;
+    }
+}
+
 static void start_scan(sensor_t *s, uint32_t now)
 {
     s->state = SENSOR_SCANNING;
@@ -491,6 +516,10 @@ static void on_ack_data(sensor_t *s, const mac_frame_t *m, uint32_t now)
         }
     } else if (msg) {
         memmove(s->queued, s->queued + 1, (size_t)(--s->n_queued) * sizeof s->queued[0]);
+        if (s->unsynced && msg == state_report(s)) {  // the host has it now: the A1 it went in place of
+            s->unsynced = 0;
+            sensor_queue_report(s, APP_STATUS, now);
+        }
         if (msg == APP_STATUS) {  // after A1: poll for the time / for commands
             s->next_heartbeat = now + sensor_heartbeat_ms(s);
             bool v2 = is_v2_contact_or_motion(s->cfg.type) || s->check_in;
@@ -872,6 +901,7 @@ static void on_ack_timeout(sensor_t *s, uint32_t now)
         return;
     }
     if (s->step == ACT_REPORT && s->n_queued) {
+        report_lost(s, s->queued[0].msg, now);
         memmove(s->queued, s->queued + 1, (size_t)(--s->n_queued) * sizeof s->queued[0]);
     }
     sensor_next_step(s, now + SENSOR_REPORT_GAP_MS);
@@ -953,7 +983,10 @@ void sensor_tick(sensor_t *s, uint32_t now)
     sensor_pir_tick(s, now);
     if (s->state == SENSOR_JOINED && time_reached(now, s->next_heartbeat)) {
         s->next_heartbeat = now + sensor_heartbeat_ms(s);
-        sensor_queue_report(s, APP_STATUS, now);
+        if (s->cfg.type == SENSOR_CLIMATE_V2 && !s->sent_climate) {
+            s->unsynced = 0;  // nothing measured yet: the first sample goes anyway
+        }
+        sensor_queue_report(s, s->unsynced ? state_report(s) : APP_STATUS, now);
         uint8_t period = (s->cfg.type == SENSOR_MOTION_V1 || s->cfg.type == SENSOR_CONTACT_V1) ? 6 : 12;
         if (s->gw_ours && !s->low_battery && s->stock_b0_streak < 3 && ++s->heartbeat_info_count >= period) {
             s->heartbeat_info_count = 0;

@@ -542,6 +542,7 @@ static void test_reset_keeps_the_pairing(void)
 static void test_heartbeat(void)
 {
     const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    run(15000);  // past the reports of the start before
     uint64_t on0 = host_rx_on_us(sn), t0 = host_now_us();
     // a v2 contact sensor's heartbeat (A1) comes every 120 min
     const pkt_t *r = alarm_from(mac, APP_STATUS, 121 * 60000);
@@ -550,6 +551,16 @@ static void test_heartbeat(void)
     // its receiver was on only around its own frames: well under 0.1 % of the time
     CHECK((host_rx_on_us(sn) - on0) * 1000 < host_now_us() - t0);
     CHECK(gw->nv_bad_writes == 0 && sn->nv_bad_writes == 0);
+}
+
+// Alarms (0x5319) of type from mac since got index from
+static int alarms_since(size_t from, const uint8_t mac[8], uint8_t type)
+{
+    int k = 0;
+    for (size_t i = from; i < n_got; i++) {
+        k += got[i].cmd == HOST_ALARM && got[i].n > 22 && got[i].p[8] == type && !memcmp(got[i].p + 9, mac, 8);
+    }
+    return k;
 }
 
 static int event_alarms(size_t from, int state)
@@ -598,6 +609,52 @@ static void test_inputs(void)
     run(5000);
     CHECK(event_alarms(from, 0) + event_alarms(from, 1) == 0);
     CHECK(sn->tx_frames == tx0 && host_rx_on_us(sn) == on0);
+}
+
+// The door opened while the sensor had no power, or was in a reset: the host hears it after the start (#200)
+static void test_change_while_off(void)
+{
+    boot_world();
+    handshake();
+    pair(true);
+    const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    run(15000);
+    size_t from = n_got;
+    host_input(sn, INPUT_EVENT, true);
+    host_boot(sn);
+    run(15000);
+    CHECK(event_alarms(from, 1) == 1 && event_alarms(from, 0) == 0);
+    CHECK(alarms_since(from, mac, APP_STATUS) == 1 && sensor_app.sensor.unsynced == 0);
+
+    // the gateway hears nothing at the start: the state goes when it does
+    host_input(sn, INPUT_EVENT, false);
+    gw->miss_frames = 1000;
+    host_boot(sn);
+    run(15000);
+    CHECK(sensor_app.sensor.unsynced == 2);  // 1: the start; 2: one report given up
+    gw->miss_frames = 0;
+    from = n_got;
+    run(6u * 60000);
+    CHECK(event_alarms(from, 0) == 1 && event_alarms(from, 1) == 0 && sensor_app.sensor.unsynced == 0);
+
+    // a brownout: silent for 5 min (the cell recovers), then the state
+    host_input(sn, INPUT_EVENT, true);
+    sn->battery = true;
+    sn->battery_mv = 2400;
+    sn->reset_source = CHIP_RESET_VDDS;
+    host_boot(sn);
+    from = n_got;
+    unsigned tx0 = sn->tx_frames;
+    run(4u * 60000);
+    CHECK(sn->tx_frames == tx0);
+    run(2u * 60000);
+    CHECK(event_alarms(from, 1) == 1 && sensor_app.sensor.unsynced == 0);
+
+    // a sensor that never joined says nothing
+    boot_world();
+    tx0 = sn->tx_frames;
+    run(10000);
+    CHECK(sn->tx_frames == tx0 && !sensor_app.sensor.unsynced);
 }
 
 // The sensor misses the gateway's ACK and sends its report again: the host gets it twice, as from a stock dongle,
@@ -1767,16 +1824,6 @@ static size_t last_from_sensor(size_t from, uint8_t pt[APP_MAX_PAYLOAD], uint8_t
     return n;
 }
 
-// Alarms (0x5319) of type from mac since got index from
-static int alarms_since(size_t from, const uint8_t mac[8], uint8_t type)
-{
-    int k = 0;
-    for (size_t i = from; i < n_got; i++) {
-        k += got[i].cmd == HOST_ALARM && got[i].n > 22 && got[i].p[8] == type && !memcmp(got[i].p + 9, mac, 8);
-    }
-    return k;
-}
-
 // A frame on the air from an attacker's radio (a device in "another process")
 static void inject(const uint8_t *frame, size_t len)
 {
@@ -1860,6 +1907,7 @@ static void test_secure_link(void)
     CHECK(say("event 0", "ok", 100));
     r = alarm_from(mac, APP_EVENT, 10000);
     CHECK(r && r->p[8 + 14] == 0 && sensor_app.sensor.sl.session);
+    run(15000);  // the A1 after it, and its polls
 
     // the gateway restarts and its host pushes the key again: the sensor's next report finds no session (no ACK),
     // it says hello at once, and the report goes again
@@ -4128,6 +4176,7 @@ int main(void)
     test_reset_keeps_the_pairing();
     test_heartbeat();
     test_inputs();
+    test_change_while_off();
     test_battery_led();
     test_battery_console_awake();
     test_any_nv_page_boots();

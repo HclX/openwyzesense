@@ -103,6 +103,8 @@
 #define CONFIRM_MS            60000u    // an OTA image that runs this long confirms itself (docs/design/ota.md)
 #define LED_BLINK_MS          100u      // standardized LED blink half-period (100 ms ON / 100 ms OFF)
 #define OTA_WINDOW_MS         (5u * 60 * 1000)
+#define BOOT_REPORT_MS        3000u             // after a start: the current state, then an A1
+#define QUIET_BOOT_REPORT_MS  (5u * 60 * 1000)  // after a brownout or watchdog reset: the state report waits this long
 #define OTA_POLL_EVERY_MS     10000u  // in the window: an update staged after the press is still found within this
 
 #ifndef BOARD_OTA_MIN_MV

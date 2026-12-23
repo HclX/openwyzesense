@@ -358,6 +358,11 @@ def case_reboot(ser, link, mac, _ctx):
     info = parse_sensor_info(ser.cmd('info', wait_s=0.5))
     print(f'  post-reboot sensor info: {info["raw"] if info else None}')
     assert info and info['mac'] == mac.decode() and info['state'] == 4
+    # its state goes again 3 s after the start, though nothing changed (#200): one A2 for "event 0", one for the start
+    pkts += collect_host(link, 8.0)
+    events = [p for p in pkts if p['cmd'] == host.ALARM and p['payload'][8:9] == b'\xa2' and mac in p['payload']]
+    print(f'  A2 reports: {len(events)}')
+    assert len(events) >= 2, 'no state report after the reboot'
 
 
 def case_legacy_info(ser, link, mac, _ctx):

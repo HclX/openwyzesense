@@ -139,6 +139,9 @@ typedef struct {
     uint32_t debug_at;
     uint8_t debug_len;
     uint8_t debug_data[18];
+    // The host may not have our state (a report given up, a start): sent again with next_heartbeat. Counts the times
+    // given up, for the retry gaps; 0: the host has it. Fills padding, so sensor_t keeps its size.
+    uint8_t unsynced;
     struct {            // the secured link (seclink.h, docs/design/security.md), with a gateway that has A6_OURS_SECURE
         bool have_key;  // its key, from the gateway at the pairing (kept with the join: the app saves key[])
         bool session;   // a session with the gateway since this start
