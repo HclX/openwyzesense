@@ -3860,6 +3860,73 @@ static void test_brownout_boot_suppression(void)
     CHECK(sn->max_zero_waits <= 2);
 }
 
+// An A1 goes out now, and blanks the PIR input
+static void heartbeat_now(void)
+{
+    sensor_app.sensor.next_heartbeat = sensor_app.now_ms;
+    sn->woken = true;
+    for (int i = 0; i < 500 && !sensor_app.event_blanked; i++) {
+        run(1);
+    }
+    CHECK(sensor_app.event_blanked);
+}
+
+// Motion that starts while the PIR input is blanked after an unrelated frame (here a heartbeat, #202)
+static void test_motion_in_tx_blank(void)
+{
+    boot_world();
+    sn->battery = true;
+    host_boot(sn);
+    handshake();
+    CHECK(say("type motion", "ok", 100));
+    pair_as(false, SENSOR_MOTION_V1);
+    run(10000);
+    CHECK(!sensor_app.event_blanked && !sensor_app.sensor.pir.active);
+
+    // 1. The PIR rises 0.5 s after the heartbeat and stays high for 5 s
+    size_t from = n_got;
+    heartbeat_now();
+    run(500);
+    host_input(sn, INPUT_EVENT, true);
+    run(5000);
+    host_input(sn, INPUT_EVENT, false);
+    run(1000);
+    CHECK(event_alarms(from, 1) == 1 && sensor_app.sensor.pir.active);
+    run(310000);  // clears as any motion does
+    CHECK(event_alarms(from, 0) == 1 && !sensor_app.sensor.pir.active);
+
+    // 2. The TX sets off the PIR, whose output holds for 2.3 s (an AM312): no motion, and no frame because of it
+    run(10000);
+    from = n_got;
+    heartbeat_now();
+    run(1000);  // its poll is the last TX, and starts the blank again
+    uint32_t left = sensor_app.event_blank_until - sensor_app.now_ms;
+    CHECK(sensor_app.event_blanked && left > 1500 && left < 2000);
+    host_input(sn, INPUT_EVENT, true);
+    run(2300);
+    host_input(sn, INPUT_EVENT, false);
+    run(10000);
+    CHECK(event_alarms(from, 1) == 0 && !sensor_app.sensor.pir.active && !sensor_app.event_blanked);
+
+    // 3. While motion is on, a pulse that starts in the blank and lasts puts off the clear, as one outside it does
+    from = n_got;
+    host_input(sn, INPUT_EVENT, true);
+    run(500);
+    host_input(sn, INPUT_EVENT, false);
+    run(200000);
+    CHECK(event_alarms(from, 1) == 1 && sensor_app.sensor.pir.active);
+    heartbeat_now();
+    run(500);
+    host_input(sn, INPUT_EVENT, true);
+    run(5000);
+    host_input(sn, INPUT_EVENT, false);
+    run(200000);
+    CHECK(event_alarms(from, 0) == 0 && sensor_app.sensor.pir.active);
+    run(110000);
+    CHECK(event_alarms(from, 0) == 1 && !sensor_app.sensor.pir.active);
+    CHECK(sn->max_zero_waits <= 2);
+}
+
 // Battery reliability regressions:
 // 1. Short (< 2 s) PIR pulse during PIR_TX_BLANK_MS clears cleanly instead of sticking active forever.
 // 2. Short-press OTA does not spin the CPU (wait == 0) while info_pending waits behind active OTA.
@@ -4174,6 +4241,7 @@ int main(void)
     test_coverage_gaps();
     test_brownout_boot_suppression();
     test_battery_reliability();
+    test_motion_in_tx_blank();
     test_unkeyed_outage_and_watchdog();
     test_leak_v2_app();
     test_climate_v2_app();
