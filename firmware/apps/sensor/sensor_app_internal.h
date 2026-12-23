@@ -95,7 +95,10 @@
 #define BOARD_MIN_LOW_BAT_WARN_MV 1700u  // configurable floor for experiments; default stays LOW_BAT_WARN_MV
 #endif
 #define MIN_LOW_BAT_WARN_MV BOARD_MIN_LOW_BAT_WARN_MV
-#define MAX_LOW_BAT_WARN_MV 3200u
+#ifndef BOARD_MAX_LOW_BAT_WARN_MV
+#define BOARD_MAX_LOW_BAT_WARN_MV 2700u  // the flag clears OTA_BAT_HYSTERESIS_MV above it: a new cell must get there
+#endif
+#define MAX_LOW_BAT_WARN_MV BOARD_MAX_LOW_BAT_WARN_MV
 #ifndef BOARD_MIN_OTA_MIN_MV
 #define BOARD_MIN_OTA_MIN_MV 1700u  // configurable floor (below CC1310 1.8 V spec, test-only); default OTA_MIN_MV
 #endif

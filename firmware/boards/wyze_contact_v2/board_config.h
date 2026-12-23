@@ -28,6 +28,7 @@
 #define BOARD_LOW_BAT_WARN_MV         1150     // single 1.5 V AAA (avoid default 2625 mV 3V-cell threshold)
 #define BOARD_LOW_BAT_CLEAR_MV        1250     // clear low_bat on a fresh AAA (>= 1.25 V loaded)
 #define BOARD_MIN_LOW_BAT_WARN_MV     1000     // allow TLV tuning for 1xAAA
+#define BOARD_MAX_LOW_BAT_WARN_MV     1300     // a fresh AAA under load must clear it (+ 75 mV)
 #define BOARD_OTA_MIN_MV              900      // aggressive 1xAAA loaded flash/OTA floor (VDDS backstop >= 1.8 V)
 #define BOARD_MIN_OTA_MIN_MV          850      // allow TLV tuning for 1xAAA
 #define BOARD_OTA_BAT_HYSTERESIS_MV   75       // resume at 975 mV after a battery defer

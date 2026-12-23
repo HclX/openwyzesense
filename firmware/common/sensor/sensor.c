@@ -619,7 +619,8 @@ bool sensor_on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
                 s->gw_ours = true;
                 // Never let an unauthenticated 0xB0 (e.g. from an unkeyed gateway with GW_FLAG_ANNOUNCE) strip
                 // A6_OURS_SECURE from a sensor that already holds NV_SENSOR_KEY.
-                s->gw_features = feats | (s->sl.have_key ? A6_OURS_SECURE : 0u);
+                // B0_REQ_INFO asks for one frame now, it is no feature to remember (#209).
+                s->gw_features = (uint16_t)(feats & ~B0_REQ_INFO) | (s->sl.have_key ? A6_OURS_SECURE : 0u);
                 if (newly_ours && s->io.save) {
                     s->io.save(s->io.ctx);
                 }

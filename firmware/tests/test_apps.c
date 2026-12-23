@@ -2876,6 +2876,30 @@ static void test_battery_under_load(void)
     sn->tx_sag_mv = 0;
 }
 
+// The highest warning level there is still lets a new cell clear the flag; an earlier version took 3200 mV (#208)
+static void test_low_battery_clears(void)
+{
+    static const uint8_t cfg[8] = {0, 0, 0x80, 0x0C};  // low_bat_warn_mv 3200
+    boot_world();
+    handshake();
+    pair(false);
+    CHECK(nv_write(&sensor_app.nv, 0x21, 1, cfg, sizeof cfg));  // NV_CFG
+    host_boot(sn);
+    CHECK(sensor_app.low_bat_warn_mv == 2700);
+    sn->tx_sag_mv = 400;  // 2.6 V
+    run(15000);
+    for (int i = 0; i < 4; i++) {
+        CHECK(say(i % 2 ? "event 0" : "event 1", "ok", 100));
+        run(5000);
+    }
+    CHECK(sensor_app.sensor.low_battery);
+    sn->tx_sag_mv = 100;  // a new cell: 2.9 V
+    run(30000);
+    CHECK(say("event 1", "ok", 100));
+    run(5000);
+    CHECK(!sensor_app.sensor.low_battery);
+}
+
 static const pkt_t *find_ows_event(size_t from, uint8_t sub)
 {
     for (size_t i = from; i < n_got; i++) {
@@ -4087,6 +4111,8 @@ static void test_battery_reliability(void)
     uint8_t saved_key[16];
     memcpy(saved_key, sensor_app.sensor.sl.key, sizeof saved_key);
     // Start a re-pair while gateway permit is OFF -> fails after 3 scans and restores prior network + key.
+    uint8_t page[HOST_PAGE_SIZE];
+    memcpy(page, sn->page, sizeof page);
     CHECK(say("join", "ok", 100));
     run(5000);
     CHECK(sensor_app.sensor.state == SENSOR_JOINED);
@@ -4095,6 +4121,7 @@ static void test_battery_reliability(void)
     uint16_t klen = 0;
     const uint8_t *nv_k = nv_find(&sensor_app.nv, 0x22, 0, &klen);
     CHECK(nv_k && klen == 16 && memcmp(nv_k, saved_key, 16) == 0);
+    CHECK(!memcmp(page, sn->page, sizeof page));  // nothing changed: nothing written (#209)
     // Report still arrives sealed and accepted by the secured gateway after failed re-pair.
     CHECK(say("event 1", "ok", 100));
     CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_EVENT, 5000) != NULL);
@@ -4546,6 +4573,7 @@ int main(void)
     test_unkeyed_outage_and_watchdog();
     test_leak_v2_app();
     test_climate_v2_app();
+    test_low_battery_clears();
     test_idle_cost();
     test_state_after_faults();
     printf("%d checks, %d failures\n", checks, failures);
