@@ -67,6 +67,7 @@ enum {
 };
 #define GW_FLAGS_SUPPORTED (GW_FLAG_DEDUP | GW_FLAG_OTA | GW_FLAG_ANNOUNCE | GW_FLAG_ROAM)
 #define GW_DEDUP_ENTRIES   8
+#define GW_JOIN_SENDS      3      // a frame of the pairing, while the sensor polls again instead of going on
 #define GW_DEDUP_MS        30000  // a retry comes within seconds; the same A1 two hours on is a new one
 #define GW_MAX_OTA_TARGETS 8      // sensor MACs staged in one OTA wave (plus wildcard "********")
 #define GW_OTA_OFFER_MS    5000   // offer claim before the first block request: yields if the sensor ignores it
@@ -104,6 +105,7 @@ typedef struct {
     uint8_t mac[8];       // association response: the sensor's ASCII MAC (= its extended address)
     uint8_t data[32];     // A4 token, A6 status, keypad reply, our messages (seclink.h), or APP_OWS_CMD (up to 32 B)
     uint8_t len;          // data length for keypad reply / our messages / generic downlink
+    uint8_t sends;        // the pairing's frames: times sent (GW_JOIN_SENDS)
 } gw_pending_t;
 
 typedef struct {

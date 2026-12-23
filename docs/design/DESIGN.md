@@ -324,6 +324,15 @@ sequenceDiagram
     Sensor->>GW: Initial 0xA1 (Status) / 0xE8 (Climate)
 ```
 
+**Frames that meet on the air.** Nobody listens before sending, and a 32-byte report takes 81 ms, so two sensors can
+hide each other's frames.
+
+- *Sensor → gateway* (`retry_jitter_ms()`): a frame without an ACK goes again, 8 times in all, 250 ms later plus 0-3
+  slots of 165 ms. The slots come from the MAC and the frame's number, so two sensors that met once drift apart (#216).
+- *Gateway → sensor* (`send_pending()`, `gw_join_step()`): the pairing goes step by step, so a sensor that polls again
+  did not get the last frame. The association response, `0xA4` and `0xA6` go again on its next poll, 3 times in all
+  (`GW_JOIN_SENDS`), until it goes on to the next step (#217). Other downlinks are sent once.
+
 ---
 
 ## 5. Host Protocol & Gateway Design (`firmware/common/gateway.c`, `host_proto.c`)
