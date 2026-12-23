@@ -20,6 +20,7 @@
 #define POLL_MS             700u  // between data requests while waiting
 #define A5_MS               200u  // A4 -> A5
 #define ACK_TIMEOUT_MS      250u  // resend after (hypothesis 4: identical copies 0.25 s apart)
+#define RETRY_SLOT_MS       165u  // twice a report's 81 ms on the air: one slot apart, two that overlapped are clear
 #define MAX_TRIES           8u
 #define MAX_DEBUG_TRIES     2u    // cap disposable 0xC5 bat_debug retries to avoid multi-second RX/TX drain
 #define WAIT_FRAME_MS       500u  // after an ACK with frame-pending
@@ -118,10 +119,13 @@ void sensor_next_step(sensor_t *s, uint32_t at)
     sensor_schedule(s, next, at);
 }
 
+// How much later than ACK_TIMEOUT_MS a resend goes: 0-3 slots, in another order for every sensor and
+// frame. Two sensors whose frames met once would else meet at every resend, and both reports be lost (#216).
 static uint32_t retry_jitter_ms(const sensor_t *s)
 {
-    uint32_t id = s->short_addr ? s->short_addr : s->cfg.mac[7];
-    return (((id ^ (uint32_t)s->tries) & 0x01u) * 64u) + (((id >> 1) & 0x01u) * 16u);
+    uint32_t h = (ows_get_be32(s->cfg.mac + 4) ^ ((uint32_t)s->out[2] << 16)) * 0x9E3779B1u;  // out[2]: frame number
+    h = (h ^ (h >> 15)) * 0x85EBCA6Bu;
+    return ((h >> (30u - 2u * s->tries)) & 3u) * RETRY_SLOT_MS;
 }
 
 // Sends a frame. With ack: keeps it for resending until its ACK comes.

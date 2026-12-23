@@ -2534,6 +2534,60 @@ static size_t count_ota_ok(size_t from)
     return n;
 }
 
+// Two sensors whose reports overlap on the air: the resends must drift apart, so that the host gets both
+static void test_two_reports_at_once(void)
+{
+    static sensor_app_t sensor2_app;
+    host_reset();
+    n_got = sn_len = 0;
+    host_rx_init(&host_rx);
+    gw = host_add("gateway", &gw_app, HOST_APP(gateway));
+    sn = host_add("sensor1", &sensor_app, HOST_APP(sensor));
+    host_dev_t *sn2 = host_add("sensor2", &sensor2_app, HOST_APP(sensor));
+    sn->has_mac = sn2->has_mac = true;
+    memcpy(sn->mac, "77AAA001", 8);
+    memcpy(sn2->mac, "77AAA002", 8);
+    host_boot(gw);
+    host_boot(sn);
+    host_boot(sn2);
+    host_run(100);
+    handshake();
+    pair(false);
+    run(10000);
+    CHECK(call(HOST_SET_SCAN, "\x01", 1) != NULL);
+    host_console_send(sn2, (const uint8_t *)"join\r\n", 6);
+    CHECK(wait_host(HOST_SCAN_RESULT, 15000) != NULL);
+    CHECK(call(HOST_GET_R1, "77AAA0020123456789ABCDEF", 24) != NULL);
+    CHECK(call(HOST_SET_SCAN, "\x00", 1) != NULL);
+    CHECK(call(HOST_VERIFY_SENSOR, "77AAA002\xff\x04", 10) != NULL);
+    run(15000);
+    CHECK(sensor2_app.sensor.state == SENSOR_JOINED);
+
+    // An ACK has only the frame's number: here both count alike, and each would take the other's ACK for its own
+    sensor2_app.sensor.seq += 100;
+
+    bool level = false;
+    static const uint16_t short2[] = {2, 5};  // sensor 1 has 1; 5 has the same two low bits
+    for (int k = 0; k < 2; k++) {
+        gw_app.gw.sensors[1].short_addr = sensor2_app.sensor.short_addr = short2[k];
+        int lost = 0, rounds = 0;
+        for (int d = -75; d <= 75; d += 5, rounds++) {  // a report is 81 ms long
+            size_t from = n_got;
+            level = !level;
+            host_input(d < 0 ? sn : sn2, INPUT_EVENT, level);
+            run((uint32_t)(d < 0 ? -d : d));
+            host_input(d < 0 ? sn2 : sn, INPUT_EVENT, level);
+            run(8000);
+            lost += !alarms_since(from, (const uint8_t *)"77AAA001", APP_EVENT) +
+                    !alarms_since(from, (const uint8_t *)"77AAA002", APP_EVENT);
+        }
+        if (lost) {
+            fprintf(stderr, "short addresses 1 and %u: %d of %d reports lost\n", short2[k], lost, 2 * rounds);
+        }
+        CHECK(lost == 0);
+    }
+}
+
 // Multi-sensor batch & wildcard fleet OTA (TASK-16): two sensors on the same radio air short-pressed back-to-back
 // update cleanly one after the other without block collisions or extra button presses.
 static void test_ota_multi_sensor_and_wildcard(void)
@@ -4146,6 +4200,7 @@ int main(void)
     test_software_sbl_entry_apps();
     test_zero_ladder_migration();
     test_motion_v1_pir_and_ota();
+    test_two_reports_at_once();
     test_ota_multi_sensor_and_wildcard();
     test_repurposed_diy_profile_and_ota();
     test_ota_update();
