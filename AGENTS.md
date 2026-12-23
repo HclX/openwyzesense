@@ -49,6 +49,24 @@ with the user (HclX) reviewing. Read this file first, then the files it points t
    it (paste the test summary lines), and anything left open. The user reviews and merges.
 7. Unsure about anything that could touch hardware, the radio or the user's home network: ask in the issue and wait.
 
+### Hardware-in-the-loop (HIL) RF verification
+
+When your task allows using the RF bench (Wyze USB dongle + CC1310 LaunchPad on the test PAN):
+
+- **Run both suites end-to-end before finishing firmware changes**: use `uv run python tools/run_hil_all.py` (runs
+  `tools/bench_test.py --require-ota` followed by `tools/bench_secure_test.py --with-ota`, never silently skipping OTA).
+- **Keep HIL scripts in sync with every change**: whenever a PR adds or changes sensor or gateway RF behavior, add or
+  update the matching case in `tools/bench_test.py` and/or `tools/bench_secure_test.py` in the same PR. For hardware
+  features the LaunchPad lacks (e.g. `BOARD_HAS_BAT_ADC` cell voltage dividers on `contact-v2` / `motion-v2`), also
+  perform a real-device smoke check.
+- **Run the full HIL suite last**: `motion_profile` waits the full 300 s (`PIR_CLEAR_MS`) and the full OTA + secured
+  run takes ~20 minutes. Finish and verify everything else first (native `ctest`, `fw` build, `pytest`, `tools/lint.sh`,
+  and any fast targeted `--cases` checks), then run `tools/run_hil_all.py` once at the end to avoid redundant slow runs.
+- **Restore the local test instance when done**: stop the local test `wyzesense2mqtt-rs` daemon before running HIL (it
+  owns `/dev/hidraw0`). Once all testing is done and confirmed no longer needed, restart the local test instance
+  (`mosquitto` + `wyzesense2mqtt-rs` with its proper working directory), verify ports/CWD/dongle connectivity, and stop
+  monitoring it so other agents can take over cleanly.
+
 ## Labels
 
 `P1` / `P2` / `P3` priority · `agent-ok` self-contained, another agent may take it · `manual` needs the user's hands
