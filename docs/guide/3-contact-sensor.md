@@ -25,9 +25,9 @@ comes back under the same MAC.
 
 | What you do | What the LED does |
 |---|---|
-| Put the battery in | blinks once (¼ s); 3 times (¼ s) on the first start after an update; 5 quick blinks: low battery |
-| Hold the button **3 seconds** | at 3 seconds, while you still hold it: 3 slow blinks, pairing starts. Then 3 slow blinks: paired; 3 quick: no gateway answered |
-| Press the button **briefly** | one short blink; the sensor checks in and opens a **5-minute update window** (below) |
+| Put the battery in | blinks once; 3 times on the first start after an update; 2 blinks: the battery is too low; 5 blinks: the chip has no MAC |
+| Hold the button **3 seconds** | at 3 seconds, while you still hold it: 3 blinks, pairing starts. Then 3 blinks: paired; 4 blinks: no gateway answered |
+| Press the button **briefly** | one blink (two: the battery is low); the sensor checks in and opens a **5-minute update window** (below) |
 | Move the magnet away / back | nothing: it reports open / closed with the LED off, to save the battery |
 
 Between events the sensor sleeps. It wakes for the magnet, the button and its regular check-ins.
@@ -50,9 +50,9 @@ the same dongle):
 `777B42DF` is the sensor's MAC. Several MACs go comma-separated (`777B42DF,7788CCF6`), and `all` stands for every
 paired sensor of that board type. When the tool says the update is staged, **briefly press each sensor's button**: that
 opens its 5-minute update window, and the gateway updates the sensors one at a time, about 3 minutes each. A sensor
-only accepts an update after a press of its own button, with a battery above 2.5 V, and only a newer version for its
-board. The LED blinks twice when it takes an update, and 5 times quickly when it refuses one for a weak battery or when
-an update failed.
+only accepts an update after a press of its own button, with a battery that holds at least 1.8 V under load, and only a
+newer version for its board. The LED blinks 3 times when it takes an update and 4 times when the transfer failed. When
+it refuses one, the LED stays dark and the tool shows the reason.
 
 ## DIY sensor types
 

@@ -33,8 +33,9 @@ From stock binary disassembly (`docs/FACTS.md` §4.1 & §5, `docs/stock-unknowns
 - **Already implemented**:
   - MAC is read directly from read-only CCFG (`0x1FFCC`) with zero boot-time NV writes; `OWNV` (`nvstore.c`) stages
     compactions safely.
-  - Boot-time warning blink (`5 × 200 ms`) when `chip_battery_mv() <= BOOT_LOW_BAT_MV` (`2590 mV`, `sensor_app.c:735`).
-  - Pre-flight (`ota_offer`) and per-write (`ota_write`) OTA guards at `OTA_MIN_MV` (`2500 mV`, `sensor_app.c:268, 285`).
+  - Boot-time warning: 2 blinks (100 ms) on a power-on below `OTA_MIN_MV` (#168; stock: `5 × 200 ms` at `2590 mV`).
+  - OTA guards at the offer and before every write at `OTA_MIN_MV`: `1800 mV` by default (#168, the chip's limit for
+    flash operations), v2 contact `900 mV` on its 1.5 V cell. The host can set another value (`OWS_CFG_OTA_MIN_MV`).
 - **Done (#75, 2026-11-01)**:
   1. **Sampled during the frame, not after it**: `radio_tx()` (`soc/cc13x0/radio.c`) starts the frame with
      `RF_postCmd()`, switches BATMON to continuous measurement, and keeps its lowest reading while the RF command is
@@ -65,7 +66,8 @@ From stock binary disassembly (`docs/FACTS.md` §4.1 & §5, `docs/stock-unknowns
      changed reading (BAT is now read all along).
 - **Gaps to close (`TASK-25`)**:
   1. How stock's after-the-frame sample compares on the same weak cell (777B42DF's stock image is in ground_truth).
-  2. Non-essential `OWNV` writes (`save()`, `save_cfg()`) do not yet check the battery (`NV_MIN_MV`, `2500 mV`).
+  2. The battery check before `OWNV` writes is not complete. Below `OTA_MIN_MV` the sensor opens the NV page read-only at
+     boot and refuses new settings and rollbacks, but `save()` (a join) does not check.
 
 ---
 
@@ -85,11 +87,10 @@ From stock binary disassembly (`docs/FACTS.md` §4.1 & §5, `docs/stock-unknowns
      - Reset `low_bat_streak = 0` on any post-TX sample `>= LOW_BAT_WARN_MV`, and **auto-clear `s->low_bat = false`** on
        boot or post-TX when `mv >= LOW_BAT_CLEAR_MV` (`2800 mV`, fresh battery installed) — never permanently bricking a
        unit in NV like stock NV item 11.
-     - Blink `5 × 200 ms` instead of `3 × 400 ms` at the `3.04 s` button-hold mark when `s->low_bat` or boot low-battery
-       is active (matching stock `Ssf_buttonClockCb`, `docs/stock-unknowns.md` `B2`/`B4`).
+     - Blink twice instead of once on a short press when the flag is set or the battery is below `OTA_MIN_MV` (done, #168).
 3. **Brownout NV Write Guard (`sensor_app.c`)**:
-   - Refuse `nv_write()` / page-30 compaction in `save()` and `save_cfg()` when `chip_battery_mv() < NV_MIN_MV`
-     (`2500 mV`), keeping runtime state in SRAM without risking a flash sector erase on a collapsing cell.
+   - Refuse `nv_write()` / page-30 compaction in `save()` and `save_cfg()` when the battery is below `OTA_MIN_MV`
+     (`1800 mV`), keeping runtime state in SRAM without risking a flash sector erase on a collapsing cell.
 4. **Passive Bench Console Hooks (`bat` and `load <ms>` in `sensor_app.c`)**:
    - `bat`: prints `bat <mv> raw <0xXX> temp <degC> low <0|1>\r\n` for closed-loop HIL readback.
    - `load <ms>` (`1..100 ms`): runs a **100% RF-silent** internal current pulse (`radio_rx_start()` `~6.8 mA` + LED on
@@ -151,18 +152,18 @@ Move the contact's `+` wire from fixed `3V3` to an ESP32 GPIO, relying on the `w
 1. **Host Unit & Virtual-Air Tests (`ctest --preset host` — `test_sensor`, `test_apps`)**:
    - Verify 3-sample `< 2625 mV` post-TX streak sets `pt[12] = 0x01`, single transient sag `< 2625 mV` followed by
      `>= 2625 mV` keeps `pt[12] = 0x00`, and `>= 2800 mV` clears `pt[12]` back to `0x00`.
-   - Verify `button` `3.04 s` hold blinks `5 × 200 ms` when `low_bat` is active, `NV_MIN_MV` blocks `OWNV` writes below
-     `2500 mV`, and `bat` / `load` console commands behave deterministically on the host board.
+   - Verify a short press blinks twice when `low_bat` is active, `OTA_MIN_MV` blocks `OWNV` writes below
+     `1800 mV`, and `bat` / `load` console commands behave deterministically on the host board.
 2. **Zero-Hardware ESP32 Bench HIL Suite (`reference/tests/test_hw_low_battery.py`, opt-in `OWS_HW=1 OWS_HW_LOWBAT=1`)**:
-   - **Sweep & back-power check**: Command `3100`, `2700`, `2580`, `2450`, and `2100 mV`; assert CC1310 `bat` settles
+   - **Sweep & back-power check**: Command `3100`, `2700`, `2580`, `2450`, `2100`, and `1750 mV`; assert CC1310 `bat` settles
      within `±60 mV` (confirming zero `3.3 V` UART clamp leakage).
-   - **Boot warning blink**: Reset sensor via `S` at `2950 mV` (assert `1 × 250 ms` blink via `+` ADC dip) vs. `2500 mV`
-     (assert `5 × 200 ms` blinks via `+` ADC dips).
+   - **Boot warning blink**: Reset sensor via `S` at `2950 mV` (assert 1 blink of `100 ms` via `+` ADC dip) vs. `1750 mV`
+     (assert 2 blinks via `+` ADC dips).
    - **RF-silent ESR sag (`load 30`)**: Park open-circuit `VDDS` at `2850 mV`, trigger 3 `load 30` pulses so loaded
      `VDDS` sags `< 2625 mV` with zero RF TX, assert `low 1` (`pt[12] = 0x01`), then raise `VDDS` to `3050 mV` and
      assert auto-recovery (`low 0`).
-   - **OTA pre-flight & mid-flight brownout**: Verify `ota_offer` refuses at `2450 mV`, and verify dropping `VDDS` from
-     `2850 mV` → `2420 mV` mid-transfer aborts `ota_write` cleanly without corrupting the active slot.
+   - **OTA pre-flight & mid-flight brownout**: Verify `ota_offer` refuses at `1750 mV`, and verify dropping `VDDS` from
+     `2850 mV` → `1750 mV` mid-transfer aborts `ota_write` cleanly without corrupting the active slot.
    - **500-cycle anti-Zero-MAC brownout torture**: Sawtooth `+` across `1700 mV` (below CC1310 `~1.80 V` BOD reset) ↔
      `2550 mV` 500 times on a provisioned/joined sensor, restore `3100 mV`, and assert via `info` that CCFG MAC
      (`0x1FFCC`), `OWNV` `NV_SENSOR_JOIN`, and `NV_CFG` remain 100% intact.

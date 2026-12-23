@@ -275,7 +275,7 @@ static void on_input(sensor_app_t *a, int input, bool level)
     }
 }
 
-// Button held LONG_PRESS_MS (3.04 s): blinks 3 x 400 ms and starts pairing immediately while held.
+// Button held LONG_PRESS_MS (3.04 s): blinks 3 times and starts pairing immediately while held.
 uint32_t sensor_app_check_long_press(sensor_app_t *a)
 {
     const sensor_input_t *b = &a->in[INPUT_BUTTON];

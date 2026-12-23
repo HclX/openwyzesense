@@ -30,7 +30,7 @@ Run these steps in order so that Python tests depending on built host programs a
 # 1. One-time toolchain setup (fetches pinned arm-none-eabi-gcc + OpenOCD into .toolchain/)
 tools/toolchain.sh
 
-# 2. Build host targets & run native C unit tests (12 CTest suites, including simulated RF apps)
+# 2. Build host targets & run native C unit tests (including simulated RF apps)
 cmake --preset host && cmake --build --preset host && ctest --preset host
 
 # 3. Build CC1310 firmware images (build/fw/firmware/<product>.{elf,hex,bin,img})

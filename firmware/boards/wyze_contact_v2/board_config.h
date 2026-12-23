@@ -4,9 +4,9 @@
 //   DIO0  UART0 TX (T pad in AAA battery bay)
 //   DIO1  UART0 RX + ROM SBL backdoor (R pad, BL_CONFIG 0xC5FE01C5, active low)
 //   DIO2  LED (push-pull output, active high, initial LOW, PIN_DRVSTR_MAX)
-//   DIO3  External input #1 (reed/hall switch candidate — PULLUP in init, NOPULL in app; verify vs DIO12 on bench)
+//   DIO3  Reed/hall switch (PULLUP in init, NOPULL in app; checked on 77BD514D)
 //   DIO4  Factory test W pad (input, hysteresis, pull-up)
-//   DIO12 External input #2 (pairing button candidate — IRQ_NEGEDGE, wakeup 0x9000000C; verify vs DIO3 on bench)
+//   DIO12 Pairing button (IRQ_NEGEDGE, wakeup 0x9000000C; checked on 77BD514D)
 // Factory MAC (8 ASCII hex) is at Flash Page 29 (0x1D000), untouched by OWS slots (Pages 0-28) and NV (Page 30).
 #pragma once
 
@@ -15,13 +15,13 @@
 #define BOARD_UART_TX                 0  // UART0 TX
 #define BOARD_LED_OK_DIO              2  // LED (active high)
 #define BOARD_LED_ERROR_DIO           -1
-#define BOARD_INPUT_EVENT_DIO         3  // reed/hall switch candidate (verify vs DIO12 on bench)
+#define BOARD_INPUT_EVENT_DIO         3  // reed/hall switch
 #define BOARD_INPUT_EVENT_ACTIVE_LOW  1
-#define BOARD_INPUT_EVENT_PULL        0  // BOARD_PULL_UP (safe default; verify polarity/pull on bench)
+#define BOARD_INPUT_EVENT_PULL        0  // BOARD_PULL_UP
 #define BOARD_INPUT_EVENT_DEBOUNCE_MS 50
-#define BOARD_INPUT_BUTTON_DIO        12  // pairing button candidate (verify vs DIO3 on bench)
+#define BOARD_INPUT_BUTTON_DIO        12  // pairing button
 #define BOARD_INPUT_BUTTON_ACTIVE_LOW 1
-#define BOARD_INPUT_BUTTON_PULL       0  // BOARD_PULL_UP (verify on bench if external pull-up present)
+#define BOARD_INPUT_BUTTON_PULL       0  // BOARD_PULL_UP
 #define BOARD_HAS_FACTORY_MAC         1  // 8 ASCII hex MAC at Flash Page 29 (0x1D000)
 #define BOARD_MAC_ADDR                0x1D000u
 #define BOARD_TX_POWER                0xB818u  // +12 dBm (standard VDDR; stock uses +14 dBm 0xA73F)
