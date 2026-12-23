@@ -424,6 +424,8 @@ static int report_times(sensor_t *s, uint8_t msg, uint32_t *now, uint32_t until,
     return n_at;
 }
 
+#define GIVE_UP_MS 6000  // 8 tries, 250 ms and up to 3 slots of 165 ms apart
+
 // Nobody takes the report of a change (the gateway off, its host restarting): the state goes again after 1, 5 and
 // 15 min, then with each heartbeat, until it is ACKed (#199)
 static void test_state_until_taken(uint8_t type)
@@ -448,9 +450,9 @@ static void test_state_until_taken(uint8_t type)
     uint32_t hb = sensor_heartbeat_ms(&s);
     int n_at = report_times(&s, state, &now, 25u * 60000 + 2 * hb, at, 8);
     CHECK(n_at == 6);
-    CHECK(at[1] - at[0] >= 60000 && at[1] - at[0] < 63000);
-    CHECK(at[2] - at[1] >= 300000 && at[2] - at[1] < 303000);
-    CHECK(at[3] - at[2] >= 900000 && at[3] - at[2] < 903000);
+    CHECK(at[1] - at[0] >= 60000 && at[1] - at[0] < 60000 + GIVE_UP_MS);
+    CHECK(at[2] - at[1] >= 300000 && at[2] - at[1] < 300000 + GIVE_UP_MS);
+    CHECK(at[3] - at[2] >= 900000 && at[3] - at[2] < 900000 + GIVE_UP_MS);
     CHECK(at[4] - at[3] == hb && at[5] - at[4] == hb);
 
     // The gateway is back: the next one is taken, and has the state; then the A1, and plain heartbeats again

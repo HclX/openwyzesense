@@ -553,21 +553,89 @@ static void test_pending_queue(void)
     gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
     gw.permit = true;
     gw_tick(&gw, 1000);
-    for (int k = 0; k < 9; k++) {  // more sensors than queue slots
-        mac[7] = (uint8_t)('1' + k);
+    for (int k = 0; k < GW_MAX_PENDING + 4; k++) {  // more sensors than queue slots, none going on to its A3
+        mac[7] = (uint8_t)('A' + k);
         CHECK(associate_twice(&gw, mac) > 0);
     }
-    CHECK(pending_used(&gw) == 0);
+    CHECK(pending_used(&gw) == GW_MAX_PENDING);
+    gw_tick(&gw, 1000 + GW_PENDING_MS + 1);
     // Get R1 for a sensor that never polls: its A4 waits, then expires
     uint8_t payload[24];
     memcpy(payload, mac, 8);
     memcpy(payload + 8, "Ok5HPNQ4lf77u754", 16);
     gw_host(&gw, p, host_build(p, HOST_GET_R1, payload, 24, false));
-    CHECK(pending_used(&gw) == 1);
-    gw_tick(&gw, 1000 + GW_PENDING_MS + 1);
+    CHECK(pending_used(&gw) == 1);  // and those of before have expired
+    gw_tick(&gw, 1000 + 2 * (GW_PENDING_MS + 1));
     mac[7] = 'Z';
     CHECK(associate_twice(&gw, mac) > 0);  // queueing again drops what expired
+    CHECK(pending_used(&gw) == 1);
+}
+
+// A data request from a joined sensor; returns the type of the message it was answered with, 0: none
+static int poll_type(gateway_t *gw, uint16_t src, uint8_t seq)
+{
+    uint8_t f[10] = {0x63,         0x88,       seq,          PAN & 0xFF,         PAN >> 8,
+                     SHORT & 0xFF, SHORT >> 8, (uint8_t)src, (uint8_t)(src >> 8)};
+    f[9] = MAC_CMD_DATA_REQ;
+    size_t from = n_tx;
+    gw_rx(gw, f, sizeof f, -50);
+    for (size_t i = from; i < n_tx; i++) {
+        mac_frame_t m;
+        uint8_t pt[APP_MAX_PAYLOAD];
+        if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_DATA && m.payload_len >= 16) {
+            aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+            return pt[0];
+        }
+    }
+    return 0;
+}
+
+static void sensor_says(gateway_t *gw, uint16_t src, uint8_t seq, const uint8_t *pt, size_t n)
+{
+    uint8_t ct[APP_MAX_PAYLOAD], f[64];
+    size_t len = app_encrypt(pt, n, ct);
+    gw_rx(gw, f, mac_build_data(f, seq, PAN, SHORT, src, ct, len, true), -50);
+}
+
+// The gateway's frames of the pairing: sent again to a sensor that polls again (it did not get them), at most
+// GW_JOIN_SENDS times, and gone once it goes on (#217)
+static void test_pairing_frames_again(void)
+{
+    static const uint8_t mac[8] = {'7', '7', 'A', 'A', '0', '0', '0', '1'};
+    gateway_t gw;
+    uint8_t p[64], payload[24], pt[32] = {0};
+    gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
+    gw.permit = true;
+    gw_tick(&gw, 1000);
+    int s = associate_twice(&gw, mac);
+    CHECK(s > 0 && associate_twice(&gw, mac) == s);  // the association response
+    pt[0] = APP_JOIN_ANNOUNCE;
+    memcpy(pt + 1, mac, 8);
+    pt[9] = SENSOR_CONTACT_V2;
+    sensor_says(&gw, (uint16_t)s, 3, pt, 16);
     CHECK(pending_used(&gw) == 0);
+
+    memcpy(payload, mac, 8);
+    memcpy(payload + 8, "Ok5HPNQ4lf77u754", 16);
+    gw_host(&gw, p, host_build(p, HOST_GET_R1, payload, 24, false));
+    CHECK(poll_type(&gw, (uint16_t)s, 4) == APP_JOIN_TOKEN);
+    CHECK(poll_type(&gw, (uint16_t)s, 5) == APP_JOIN_TOKEN);
+    pt[0] = APP_JOIN_RESPONSE;
+    sensor_says(&gw, (uint16_t)s, 6, pt, 27);
+    CHECK(poll_type(&gw, (uint16_t)s, 7) == 0);  // the host has not verified it yet: not the A4 again
+
+    payload[8] = 0xFF, payload[9] = 0x04;
+    gw_host(&gw, p, host_build(p, HOST_VERIFY_SENSOR, payload, 10, false));
+    for (int k = 0; k < GW_JOIN_SENDS; k++) {
+        CHECK(poll_type(&gw, (uint16_t)s, (uint8_t)(8 + k)) == APP_JOIN_DONE);
+    }
+    CHECK(poll_type(&gw, (uint16_t)s, 12) == 0);  // that many times, no more
+    gw_host(&gw, p, host_build(p, HOST_VERIFY_SENSOR, payload, 10, false));
+    CHECK(poll_type(&gw, (uint16_t)s, 13) == APP_JOIN_DONE);
+    pt[0] = APP_STATUS;  // it joined: its first report
+    pt[13] = 1;
+    sensor_says(&gw, (uint16_t)s, 14, pt, 17);
+    CHECK(poll_type(&gw, (uint16_t)s, 15) == 0 && pending_used(&gw) == 0);
 }
 
 static void test_truncated_payloads(void)
@@ -1512,6 +1580,7 @@ int main(int argc, char **argv)
     test_zero_mac_never_pairs();
     test_no_shared_address();
     test_pending_queue();
+    test_pairing_frames_again();
     test_truncated_payloads();
     test_joining_and_short_addr_guards();
     test_sensor_list_64_streaming();

@@ -41,6 +41,8 @@ the evidence.
 - The relay's bench items (#81 wiring, `TASK-01`, `TASK-02`, the relay half of `TASK-08` and `TASK-11`): moved to
   HclX/wyzesense_relay `docs/TODO.md` (2026-11-08).
 - `TASK-03`, `TASK-05`: `test_hw.py` and `test_hw_tx.py` on the LaunchPad.
+- #216, #217: two sensors triggered together, 20 times: the host gets every report (a sensor's resends are now 250-745 ms
+  apart). A stock sensor pairs with our gateway as before, also while another sensor is being triggered.
 - `TASK-04`: `test_hw_sensor.py`; on a coin cell, fast magnet toggles while the gateway is out of reach: the settled
   state is never dropped or inverted.
 - #199, #200: on a battery sensor without the secured link, move the magnet with the gateway unplugged, plug it in
