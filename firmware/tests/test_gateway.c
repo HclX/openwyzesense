@@ -334,6 +334,141 @@ static void test_host_resends(void)
     CHECK(n_host == 2);  // no resends
 }
 
+// This plaintext of sensor 777B42DF arrives by radio.
+static void hear(gateway_t *gw, const uint8_t *pt, size_t len, uint8_t seq)
+{
+    uint8_t ct[32], f[64];
+    size_t n = app_encrypt(pt, len, ct);
+    gw_rx(gw, f, mac_build_data(f, seq, PAN, SHORT, 0x0006, ct, n, true), -60);
+}
+
+// An event of contact sensor 777B42DF with this counter arrives by radio.
+static void hear_event(gateway_t *gw, uint8_t counter)
+{
+    uint8_t pt[32] = {APP_EVENT, '7', '7', '7', 'B', '4', '2', 'D', 'F', SENSOR_CONTACT_V1, 0x17, 0x5B, 0, 1, 0};
+    pt[14] = counter & 1;
+    pt[16] = counter;
+    hear(gw, pt, 17, counter);
+}
+
+// The counters of the events sent to the host since n_host was 0, as text: "1 2 3"
+static const char *events_sent(void)
+{
+    static char s[256];
+    size_t at = 0;
+    host_pkt_t h;
+    s[0] = 0;
+    for (size_t i = 0; i < n_host; i++) {
+        if (host_parse(host[i].b, host[i].n, &h) && h.cmd == HOST_ALARM && at < sizeof s - 5) {
+            at += (size_t)snprintf(s + at, sizeof s - at, "%s%u", at ? " " : "", h.payload[24]);
+        }
+    }
+    return s;
+}
+
+static void run_gw(gateway_t *gw, uint32_t *t, uint32_t ms)
+{
+    for (uint32_t end = *t + ms; *t < end;) {
+        *t += 10;
+        gw_tick(gw, *t);
+    }
+}
+
+static void check_host_stats(gateway_t *gw, uint32_t lost, uint8_t waiting)
+{
+    uint8_t p[HOST_MAX_PACKET], sub = OWS_SUB_HOST_STATS;
+    host_pkt_t h = {0};
+    n_host = 0;
+    gw_host(gw, p, host_build(p, HOST_OWS_CMD, &sub, 1, false));
+    CHECK(n_host == 2 && host_parse(host[1].b, host[1].n, &h) && h.cmd == HOST_OWS_RSP && h.len == 6);
+    if (!h.payload || h.len < 6) {
+        return;
+    }
+    CHECK(h.payload[0] == OWS_SUB_HOST_STATS && h.payload[4] == lost && h.payload[5] == waiting);
+    gw_host(gw, p, host_build_ack(p, HOST_OWS_RSP, false));
+}
+
+// The host is away (#201): alarms wait for it, in order, a limited number for a limited time.
+static void test_alarms_wait_for_the_host(void)
+{
+    gateway_t gw;
+    uint8_t p[HOST_MAX_PACKET];
+    uint32_t t = 1000;
+    gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
+    CHECK(gw_add_sensor(&gw, (const uint8_t *)"777B42DF", 0x0006));
+    gw_tick(&gw, t);
+
+    n_host = 0;
+    hear_event(&gw, 1);
+    run_gw(&gw, &t, 1000);
+    CHECK(!strcmp(events_sent(), "1 1 1 1"));  // as stock, so far
+    n_host = 0;
+    run_gw(&gw, &t, 5000);
+    CHECK(!strcmp(events_sent(), "1"));
+    check_host_stats(&gw, 0, 1);
+
+    // A new event goes out at once, behind the one that waits.
+    n_host = 0;
+    hear_event(&gw, 2);
+    run_gw(&gw, &t, 100);
+    CHECK(!strcmp(events_sent(), "1 2"));
+
+    // The host is back: it ACKs what it gets, and nothing comes twice after that.
+    n_host = 0;
+    run_gw(&gw, &t, 5000);
+    CHECK(!strcmp(events_sent(), "1 2"));
+    gw_host(&gw, p, host_build_ack(p, HOST_ALARM, false));
+    gw_host(&gw, p, host_build_ack(p, HOST_ALARM, false));
+    check_host_stats(&gw, 0, 0);
+    n_host = 0;
+    run_gw(&gw, &t, 20000);
+    CHECK(n_host == 0);
+
+    // More than there is room for: the oldest are given up and counted. The others stay in order.
+    for (int c = 1; c <= GW_MAX_UNACKED + GW_MAX_KEPT + 3; c++) {
+        hear_event(&gw, (uint8_t)c);
+    }
+    run_gw(&gw, &t, 1000);
+    check_host_stats(&gw, 7, GW_MAX_KEPT);
+    n_host = 0;
+    run_gw(&gw, &t, 5000);
+    CHECK(!strcmp(events_sent(), "8 9 10 11 12 13 14 15"));
+
+    // They do not keep the host's other packets from being sent again.
+    n_host = 0;
+    gw_host(&gw, p, host_build(p, HOST_GET_VERSION, NULL, 0, false));
+    run_gw(&gw, &t, 600);
+    size_t versions = 0;
+    host_pkt_t h;
+    for (size_t i = 0; i < n_host; i++) {
+        versions += host_parse(host[i].b, host[i].n, &h) && h.cmd == 0x5317;
+    }
+    CHECK(versions == 4);
+
+    // Not for ever: after 5 minutes they are old news.
+    for (int i = 0; i < 60; i++) {
+        n_host = 0;
+        run_gw(&gw, &t, 5000);
+    }
+    check_host_stats(&gw, 7 + GW_MAX_KEPT, 0);
+    n_host = 0;
+    run_gw(&gw, &t, 20000);
+    CHECK(n_host == 0);
+
+    // A leak alarm waits too; a keypad's PIN must not arrive late (it carries no time), so it gets the 4 sends only.
+    static const uint8_t types[] = {SENSOR_LEAK_V2, SENSOR_KEYPAD};
+    for (size_t i = 0; i < sizeof types; i++) {
+        uint8_t pt[20] = {APP_ALARM2, '7', '7', '7', 'B', '4', '2', 'D', 'F', types[i], 0x09};
+        n_host = 0;
+        hear(&gw, pt, sizeof pt, (uint8_t)(100 + i));
+        run_gw(&gw, &t, 8000);
+        CHECK(n_host == (types[i] == SENSOR_KEYPAD ? 4 : 5));
+        check_host_stats(&gw, 7 + GW_MAX_KEPT, types[i] == SENSOR_KEYPAD ? 0 : 1);
+        gw_host(&gw, p, host_build_ack(p, HOST_ALARM2, false));
+        check_host_stats(&gw, 7 + GW_MAX_KEPT, 0);
+    }
+}
+
 // --- feature flags (R3) ---
 
 // The captured zero-MAC report (known-issues.md §1, vector ZERO_MAC): an A1 from short address 0x0010, FCS dropped
@@ -553,21 +688,89 @@ static void test_pending_queue(void)
     gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
     gw.permit = true;
     gw_tick(&gw, 1000);
-    for (int k = 0; k < 9; k++) {  // more sensors than queue slots
-        mac[7] = (uint8_t)('1' + k);
+    for (int k = 0; k < GW_MAX_PENDING + 4; k++) {  // more sensors than queue slots, none going on to its A3
+        mac[7] = (uint8_t)('A' + k);
         CHECK(associate_twice(&gw, mac) > 0);
     }
-    CHECK(pending_used(&gw) == 0);
+    CHECK(pending_used(&gw) == GW_MAX_PENDING);
+    gw_tick(&gw, 1000 + GW_PENDING_MS + 1);
     // Get R1 for a sensor that never polls: its A4 waits, then expires
     uint8_t payload[24];
     memcpy(payload, mac, 8);
     memcpy(payload + 8, "Ok5HPNQ4lf77u754", 16);
     gw_host(&gw, p, host_build(p, HOST_GET_R1, payload, 24, false));
-    CHECK(pending_used(&gw) == 1);
-    gw_tick(&gw, 1000 + GW_PENDING_MS + 1);
+    CHECK(pending_used(&gw) == 1);  // and those of before have expired
+    gw_tick(&gw, 1000 + 2 * (GW_PENDING_MS + 1));
     mac[7] = 'Z';
     CHECK(associate_twice(&gw, mac) > 0);  // queueing again drops what expired
+    CHECK(pending_used(&gw) == 1);
+}
+
+// A data request from a joined sensor; returns the type of the message it was answered with, 0: none
+static int poll_type(gateway_t *gw, uint16_t src, uint8_t seq)
+{
+    uint8_t f[10] = {0x63,         0x88,       seq,          PAN & 0xFF,         PAN >> 8,
+                     SHORT & 0xFF, SHORT >> 8, (uint8_t)src, (uint8_t)(src >> 8)};
+    f[9] = MAC_CMD_DATA_REQ;
+    size_t from = n_tx;
+    gw_rx(gw, f, sizeof f, -50);
+    for (size_t i = from; i < n_tx; i++) {
+        mac_frame_t m;
+        uint8_t pt[APP_MAX_PAYLOAD];
+        if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_DATA && m.payload_len >= 16) {
+            aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+            return pt[0];
+        }
+    }
+    return 0;
+}
+
+static void sensor_says(gateway_t *gw, uint16_t src, uint8_t seq, const uint8_t *pt, size_t n)
+{
+    uint8_t ct[APP_MAX_PAYLOAD], f[64];
+    size_t len = app_encrypt(pt, n, ct);
+    gw_rx(gw, f, mac_build_data(f, seq, PAN, SHORT, src, ct, len, true), -50);
+}
+
+// The gateway's frames of the pairing: sent again to a sensor that polls again (it did not get them), at most
+// GW_JOIN_SENDS times, and gone once it goes on (#217)
+static void test_pairing_frames_again(void)
+{
+    static const uint8_t mac[8] = {'7', '7', 'A', 'A', '0', '0', '0', '1'};
+    gateway_t gw;
+    uint8_t p[64], payload[24], pt[32] = {0};
+    gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
+    gw.permit = true;
+    gw_tick(&gw, 1000);
+    int s = associate_twice(&gw, mac);
+    CHECK(s > 0 && associate_twice(&gw, mac) == s);  // the association response
+    pt[0] = APP_JOIN_ANNOUNCE;
+    memcpy(pt + 1, mac, 8);
+    pt[9] = SENSOR_CONTACT_V2;
+    sensor_says(&gw, (uint16_t)s, 3, pt, 16);
     CHECK(pending_used(&gw) == 0);
+
+    memcpy(payload, mac, 8);
+    memcpy(payload + 8, "Ok5HPNQ4lf77u754", 16);
+    gw_host(&gw, p, host_build(p, HOST_GET_R1, payload, 24, false));
+    CHECK(poll_type(&gw, (uint16_t)s, 4) == APP_JOIN_TOKEN);
+    CHECK(poll_type(&gw, (uint16_t)s, 5) == APP_JOIN_TOKEN);
+    pt[0] = APP_JOIN_RESPONSE;
+    sensor_says(&gw, (uint16_t)s, 6, pt, 27);
+    CHECK(poll_type(&gw, (uint16_t)s, 7) == 0);  // the host has not verified it yet: not the A4 again
+
+    payload[8] = 0xFF, payload[9] = 0x04;
+    gw_host(&gw, p, host_build(p, HOST_VERIFY_SENSOR, payload, 10, false));
+    for (int k = 0; k < GW_JOIN_SENDS; k++) {
+        CHECK(poll_type(&gw, (uint16_t)s, (uint8_t)(8 + k)) == APP_JOIN_DONE);
+    }
+    CHECK(poll_type(&gw, (uint16_t)s, 12) == 0);  // that many times, no more
+    gw_host(&gw, p, host_build(p, HOST_VERIFY_SENSOR, payload, 10, false));
+    CHECK(poll_type(&gw, (uint16_t)s, 13) == APP_JOIN_DONE);
+    pt[0] = APP_STATUS;  // it joined: its first report
+    pt[13] = 1;
+    sensor_says(&gw, (uint16_t)s, 14, pt, 17);
+    CHECK(poll_type(&gw, (uint16_t)s, 15) == 0 && pending_used(&gw) == 0);
 }
 
 static void test_truncated_payloads(void)
@@ -1504,6 +1707,7 @@ int main(int argc, char **argv)
     test_replay(argv[1]);
     test_host();
     test_host_resends();
+    test_alarms_wait_for_the_host();
     test_time_requests();
     test_update_mode_reply();
     test_flags();
@@ -1512,6 +1716,7 @@ int main(int argc, char **argv)
     test_zero_mac_never_pairs();
     test_no_shared_address();
     test_pending_queue();
+    test_pairing_frames_again();
     test_truncated_payloads();
     test_joining_and_short_addr_guards();
     test_sensor_list_64_streaming();

@@ -74,6 +74,23 @@ uint32_t sensor_app_battery_mv(const sensor_app_t *a)
     return a->have_loaded && a->last_loaded_mv < idle ? a->last_loaded_mv : idle;
 }
 
+bool sensor_app_ota_bat_low(sensor_app_t *a)
+{
+    uint32_t mv = sensor_app_battery_mv(a);
+    if (mv >= sensor_app_eff_ota_min_mv(a) + (a->ota_bat_deferred ? OTA_BAT_HYSTERESIS_MV : 0u)) {
+        mv = sensor_app_rail_mv_if_low();
+        if (!mv) {
+            return false;
+        }
+    }
+    a->sensor.ota.detail = (uint16_t)mv;
+    if (a->sensor.ota.active) {
+        a->ota_bat_deferred = true;
+        sensor_console_puts("ota deferred: battery low\r\n");
+    }
+    return true;
+}
+
 // Report bytes 10 / 11 from BATMON (or board ADC): temperature in degC, battery in 1/32 V.
 static void read_batmon(sensor_app_t *a)
 {
@@ -265,9 +282,15 @@ void sensor_app_init(sensor_app_t *a)
     if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
         sensor_app_sync_leak_fields(a);
     } else {
-        a->sensor.state_byte = a->in[INPUT_EVENT].level;
+        // A PIR pin high at the start is no motion yet: sensor_pir() reports it, and its end, from the next edge
+        a->sensor.state_byte = a->in[INPUT_EVENT].level && a->sensor.cfg.type != SENSOR_MOTION_V1 &&
+                               a->sensor.cfg.type != SENSOR_MOTION_V2;
     }
     a->joined_at_boot = a->sensor.state == SENSOR_JOINED;
+    if (a->joined_at_boot) {  // the state may have changed while we were off or resetting: the first heartbeat has it
+        a->sensor.unsynced = 1;
+        a->sensor.next_heartbeat = a->now_ms + (quiet_boot ? QUIET_BOOT_REPORT_MS : BOOT_REPORT_MS);
+    }
     sensor_console_boot_banner(cfg.mac);
 
     if (!radio_init()) {

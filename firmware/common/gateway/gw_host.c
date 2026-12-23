@@ -355,6 +355,13 @@ static void ows_command(gateway_t *gw, const host_pkt_t *h)
                 gw_ows_send(gw, OWS_SUB_ENTER_SBL, (const uint8_t *)"\xE0", 1);
             }
             break;
+        case OWS_SUB_HOST_STATS: {
+            uint8_t out[5];
+            ows_put_be32(out, gw->alarms_lost);
+            out[4] = gw_alarms_waiting(gw);
+            gw_ows_send(gw, OWS_SUB_HOST_STATS, out, sizeof out);
+            break;
+        }
         case OWS_SUB_NV_IMPORT:
             nv_import_command(gw, sub, sub_len);
             break;
@@ -441,17 +448,16 @@ void gw_host(gateway_t *gw, const uint8_t *pkt, size_t len)
         return;
     }
     if (h.cmd == HOST_ACK) {  // the host has it: stop resending the oldest matching packet
-        size_t match = GW_MAX_UNACKED;
-        for (size_t i = 0; i < GW_MAX_UNACKED; i++) {
-            const uint8_t *p = gw->unacked[i].pkt;
-            if (!gw->unacked[i].used || (uint16_t)((uint16_t)p[2] << 8 | p[4]) != h.acked) {
+        size_t match = UNACKED_SLOTS;
+        for (size_t i = 0; i < UNACKED_SLOTS; i++) {
+            if (!gw->unacked[i].used || gw_unacked_cmd(gw, i) != h.acked) {
                 continue;
             }
-            if (match == GW_MAX_UNACKED || time_before(gw->unacked[i].order, gw->unacked[match].order)) {
+            if (match == UNACKED_SLOTS || time_before(gw->unacked[i].order, gw->unacked[match].order)) {
                 match = i;
             }
         }
-        if (match < GW_MAX_UNACKED) {
+        if (match < UNACKED_SLOTS) {
             gw->unacked[match].used = false;
             gw_pump_sensor_list(gw);
         }

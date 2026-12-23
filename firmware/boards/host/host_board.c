@@ -894,6 +894,7 @@ static bool flash_erase(void *ctx, uint32_t addr)
     }
     memset(d->flash + addr, 0xFF, BOOT_PAGE);
     d->flash_erases++;
+    d->battery_mv -= d->flash_drain_mv < d->battery_mv ? d->flash_drain_mv : d->battery_mv;
     dev_block_us(d, FLASH_ERASE_US);
     flash_load(d);
     return true;

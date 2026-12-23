@@ -16,6 +16,8 @@
 #define GW_DOWNLINK_MS (6u * 60 * 60 * 1000)  // ... generic sleepy-sensor commands survive at least one 4 h heartbeat
 #define GW_MAX_JOINING 4                      // sensors between their A3 and their Verify Sensor
 #define GW_MAX_UNACKED 4                      // async packets to the host awaiting its ACK
+#define GW_MAX_KEPT    8                      // ... and alarms kept after that, for a host that is away (#201)
+#define GW_KEPT_MS     (5u * 60 * 1000)       // ... for this long
 
 // OWS_SUB_CCFG (0x53F0 0x03 -> 0x53F1 0x03): put the firmware's built-in CCFG (hal/ccfg.h) back in the chip, in two
 // steps so that no stray or replayed packet can do it:
@@ -67,6 +69,7 @@ enum {
 };
 #define GW_FLAGS_SUPPORTED (GW_FLAG_DEDUP | GW_FLAG_OTA | GW_FLAG_ANNOUNCE | GW_FLAG_ROAM)
 #define GW_DEDUP_ENTRIES   8
+#define GW_JOIN_SENDS      3      // a frame of the pairing, while the sensor polls again instead of going on
 #define GW_DEDUP_MS        30000  // a retry comes within seconds; the same A1 two hours on is a new one
 #define GW_MAX_OTA_TARGETS 8      // sensor MACs staged in one OTA wave (plus wildcard "********")
 #define GW_OTA_OFFER_MS    5000   // offer claim before the first block request: yields if the sensor ignores it
@@ -104,6 +107,7 @@ typedef struct {
     uint8_t mac[8];       // association response: the sensor's ASCII MAC (= its extended address)
     uint8_t data[32];     // A4 token, A6 status, keypad reply, our messages (seclink.h), or APP_OWS_CMD (up to 32 B)
     uint8_t len;          // data length for keypad reply / our messages / generic downlink
+    uint8_t sends;        // the pairing's frames: times sent (GW_JOIN_SENDS)
 } gw_pending_t;
 
 typedef struct {
@@ -139,10 +143,16 @@ typedef struct {
         uint8_t len;
         uint32_t order;
         uint32_t next_ms;
+        uint32_t at_ms;
         bool used;
+        bool kept;  // an alarm the host does not ACK: now sent only with the others of its kind, every few seconds
         uint8_t sends;
         uint8_t pkt[64];
-    } unacked[GW_MAX_UNACKED];
+    } unacked[GW_MAX_UNACKED + GW_MAX_KEPT];
+    uint32_t kept_next_ms;  // the kept alarms go out one by one, in order: when the next one does
+    uint32_t kept_sent;     // ... the order number of the last one sent in this round
+    bool kept_round;        // ... a round is on (else kept_next_ms is the start of the next)
+    uint32_t alarms_lost;   // alarms given up without an ACK since the start (OWS_SUB_HOST_STATS)
     gw_pending_t pending[GW_MAX_PENDING];
     uint32_t pending_order;
     uint32_t unacked_order;
