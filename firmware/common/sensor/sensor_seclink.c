@@ -178,6 +178,9 @@ bool sensor_sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             if (!s->sl.have_key) {
                 return false;
             }
+            if (!s->sl.session) {
+                return true;  // already waiting for a hello or backing off: never pull retry_at earlier
+            }
             // At once, but once a minute at most: nothing proves who sent this (#207). retry_at: the last time.
             uint32_t since = now - s->sl.retry_at;
             s->sl.session = false;

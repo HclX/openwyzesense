@@ -1176,6 +1176,23 @@ static void test_resync_without_end(void)
     }
     CHECK(hellos >= 1 && first - t0 < 2000);
     CHECK(hellos <= 62);
+
+    // Forged SL_RESYNC while already waiting for a hello or in outage backoff must never pull retry_at earlier.
+    uint32_t t = 100000u;
+    uint8_t resync[2] = {APP_OURS, SL_RESYNC};
+    s.sl.session = true;
+    s.sl.retry_at = 0;
+    answer_pending(&s, resync, sizeof resync, t);
+    CHECK(!s.sl.session && s.sl.retry_at == t);
+    s.sl.session = true;
+    answer_pending(&s, resync, sizeof resync, t + 1000u);  // within 60 s cooldown -> deferred to t + 60 s
+    CHECK(!s.sl.session && s.sl.retry_at == t + 60000u);
+    uint32_t deadline = s.sl.retry_at;
+    answer_pending(&s, resync, sizeof resync, t + 2000u);  // must NOT wrap and reset to t + 2 s
+    CHECK(!s.sl.session && s.sl.retry_at == deadline);
+    s.sl.retry_at = t + 7200000u;  // 2 h outage backoff
+    answer_pending(&s, resync, sizeof resync, t + 3000u);
+    CHECK(!s.sl.session && s.sl.retry_at == t + 7200000u);
 }
 
 int main(int argc, char **argv)
