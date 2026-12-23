@@ -239,9 +239,9 @@ __attribute__((noinline)) static uint8_t ota_write_delta(ota_delta_t *d, sensor_
     }
 
 finish_stream:
-    d->active = false;
     a->ota_reloc = false;
 clear_and_ret:
+    d->active = false;
     memset(a->ota_reloc_bmap, 0, sizeof a->ota_reloc_bmap);
     d->fill = 0;
     return ret;

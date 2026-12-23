@@ -57,6 +57,7 @@ DEFAULT_CASES = [
     'wrong_key_reject',
     'checkin_backoff_clear',
     'unkeyed_outage_and_wdt',
+    'event_survives_heartbeats',
 ]
 ALL_CASES = DEFAULT_CASES + ['sealed_ota', 'sealed_ota_delta']
 
@@ -658,6 +659,47 @@ def case_sealed_ota_delta(ctx):
     assert rb2_rsp is not None and rb2_rsp['status'] == host.OWS_CMD_REFUSED
 
 
+def case_event_survives_heartbeats(ctx):
+    """Verify a queued state event survives >4 heartbeats during an unkeyed outage (#221, #213)."""
+    ser, mac, right_key = ctx['ser'], ctx['mac'], ctx['net_key']
+    link = reopen_after_gw_restart(ctx, push_key=right_key)
+    pair_launchpad(ser, link, mac, expect_secure=True)
+
+    # Set heartbeat_sec=30 over sealed link and confirm it took effect.
+    set_payload = host.ows_tlv_encode([(host.OWS_CFG_HEARTBEAT_SEC, 30, host.OWS_TLV_SZ_U16)])
+    assert link.sensor_cmd(mac, 80, host.OWS_CMD_CFG_SET, 0, set_payload) == 0x00
+    _, pkts = bench_test.trigger_and_pump(ser, link, 'event 1', 3.0)
+    rsp = next((r for r in bench_test.cmd_rsps_from(pkts) if r['seq'] == 80), None)
+    assert rsp and rsp['status'] == host.OWS_CMD_OK, f'failed to set heartbeat_sec=30: {rsp}'
+
+    try:
+        # Restart gateway without K_net so heartbeats fail to send and accumulate in the queue.
+        link = reopen_after_gw_restart(ctx, push_key=None)
+        time.sleep(1.5)
+        ser.cmd('event 0', wait_s=0.2)
+        print('  waiting 135 s across >4 heartbeats (heartbeat_sec=30) during unkeyed outage...', flush=True)
+        time.sleep(135.0)
+
+        # Restore K_net and check in; event 0 must still be delivered.
+        assert link.set_net_key(right_key) is True
+        _, pkts_rec = bench_test.trigger_and_pump(ser, link, 'ota', duration_s=8.0)
+        states = []
+        for p in pkts_rec:
+            if p['cmd'] == host.ALARM:
+                pt = host.parse_alarm(p['payload'])['plaintext']
+                if pt[0] == 0xA2 and pt[1:9] == mac:
+                    states.append(pt[14])
+        print(f'  delivered A2 states after outage: {states}')
+        assert 0 in states, f'queued event 0 was displaced by heartbeats: {states}'
+    finally:
+        # Restore default heartbeat interval.
+        rst_payload = host.ows_tlv_encode([(host.OWS_CFG_RESET_ALL, None, host.OWS_TLV_SZ_0)])
+        assert link.sensor_cmd(mac, 81, host.OWS_CMD_CFG_SET, 0, rst_payload) == 0x00
+        _, pkts_rst = bench_test.trigger_and_pump(ser, link, 'event 1', 3.0)
+        rsp_rst = next((r for r in bench_test.cmd_rsps_from(pkts_rst) if r['seq'] == 81), None)
+        assert rsp_rst and rsp_rst['status'] == host.OWS_CMD_OK, f'failed to reset cfg: {rsp_rst}'
+
+
 CASE_FUNCS = {
     'pair_secure': case_pair_secure,
     'sealed_events': case_sealed_events,
@@ -668,6 +710,7 @@ CASE_FUNCS = {
     'wrong_key_reject': case_wrong_key_reject,
     'checkin_backoff_clear': case_checkin_backoff_clear,
     'unkeyed_outage_and_wdt': case_unkeyed_outage_and_wdt,
+    'event_survives_heartbeats': case_event_survives_heartbeats,
     'sealed_ota': case_sealed_ota,
     'sealed_ota_delta': case_sealed_ota_delta,
     'motion_offline_backoff': case_motion_offline_backoff,

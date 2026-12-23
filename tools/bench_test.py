@@ -58,9 +58,11 @@ ALL_CASES = [
     'reboot',
     'legacy_info',
     'cfg_tlv',
+    'host_away_alarms',
     'ota_mid_cmd',
     'ota_resumable',
     'ota_delta_matrix',
+    'pir_tx_blank',
     'motion_profile',
 ]
 OTA_CASES = ('ota_mid_cmd', 'ota_resumable', 'ota_delta_matrix')
@@ -1100,6 +1102,72 @@ def pair_sensor_as_type(ser, link, mac, sensor_type):
     raise AssertionError(f'sensor did not reach state 4 after re-pairing as 0x{sensor_type:02X}: {last_info!r}')
 
 
+def case_host_away_alarms(ser, link, mac, _ctx):
+    """Pause host reads so alarms queue on the gateway (#228), then verify order and OWS_SUB_HOST_STATS."""
+    # Drain anything stale and check baseline stats from the gateway.
+    collect_host(link, 0.5)
+    base = link.host_stats()
+    assert base is not None, 'gateway did not answer OWS_SUB_HOST_STATS (0x08)'
+    print(f'  baseline host_stats: {base}')
+
+    # Fire 3 events without reading/ACKing from the host link so the gateway keeps them.
+    for val in (1, 0, 1):
+        ser.cmd(f'event {val}', wait_s=0.2)
+        time.sleep(1.5)
+    time.sleep(2.0)
+
+    pkts = collect_host(link, 4.0)
+    states = []
+    for p in pkts:
+        if p['cmd'] == host.ALARM:
+            pt = host.parse_alarm(p['payload'])['plaintext']
+            if pt[0] == 0xA2 and pt[1:9] == mac:
+                states.append(pt[14])
+    print(f'  delivered kept A2 states: {states}')
+    assert states == [1, 0, 1], f'expected ordered [1, 0, 1] kept alarms, got {states}'
+    after = link.host_stats()
+    print(f'  post-drain host_stats: {after}')
+    assert after is not None and after['lost'] == base['lost'] and after['waiting'] == 0, f'bad host_stats: {after}'
+
+
+def case_pir_tx_blank(ser, link, mac, ctx):
+    """Verify PIR_SETTLE_MS during post-TX blank (#215): short glitch stays silent, sustained motion reports."""
+    orig_type = ctx.get('orig_type', 0x01)
+    pair_sensor_as_type(ser, link, mac, 0x02)  # SENSOR_MOTION_V1
+    try:
+        collect_host(link, 4.0)
+
+        def a2_states(pkts):
+            out = []
+            for p in pkts:
+                if p['cmd'] == host.ALARM:
+                    pt = host.parse_alarm(p['payload'])['plaintext']
+                    if pt[0] == 0xA2 and pt[1:9] == mac:
+                        out.append(pt[14])
+            return out
+
+        # 1. Short pulse starting during 2 s post-TX blank and ending before blank + 1 s settle -> ignored.
+        ser.cmd('ota', wait_s=0.1)
+        time.sleep(0.3)
+        ser.cmd('pir 1', wait_s=0.1)
+        time.sleep(1.2)
+        ser.cmd('pir 0', wait_s=0.1)
+        pkts_short = collect_host(link, 3.5)
+        assert 1 not in a2_states(pkts_short), f'short TX-blank glitch reported motion: {a2_states(pkts_short)}'
+        print('  short 1.2 s pulse inside TX blank stayed silent')
+
+        # 2. Sustained motion starting during 2 s post-TX blank and held past blank + 1 s settle -> reported.
+        ser.cmd('ota', wait_s=0.1)
+        time.sleep(0.3)
+        ser.cmd('pir 1', wait_s=0.1)
+        pkts_sust = collect_host(link, 5.0)
+        ser.cmd('pir 0', wait_s=0.1)
+        assert 1 in a2_states(pkts_sust), f'sustained motion during TX blank was dropped: {a2_states(pkts_sust)}'
+        print('  sustained motion across TX blank + 1 s settle reported 0xA2=1')
+    finally:
+        pair_sensor_as_type(ser, link, mac, orig_type)
+
+
 def case_motion_profile(ser, link, mac, ctx):
     """Verify OWS motion defaults on real silicon: no 0xAB at +120 s and full 300 s clear (ignores OWS B0[9]=0x28)."""
     orig_type = ctx.get('orig_type', 0x01)
@@ -1174,9 +1242,11 @@ CASE_FUNCS = {
     'reboot': case_reboot,
     'legacy_info': case_legacy_info,
     'cfg_tlv': case_cfg_tlv,
+    'host_away_alarms': case_host_away_alarms,
     'ota_mid_cmd': case_ota_mid_cmd,
     'ota_resumable': case_ota_resumable,
     'ota_delta_matrix': case_ota_delta_matrix,
+    'pir_tx_blank': case_pir_tx_blank,
     'motion_profile': case_motion_profile,
 }
 

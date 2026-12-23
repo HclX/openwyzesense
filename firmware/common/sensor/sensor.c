@@ -82,6 +82,7 @@ void sensor_leave(sensor_t *s)
     s->info_pending = false;
     s->heartbeat_info_count = 0;
     s->stock_b0_streak = 0;
+    s->unsynced = 0;
     memset(&s->sl, 0, sizeof s->sl);
     memset(&s->pir, 0, sizeof s->pir);
 }

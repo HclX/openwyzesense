@@ -384,7 +384,7 @@ static void check_host_stats(gateway_t *gw, uint32_t lost, uint8_t waiting)
     if (!h.payload || h.len < 6) {
         return;
     }
-    CHECK(h.payload[0] == OWS_SUB_HOST_STATS && h.payload[4] == lost && h.payload[5] == waiting);
+    CHECK(h.payload[0] == OWS_SUB_HOST_STATS && ows_get_be32(h.payload + 1) == lost && h.payload[5] == waiting);
     gw_host(gw, p, host_build_ack(p, HOST_OWS_RSP, false));
 }
 

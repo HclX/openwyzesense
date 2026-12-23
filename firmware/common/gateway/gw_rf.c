@@ -132,6 +132,9 @@ static void gw_join_step(gateway_t *gw, uint16_t src, const uint8_t *pt)
 {
     for (size_t i = 0; i < GW_MAX_PENDING; i++) {
         gw_pending_t *p = &gw->pending[i];
+        if (!p->used) {
+            continue;
+        }
         if (pt[0] == APP_JOIN_ANNOUNCE ? p->kind == PEND_ASSOC_RESP && p->short_addr == src
                                        : p->dst == src && (p->kind == PEND_JOIN_TOKEN ||
                                                            (p->kind == PEND_JOIN_DONE && pt[0] != APP_JOIN_RESPONSE))) {

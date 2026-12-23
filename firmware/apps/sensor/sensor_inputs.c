@@ -179,10 +179,9 @@ void sensor_app_blank_event_input(sensor_app_t *a, uint32_t ms)
 #if BOARD_HAS_EVENT
     uint32_t until = a->now_ms + ms;
     if (!a->event_blanked || time_before(a->event_blank_until, until)) {
-        a->event_blank_until = until;
-    }
-    if (!a->event_blanked) {
         a->event_blanked = true;
+        a->event_blank_until = until;
+        a->in[INPUT_EVENT].seen = a->in[INPUT_EVENT].level;
         input_set_event_irq(false);
     }
 #else

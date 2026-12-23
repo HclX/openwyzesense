@@ -48,7 +48,7 @@ uint32_t gw_next_random(gateway_t *gw)
 static bool is_alarm(const uint8_t *pkt)
 {
     uint16_t cmd = (uint16_t)((uint16_t)pkt[2] << 8 | pkt[4]);
-    return cmd == HOST_ALARM || (cmd == HOST_ALARM2 && pkt[5 + 9] != SENSOR_KEYPAD);
+    return cmd == HOST_ALARM || (cmd == HOST_ALARM2 && pkt[3] >= 11 && pkt[5 + 9] != SENSOR_KEYPAD);
 }
 
 static size_t count_unacked(const gateway_t *gw, bool kept)
@@ -63,6 +63,15 @@ static size_t count_unacked(const gateway_t *gw, bool kept)
 static bool has_free_unacked(const gateway_t *gw)
 {
     return count_unacked(gw, false) < GW_MAX_UNACKED;
+}
+
+static bool normal_alarms_full(const gateway_t *gw)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < UNACKED_SLOTS; i++) {
+        n += gw->unacked[i].used && !gw->unacked[i].kept && is_alarm(gw->unacked[i].pkt);
+    }
+    return n >= GW_MAX_UNACKED;
 }
 
 uint8_t gw_alarms_waiting(const gateway_t *gw)
@@ -136,7 +145,8 @@ void gw_host_send(gateway_t *gw, uint16_t cmd, const uint8_t *payload, size_t n)
         return;
     }
     bool fits = len <= sizeof gw->unacked[0].pkt;
-    bool behind = fits && is_alarm(pkt) && count_unacked(gw, true) > 0;
+    bool alarm = fits && is_alarm(pkt);
+    bool behind = alarm && (count_unacked(gw, true) > 0 || normal_alarms_full(gw));
     if (!behind) {
         gw->io.host(gw->io.ctx, pkt, len);
     }
@@ -144,13 +154,15 @@ void gw_host_send(gateway_t *gw, uint16_t cmd, const uint8_t *payload, size_t n)
         return;
     }
     bool kept = behind || !has_free_unacked(gw);
-    if (kept && !is_alarm(pkt)) {
+    if (kept && !alarm) {
         return;
     }
     if (kept) {
         limit_kept(gw, GW_MAX_KEPT - 1);
-        if (behind && !gw->kept_round) {
+        if (count_unacked(gw, true) > 0 && !gw->kept_round) {
             gw->kept_next_ms = gw->now_ms;  // a new alarm does not wait for the next round
+        } else if (count_unacked(gw, true) == 0) {
+            gw->kept_next_ms = gw->now_ms + HOST_RESEND_MS;  // let earlier un-ACKed alarms retry first
         }
     }
     for (size_t i = 0; i < UNACKED_SLOTS; i++) {  // keep it for resending until ACKed
