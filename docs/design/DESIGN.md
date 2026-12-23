@@ -569,6 +569,10 @@ flowchart TD
   - After an initial `10 s` awake window at power-up (`DEBUG_WINDOW_MS`, dynamically extended by a sliding `5-minute` inactivity timer whenever valid console RX arrives inside that window, or closed immediately via `sleep`), `uart_sleep()` disables `UART0` and releases `PowerCC26XX_PERIPH_UART0`, `board.c` releases the standby constraint (`PowerCC26XX_SB_DISALLOW`), and the radio turns off whenever `sensor_listening(&a->sensor)` is `false`.
   - `clock_wait(ms)` enters TI `PowerCC26XX_STANDBY` (~1 µA), waking immediately on an edge interrupt from `DIO7` (reed/PIR) or `DIO11`/`DIO0` (button), or when the RTC timer reaches `sensor_next_event()`.
 - In native tests (`firmware/tests/test_apps.c`), a single test process instantiates multiple `gateway_app_t`, `sensor_app_t`, and `sniffer_app_t` instances on a shared virtual clock and simulated radio air, advancing time instantly when all nodes are sleeping.
+- **PIR and our own TX (`sensor_app_unblank_if_due()`)**: a frame can set off the PIR, so its input is ignored for 2 s after each TX
+  (`PIR_TX_BLANK_MS`, as stock). If it is high at the end and was low before, it is looked at once more 1 s later (`PIR_SETTLE_MS`): still
+  high is motion and is reported, low was the TX (#202). A real pulse that starts and ends within those 3 s is not seen; people
+  moving about give another.
 
 ---
 

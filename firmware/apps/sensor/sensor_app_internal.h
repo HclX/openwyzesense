@@ -56,6 +56,13 @@
 #define BOARD_HAS_CLIMATE 0
 #endif
 #endif
+#ifndef BOARD_HAS_EVENT  // INPUT_EVENT: reed, PIR or leak probes; not on the climate board
+#if defined(BOARD_INPUT_EVENT_DIO) && BOARD_INPUT_EVENT_DIO >= 0
+#define BOARD_HAS_EVENT 1
+#else
+#define BOARD_HAS_EVENT 0
+#endif
+#endif
 #ifndef BOARD_HAS_PROBE
 #if defined(BOARD_INPUT_PROBE_EVENT_DIO) && BOARD_INPUT_PROBE_EVENT_DIO >= 0
 #define BOARD_HAS_PROBE 1
@@ -77,6 +84,7 @@
 
 #define CLIMATE_SAMPLE_MS    27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
 #define PIR_TX_BLANK_MS      2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX
+#define PIR_SETTLE_MS        1000u   // high at the end of the blank and this much later: motion, not our own TX
 #define MAX_DEBOUNCE_MS      5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
 #define MIN_PULSE_MS         500u    // minimum periodic front-end enable (DIO7) sampling period
 #define MAX_PULSE_MS         60000u

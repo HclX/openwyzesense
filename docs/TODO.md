@@ -85,6 +85,9 @@ with the SDR running.
 - `TASK-22`: the A6 mark (`GW_FLAG_ANNOUNCE`) with the remaining stock v2 sensors: v2 leak and v2 motion (v2 contact
   and climate took it, 2026-10-24).
 - v1 motion (`sensor-motion-v1`, `TASK-13`): built and simulated, never run on hardware.
+- #202, on a real PIR (v1 or v2 motion, or an AM312): nobody in view for a day gives no motion report after a
+  heartbeat (our own TX must not count: `PIR_SETTLE_MS`), and walking about right after a heartbeat gives one within
+  3-4 s.
 - #84 follow-up (archive): two of our gateways pairing at once can still collide; carrier sense before a beacon, as
   stock seems to do, would fix it.
 - Who left the LaunchPad UART at divisor 0 with a full FIFO (FACTS.md §5): `uart_init` copes; the cause is open (seen
