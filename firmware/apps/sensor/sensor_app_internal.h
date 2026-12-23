@@ -139,6 +139,9 @@
 
 // Core app helpers (sensor_app.c)
 uint32_t sensor_app_battery_mv(const sensor_app_t *a);
+// The battery (the lower of idle and loaded, #75) or its rail is too low for a flash write; ota.detail gets its mV. An
+// update under way is then put off, and the next one needs OTA_BAT_HYSTERESIS_MV more to start (#134).
+bool sensor_app_ota_bat_low(sensor_app_t *a);
 #if BOARD_HAS_BAT_ADC
 uint32_t chip_battery_mv(void);  // already declared in chip.h; kept explicit for inline guard below
 #endif

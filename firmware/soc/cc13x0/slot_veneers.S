@@ -136,8 +136,11 @@ __wrap_\sym:
     VENEER sensor_sl_expedite_event
     VENEER board_battery_adc_mv
 
-    /* --- Slots 85..95 (11 reserved slots = 44 B, total 96 slots = 384 B): append future cross-zone veneers here --- */
-    .rept 11
+    /* --- Slot 85: Zone 3 (Hot-Core) entry point called from Zone 2 (#205) --- */
+    VENEER sensor_app_ota_bat_low
+
+    /* --- Slots 86..95 (10 reserved slots = 40 B, total 96 slots = 384 B): append future cross-zone veneers here --- */
+    .rept 10
     VENEER_UNUSED
     .endr
 

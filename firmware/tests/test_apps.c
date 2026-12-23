@@ -1643,6 +1643,51 @@ static void test_ota_unified_delta(void)
     CHECK(sn->slot == 1 && running_version() == 17 && slot_holds(1, img_new[1], host_ota.len[1]));
 }
 
+// One delta block can finish several pages (17 B each when little changes). The battery is read before each erase, not
+// once per block: a cell that sinks below the limit with page 2 keeps page 3 as it is, and the update goes on
+// when the cell has recovered (#205)
+static void test_ota_battery_per_page(void)
+{
+    static uint8_t delta_buf[4096];
+    boot_ota_world(GW_FLAG_OTA | GW_FLAG_ANNOUNCE);
+    size_t old_len = make_reloc_image(0, img_old, 14, 12920, 14, 0x42, true);
+    host_install_slot(sn, 0, img_old, old_len);
+    memset(sn->flash + SLOT_B_BASE, 0xFF, SLOT_SIZE);
+    host_boot(sn);
+    run(100);
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair(false);
+    run(12000);
+    memset(sn->flash + SLOT_B_BASE + BOOT_PAGE, 0x5A, SLOT_SIZE - BOOT_PAGE);  // an older image: shows an erase
+
+    uint32_t erases = sn->flash_erases;
+    host_has_reloc_update(15, 12920, 15, 0x42);
+    const uint8_t modes[4] = {0, OTA_DELTA_MODE_RELOC_SPARSE, OTA_DELTA_MODE_RELOC_SPARSE, OTA_DELTA_MODE_RELOC_SPARSE};
+    host_ota.delta_len = build_test_delta_stream(1, NULL, 0, modes, delta_buf);
+    host_ota.delta_stream = delta_buf;
+    CHECK(host_ota.delta_len <= 2 * OTA_BLOCK);  // three pages in two blocks: at least two of them in one
+    sn->battery_mv = 2000;
+    sn->flash_drain_mv = 70;  // 1930 mV after page 0, 1860 after page 1, 1790 after page 2, in the block of page 3
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DEFERRED_BATTERY);
+    CHECK(sn->flash_erases - erases == 3 && sn->battery_mv == 1790);
+    CHECK(slot_hash_page_matches(sn->flash + SLOT_B_BASE, 2) && sn->flash[SLOT_B_BASE + 3 * BOOT_PAGE] == 0x5A);
+    run(500);
+    CHECK(sn->slot == 0 && running_version() == 14);
+
+    sn->battery_mv = 3000;
+    sn->flash_drain_mv = 0;
+    n_got = sn_len = 0;
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(sn->flash_erases - erases == 4);  // page 3 only: nothing is erased twice
+    run(500);
+    CHECK(sn->slot == 1 && running_version() == 15 && slot_holds(1, img_new[1], host_ota.len[1]));
+}
+
 // Refused: not newer than what runs. Accepted without a button press on a normal A1 check-in.
 static void test_ota_refused(void)
 {
@@ -4158,6 +4203,7 @@ int main(void)
     test_ota_resumable();
     test_ota_cross_slot_reloc();
     test_ota_unified_delta();
+    test_ota_battery_per_page();
     test_ota_refused();
     test_ota_off_and_not_a_slot_image();
     test_sniffer_max_frame();

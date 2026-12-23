@@ -74,6 +74,23 @@ uint32_t sensor_app_battery_mv(const sensor_app_t *a)
     return a->have_loaded && a->last_loaded_mv < idle ? a->last_loaded_mv : idle;
 }
 
+bool sensor_app_ota_bat_low(sensor_app_t *a)
+{
+    uint32_t mv = sensor_app_battery_mv(a);
+    if (mv >= sensor_app_eff_ota_min_mv(a) + (a->ota_bat_deferred ? OTA_BAT_HYSTERESIS_MV : 0u)) {
+        mv = sensor_app_rail_mv_if_low();
+        if (!mv) {
+            return false;
+        }
+    }
+    a->sensor.ota.detail = (uint16_t)mv;
+    if (a->sensor.ota.active) {
+        a->ota_bat_deferred = true;
+        sensor_console_puts("ota deferred: battery low\r\n");
+    }
+    return true;
+}
+
 // Report bytes 10 / 11 from BATMON (or board ADC): temperature in degC, battery in 1/32 V.
 static void read_batmon(sensor_app_t *a)
 {

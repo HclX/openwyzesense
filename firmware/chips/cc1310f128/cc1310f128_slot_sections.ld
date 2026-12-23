@@ -182,7 +182,7 @@ SECTIONS
         *sensor.c.obj(.text.time_min_wait .text.aux_ready .text.send_ack .text.dispatch_aux .text.send)
         *sensor.c.obj(.text.data_request* .text.beacon_request*)
         *(.text.sensor_leave .text.sensor_climate .text.sensor_climate_sample)
-        *(.text.sensor_app_battery_mv .text.sensor_app_send_bat_debug .text.sensor_app_led_blink)
+        *(.text.sensor_app_battery_mv .text.sensor_app_ota_bat_low .text.sensor_app_send_bat_debug .text.sensor_app_led_blink)
         *sensor_app.c.obj(.text.on_joined)
         *(.text.sensor_app_join)
         *(.text.sensor_heartbeat_ms .text.sensor_init .text.sensor_restore)

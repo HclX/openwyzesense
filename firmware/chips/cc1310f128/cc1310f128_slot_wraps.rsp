@@ -83,3 +83,4 @@
 -Wl,--wrap=climate_init
 -Wl,--wrap=climate_present
 -Wl,--wrap=sensor_sl_expedite_event
+-Wl,--wrap=sensor_app_ota_bat_low
