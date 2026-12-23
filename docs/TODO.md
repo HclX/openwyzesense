@@ -59,6 +59,9 @@ the evidence.
   console, then `uart_sbl.py info` without touching `W` or `S`.
 - `TASK-12`: the LED and button patterns by eye (guide level 3 table, plus 2 × 100 ms / 3 × 250 ms around an OTA); a
   gateway's scan blink and RX pulse; stock sensors pair and report.
+- #203: a v2 contact on our gateway takes a config change, a command and an OTA offer staged between two heartbeats, now
+  that it polls once after its A1 and not ten times.
+- #204: the current of a secured sensor whose gateway is unplugged for two days (one hello every 2 h on the second).
 - #220: a secured leak sensor made wet while its gateway is unplugged; plugged in again after more than 8 h: the host
   gets the leak.
 - [x] `TASK-14`: a stock dongle's sensors moved to a relay by `nv.json` without re-pairing (2026-11-01, archive #90

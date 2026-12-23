@@ -67,7 +67,7 @@ typedef struct {
     uint8_t tx_power_dbm;        // NV_CFG (0x21, 0): TX power override in dBm (0: board default, 10/12/14)
     uint16_t event_pulse_ms;     // NV_CFG (0x21, 0): pulsed front-end sampling period in ms (0: always on, 500..60000)
     uint16_t heartbeat_sec;      // NV_CFG (0x21, 1): A1 heartbeat override in s (0: board default, 30..18000)
-    uint16_t low_bat_warn_mv;    // NV_CFG (0x21, 1): low-battery warn threshold in mV (0: board default, 1900..3200)
+    uint16_t low_bat_warn_mv;    // NV_CFG (0x21, 1): low-battery warn threshold in mV (0: board default)
     uint16_t ota_min_mv;         // NV_CFG (0x21, 1): OTA/flash min voltage in mV (0: board default, >= OTA_MIN_MV)
     uint16_t bat_debug_sec;      // NV_CFG (0x21, 1): periodic 0xC5 bat-debug period in s (0: off, 30..3600)
     bool event_powered;          // current state of input_set_event_power()

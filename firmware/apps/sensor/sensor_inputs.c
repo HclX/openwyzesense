@@ -50,6 +50,7 @@ void sensor_app_sync_probe_input(sensor_app_t *a)
 
 void sensor_app_apply_event_cfg(sensor_app_t *a)
 {
+#if BOARD_HAS_EVENT
     input_configure_event(a->event_invert, a->event_pull);
     if (input_present(INPUT_EVENT)) {
         bool v = input_level(INPUT_EVENT);
@@ -62,6 +63,9 @@ void sensor_app_apply_event_cfg(sensor_app_t *a)
             a->sensor.state_byte = v;
         }
     }
+#else
+    (void)a;
+#endif
 }
 
 void sensor_app_update_event_power(sensor_app_t *a)
@@ -221,6 +225,7 @@ void sensor_app_unblank_if_due(sensor_app_t *a)
 #endif
 }
 
+#if BOARD_HAS_EVENT
 static void report_leak_state(sensor_app_t *a)
 {
     sensor_app_sync_leak_fields(a);
@@ -231,6 +236,7 @@ static void report_leak_state(sensor_app_t *a)
         sensor_leak(&a->sensor, a->sensor.leak[0] != 0, a->sensor.leak[1] != 0, a->sensor.leak[2] != 0, a->now_ms);
     }
 }
+#endif
 
 static void on_input(sensor_app_t *a, int input, bool level)
 {
@@ -251,6 +257,7 @@ static void on_input(sensor_app_t *a, int input, bool level)
         return;
     }
 #endif
+#if BOARD_HAS_EVENT
     if (input == INPUT_EVENT) {
         if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
             report_leak_state(a);
@@ -263,6 +270,7 @@ static void on_input(sensor_app_t *a, int input, bool level)
         }
         return;
     }
+#endif
     if (input != INPUT_BUTTON) {
         return;
     }

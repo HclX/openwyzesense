@@ -68,7 +68,7 @@ enum {
     OWS_CFG_PULSE_MS = 5,     // u16 BE: 0=always on, 500..60000 ms
     // 16..23: Power & RF
     OWS_CFG_TX_POWER_DBM = 16,     // u8: 0=board default, 10, 12, 14
-    OWS_CFG_LOW_BAT_WARN_MV = 17,  // u16 BE: 0=board default, 1900..3200 mV
+    OWS_CFG_LOW_BAT_WARN_MV = 17,  // u16 BE: 0=board default; clamped to the board's range (at most 2700 mV)
     OWS_CFG_OTA_MIN_MV = 18,       // u16 BE: 0=board default, compile-time floor..3000 mV
     // 24..31: Reporting & Diagnostics
     OWS_CFG_HEARTBEAT_SEC = 24,  // u16 BE: 0=board default, 30..18000 s (<= 5 h, below 6 h GW downlink TTL)

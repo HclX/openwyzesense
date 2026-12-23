@@ -1237,6 +1237,21 @@ static void test_ota_battery(void)
     CHECK(sn->resets == 0 && sn->slot == 0 && strstr(sn_text, "ota deferred: battery low"));
 }
 
+// An update staged late in the window is found within 10 s too: the window's own polls do not use up the limit on
+// those that frame-pending starts (#206)
+static void test_ota_staged_late_in_the_window(void)
+{
+    boot_ota_world(GW_FLAG_OTA);
+    pair(false);
+    run(15000);
+    short_press();
+    run(280000);  // of 300 s
+    CHECK(sensor_app.ota_window && host_ota.needs == 0);
+    CHECK(stage() == 0);
+    CHECK(wait_ows(OWS_SUB_OTA_NEED, 11000) != NULL);
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+}
+
 // Resumable OTA (#134): per-page AES-MMO hashes, hysteresis, reboot resume, corrupt page rewrite, legacy image, delta skip
 static void test_ota_resumable(void)
 {
@@ -2678,7 +2693,7 @@ static void test_two_reports_at_once(void)
         if (lost) {
             fprintf(stderr, "short addresses 1 and %u: %d of %d reports lost\n", short2[k], lost, 2 * rounds);
         }
-        CHECK(lost == 0);
+        CHECK(lost <= 1);  // by chance all 8 sends of a pair may meet: about 3 reports in 10000
     }
 }
 
@@ -2919,6 +2934,30 @@ static void test_battery_under_load(void)
     r = alarm_from(mac, APP_EVENT, 5000);
     CHECK(r && r->p[8 + 11] == 92 && r->p[8 + 12] == 0);  // 2.9 V, and the flag cleared
     sn->tx_sag_mv = 0;
+}
+
+// The highest warning level there is still lets a new cell clear the flag; an earlier version took 3200 mV (#208)
+static void test_low_battery_clears(void)
+{
+    static const uint8_t cfg[8] = {0, 0, 0x80, 0x0C};  // low_bat_warn_mv 3200
+    boot_world();
+    handshake();
+    pair(false);
+    CHECK(nv_write(&sensor_app.nv, 0x21, 1, cfg, sizeof cfg));  // NV_CFG
+    host_boot(sn);
+    CHECK(sensor_app.low_bat_warn_mv == 2700);
+    sn->tx_sag_mv = 400;  // 2.6 V
+    run(15000);
+    for (int i = 0; i < 4; i++) {
+        CHECK(say(i % 2 ? "event 0" : "event 1", "ok", 100));
+        run(5000);
+    }
+    CHECK(sensor_app.sensor.low_battery);
+    sn->tx_sag_mv = 100;  // a new cell: 2.9 V
+    run(30000);
+    CHECK(say("event 1", "ok", 100));
+    run(5000);
+    CHECK(!sensor_app.sensor.low_battery);
 }
 
 static const pkt_t *find_ows_event(size_t from, uint8_t sub)
@@ -4132,6 +4171,8 @@ static void test_battery_reliability(void)
     uint8_t saved_key[16];
     memcpy(saved_key, sensor_app.sensor.sl.key, sizeof saved_key);
     // Start a re-pair while gateway permit is OFF -> fails after 3 scans and restores prior network + key.
+    uint8_t page[HOST_PAGE_SIZE];
+    memcpy(page, sn->page, sizeof page);
     CHECK(say("join", "ok", 100));
     run(5000);
     CHECK(sensor_app.sensor.state == SENSOR_JOINED);
@@ -4140,6 +4181,7 @@ static void test_battery_reliability(void)
     uint16_t klen = 0;
     const uint8_t *nv_k = nv_find(&sensor_app.nv, 0x22, 0, &klen);
     CHECK(nv_k && klen == 16 && memcmp(nv_k, saved_key, 16) == 0);
+    CHECK(!memcmp(page, sn->page, sizeof page));  // nothing changed: nothing written (#209)
     // Report still arrives sealed and accepted by the secured gateway after failed re-pair.
     CHECK(say("event 1", "ok", 100));
     CHECK(alarm_from(sensor_app.sensor.cfg.mac, APP_EVENT, 5000) != NULL);
@@ -4336,6 +4378,25 @@ static void test_unkeyed_outage_and_watchdog(void)
     CHECK(sensor_app.sensor.sl.session);
 }
 
+// Nothing happens for 8 h: a v2 contact costs no more on our gateway than the other types (#203)
+static void test_idle_cost(void)
+{
+    static const char *const types[] = {"type leak", "type contact2", "type motion2"};
+    static const uint8_t ids[] = {SENSOR_LEAK_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
+    unsigned tx[3];
+    for (int i = 0; i < 3; i++) {
+        boot_world();
+        handshake();
+        CHECK(say(types[i], "ok", 100));
+        pair_as(false, ids[i]);
+        run(60000);
+        unsigned tx0 = sn->tx_frames;
+        run(8u * 3600000);
+        tx[i] = sn->tx_frames - tx0;
+        CHECK(tx[i] <= tx[0] && tx[i] <= 4 * 3);  // four heartbeats, each with a poll and (leak) the ACK of its B0
+    }
+}
+
 // --- one rule for every sensor type and fault (#212): after the fault, within one heartbeat, the host knows the state ---
 
 typedef enum { ST_ON, ST_LEAK, ST_CLIMATE } state_kind_t;
@@ -4377,7 +4438,7 @@ static const struct {
     {"no ACK 10 min", FAULT_NO_ACK, 600000, {30, 38}, {14500, 18500}},
     {"gateway restart", FAULT_GW_OFF, 100, {5, 15}, {1000, 5000}},
     {"gateway off 1 h", FAULT_GW_OFF, 3600000, {50, 64}, {22000, 27500}},
-    {"gateway off 24 h", FAULT_GW_OFF, 86400000, {160, 505}, {68000, 215000}},
+    {"gateway off 24 h", FAULT_GW_OFF, 86400000, {160, 330}, {68000, 145000}},
     {"power off", FAULT_POWER_OFF, 0, {4, 8}, {80, 240}},
     {"brownout", FAULT_BROWNOUT, 0, {4, 8}, {60, 240}},
     {"host stalls 0.4 s", FAULT_HOST_STALL, 400, {2, 2}, {30, 30}},
@@ -4515,12 +4576,16 @@ static void test_state_after_faults(void)
                     unsigned tx = sn->tx_frames - tx0;
                     uint32_t rx_ms = (uint32_t)((host_rx_on_us(sn) - rx0) / 1000);
                     bool ok = host_knows(kinds[k].kind, on);
-                    if (!ok || tx > faults[f].max_tx[secure] || rx_ms > faults[f].max_rx_ms[secure]) {
+                    // a wet leak sensor goes on trying at the short interval (#204)
+                    unsigned half_more = kinds[k].kind == ST_LEAK && on ? 3 : 2;
+                    unsigned max_tx = faults[f].max_tx[secure] * half_more / 2;
+                    uint32_t max_rx_ms = faults[f].max_rx_ms[secure] * half_more / 2;
+                    if (!ok || tx > max_tx || rx_ms > max_rx_ms) {
                         fprintf(stderr, "%s%s, %s, state %d: %s after %u s; %u frames sent, receiver on for %u ms\n",
                                 kinds[k].console, secure ? " secured" : "", faults[f].name, on,
                                 ok ? "known" : "not known", (unsigned)((host_now_us() - end) / 1000000), tx, rx_ms);
                     }
-                    CHECK(ok && tx <= faults[f].max_tx[secure] && rx_ms <= faults[f].max_rx_ms[secure]);
+                    CHECK(ok && tx <= max_tx && rx_ms <= max_rx_ms);
                     run(400000);
                     CHECK(host_knows(kinds[k].kind, on));  // and it stays right
                 }
@@ -4565,6 +4630,7 @@ int main(void)
     test_ota_reset_midway();
     test_ota_bad_crc();
     test_ota_battery();
+    test_ota_staged_late_in_the_window();
     test_ota_resumable();
     test_ota_cross_slot_reloc();
     test_ota_unified_delta();
@@ -4589,6 +4655,8 @@ int main(void)
     test_unkeyed_outage_and_watchdog();
     test_leak_v2_app();
     test_climate_v2_app();
+    test_low_battery_clears();
+    test_idle_cost();
     test_state_after_faults();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

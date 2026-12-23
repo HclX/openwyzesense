@@ -184,6 +184,10 @@ itself. Today it does not: after `MAX_TRIES` (8) unanswered tries it drops the r
   tries, **keeps it and retries with backoff** (e.g. 1, 5, 15 min, then with each heartbeat; the queue holds 4 reports,
   of which at most one heartbeat and one motion summary, so the last events stay however long it takes, #220). The first retry after the key arrives goes through the first case. Reports are
   delayed, not lost, and the backoff bounds the battery cost.
+  - As built (`SL_BACKOFF_*`, `sensor_seclink.c`): 0.5 s, 1, 5, 15 min, then every 30 min, and after about 12 h every
+    2 h (#204); a wet leak sensor stays at 30 min. A new event or a short press of the button tries at once.
+  - A "new session" answer cannot be authenticated. The sensor follows it at once, but once a minute at most, so a
+    faulty or forged one cannot keep it in handshakes (#207).
 
 How long "no key" lasts:
 

@@ -10,10 +10,14 @@
 // No answer to a hello or a sealed report -> keep the reports, try again after these: after a 500 ms battery-recovery
 // rest the first time (gateway restarted and lost our session), then backing off monotonically and capping steady-state
 // retries at 15..30 min so sensors recover within <=30 min after a host outage instead of sleeping 8 h (security.md 4.6.1).
+// After about 12 h of that the cap is 2 h: a gateway that is gone for days must not empty the cell (#204). Not while a
+// leak sensor is wet: its alarm goes on being tried.
 static const uint32_t SL_BACKOFF_MS[] = {500, 60000, 300000, 900000};
 #define SL_BACKOFF_STEPS      (sizeof SL_BACKOFF_MS / sizeof SL_BACKOFF_MS[0])
 #define SL_BACKOFF_MIN_CAP_MS 900000u   // 15 min floor even if heartbeat_sec is set smaller for testing
 #define SL_BACKOFF_MAX_CAP_MS 1800000u  // 30 min ceiling even when default heartbeat is 8 h
+#define SL_BACKOFF_LONG_FAILS 28u       // the ceiling after this many hellos without an answer:
+#define SL_BACKOFF_LONG_MS    7200000u  // 2 h
 #define SL_EVENT_COOLDOWN_MS  60000u    // real physical edge alarms may retry once 60 s have elapsed
 
 static uint32_t sl_backoff_wait(const sensor_t *s, uint8_t fails)
@@ -22,10 +26,11 @@ static uint32_t sl_backoff_wait(const sensor_t *s, uint8_t fails)
         return SL_BACKOFF_MS[fails];
     }
     uint32_t hb = sensor_heartbeat_ms(s);
+    uint32_t cap = fails < SL_BACKOFF_LONG_FAILS || s->leak[0] ? SL_BACKOFF_MAX_CAP_MS : SL_BACKOFF_LONG_MS;
     if (hb < SL_BACKOFF_MIN_CAP_MS) {
         return SL_BACKOFF_MIN_CAP_MS;
     }
-    return hb < SL_BACKOFF_MAX_CAP_MS ? hb : SL_BACKOFF_MAX_CAP_MS;
+    return hb < cap ? hb : cap;
 }
 
 bool sensor_is_secured(const sensor_t *s)
@@ -43,6 +48,7 @@ void sensor_sl_hello(sensor_t *s, uint32_t now)
     sl_hello_tag(s->sl.key, s->cfg.mac, s->sl.snonce, pt + 18);
     s->sl.session = false;
     s->sl.hello_sent = true;
+    s->sl.polls = 0;
     s->step = ACT_HELLO;
     sensor_send_message(s, pt, sizeof pt, now);
 }
@@ -168,16 +174,22 @@ bool sensor_sl_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
             s->polls_left = 0;
             sensor_next_step(s, now + SENSOR_REPORT_GAP_MS);
             return true;
-        case SL_RESYNC:  // the gateway lost our session (it restarted, or had too many): a new one first
+        case SL_RESYNC: {  // the gateway lost our session (it restarted, or had too many): a new one first
             if (!s->sl.have_key) {
                 return false;
             }
+            if (!s->sl.session) {
+                return true;  // already waiting for a hello or backing off: never pull retry_at earlier
+            }
+            // At once, but once a minute at most: nothing proves who sent this (#207). retry_at: the last time.
+            uint32_t since = now - s->sl.retry_at;
             s->sl.session = false;
             s->sl.event_expedited = false;
-            s->sl.retry_at = now;
+            s->sl.retry_at = since < SL_EVENT_COOLDOWN_MS ? s->sl.retry_at + SL_EVENT_COOLDOWN_MS : now;
             s->polls_left = 0;
-            sensor_schedule(s, ACT_HELLO, now + SENSOR_REPORT_GAP_MS);
+            sensor_schedule(s, ACT_HELLO, s->sl.retry_at + SENSOR_REPORT_GAP_MS);
             return true;
+        }
         case SL_FRAME:
             return handle_sl_frame(s, pt, n, now);
         default:
