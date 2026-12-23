@@ -218,6 +218,52 @@ def test_host_link_ota_batch_and_flag_restore(tmp_path, monkeypatch):
     ]
 
 
+def test_host_link_late_copies_of_replies():
+    """The gateway repeats a reply until it sees our ACK. On a slow host the copy arrives during a later call: it must
+    not count as that call's answer (#224)."""
+    import struct
+    import sys
+
+    sys.path.insert(0, str(GT.parent / 'tools'))
+    import host_link
+
+    def sensor(idx):
+        mac = b'7700000%d' % idx
+        return bytes([host.OWS_NV_GET_SENSOR, 0, 3]) + struct.pack('<BH8sHB', idx, idx, mac, idx + 5, 1)
+
+    class SlowLink(host_link.HostLink):
+        def __init__(self, copies_before):
+            self.backlog, self.air, self.last, self.copies_before = [], [], None, copies_before
+
+        def send(self, cmd, payload=b''):
+            sub, req = payload[0], payload[1:]
+            if sub == host.OWS_SUB_NETWORK:
+                p = struct.pack('<BHHQ', 0, 0x55AA, 0, 0x00124B00AABBCCDD)
+            elif req[0] == host.OWS_NV_GET_SENSOR:
+                p = sensor(req[1])
+            else:
+                p = bytes([req[0], 0])
+            m = {'cmd': host.OWS_RSP, 'payload': bytes([sub]) + p}
+            copy = [self.last] if self.last else []
+            self.air += copy + [m] if self.copies_before else [m] + copy
+            self.last = m
+
+        def _read(self, timeout):
+            return self.air.pop(0) if self.air else None
+
+    doc = {
+        'format': 'openwyzesense-nv-json',
+        'version': 1,
+        'network': {'pan': '55AA', 'short': '0000', 'ext': '00124B00AABBCCDD'},
+        'sensors': [{'sub': i, 'mac': f'7700000{i}', 'short': f'{i + 5:04X}', 'type': '01'} for i in range(3)],
+    }
+    for copies_before in (True, False):
+        link = SlowLink(copies_before)
+        assert link.nv_import(doc) == 3
+        got = link.nv_export()
+        assert got['network'] == doc['network'] and got['sensors'] == doc['sensors']
+
+
 def test_host_link_ota_reloc_and_v1_fallback():
     import struct
     import sys

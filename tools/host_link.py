@@ -336,11 +336,18 @@ class HostLink:
                 self.backlog.append(m)
         return [m['payload'][1:] for m in got]
 
-    def ows_call(self, sub_id, payload=b'', timeout=2.0):
-        """Sends 0x53F0 [sub_id, payload...], returns the matching 0x53F1 sub-payload (or None)."""
+    def ows_call(self, sub_id, payload=b'', timeout=2.0, is_answer=None):
+        """Sends 0x53F0 [sub_id, payload...], returns the matching 0x53F1 sub-payload (or None).
+        The gateway sends a reply again when our ACK is late, and the copy has the same sub_id as the next reply:
+        copies that came before this call are dropped, later ones only if is_answer(sub-payload) tells them apart."""
+        tag = bytes([sub_id])
+        self.backlog = [m for m in self.backlog if m['cmd'] != host.OWS_RSP or m['payload'][:1] != tag]
         self.send_ows(sub_id, payload)
-        got = self.wait_ows(sub_id, timeout, 1)
-        return got[0] if got else None
+        end = time.time() + timeout
+        while got := self.wait_ows(sub_id, end - time.time(), 1):
+            if is_answer is None or is_answer(got[0]):
+                return got[0]
+        return None
 
     def flags(self, set_to=None, timeout=1.0):
         """Our gateway's feature flags (R3): sets them if set_to is given; returns (on, supported), or None
@@ -411,17 +418,20 @@ class HostLink:
         net = self.network(timeout=timeout)
         if not net or net['status'] != 0x00:
             raise RuntimeError('gateway did not answer OWS_SUB_NETWORK (not our firmware?)')
-        first = self.ows_call(host.OWS_SUB_NV_IMPORT, bytes([host.OWS_NV_GET_SENSOR, 0]), timeout=timeout)
+
+        def get_sensor(idx):  # the reply names the index
+            req = bytes([host.OWS_NV_GET_SENSOR, idx])
+            return self.ows_call(
+                host.OWS_SUB_NV_IMPORT, req, timeout, lambda p: p[:1] == req[:1] and (len(p) < 4 or p[3] == idx)
+            )
+
+        first = get_sensor(0)
         if not first or len(first) < 4 or first[0] != host.OWS_NV_GET_SENSOR:
             raise RuntimeError('gateway did not answer OWS_NV_GET_SENSOR')
         count = first[2]
         sensors = []
         for idx in range(count):
-            r = (
-                first
-                if idx == 0
-                else self.ows_call(host.OWS_SUB_NV_IMPORT, bytes([host.OWS_NV_GET_SENSOR, idx]), timeout=timeout)
-            )
+            r = first if idx == 0 else get_sensor(idx)
             if not r or len(r) != 17 or r[0] != host.OWS_NV_GET_SENSOR or r[1] != 0x00:
                 raise RuntimeError(f'failed reading sensor index {idx}')
             sub = int.from_bytes(r[4:6], 'little')
@@ -468,19 +478,19 @@ class HostLink:
             parsed.append((mac, short, typ & 0xFF, sub))
         if len(parsed) > 64:
             raise ValueError(f'{len(parsed)} sensors exceeds gateway table capacity (64)')
-        r = self.ows_call(host.OWS_SUB_NV_IMPORT, bytes([host.OWS_NV_CLEAR]), timeout=timeout)
+
+        def nv_call(req):
+            return self.ows_call(host.OWS_SUB_NV_IMPORT, req, timeout, lambda p: p[:1] == req[:1])
+
+        r = nv_call(bytes([host.OWS_NV_CLEAR]))
         if r != bytes([host.OWS_NV_CLEAR, 0x00]):
             raise RuntimeError(f'OWS_NV_CLEAR failed: {r!r}')
-        r = self.ows_call(
-            host.OWS_SUB_NV_IMPORT,
-            bytes([host.OWS_NV_SET_NET]) + struct.pack('<HHQ', pan, coord, ext),
-            timeout=timeout,
-        )
+        r = nv_call(bytes([host.OWS_NV_SET_NET]) + struct.pack('<HHQ', pan, coord, ext))
         if r != bytes([host.OWS_NV_SET_NET, 0x00]):
             raise RuntimeError(f'OWS_NV_SET_NET failed: {r!r}')
         for mac, short, typ, sub in parsed:
             req = bytes([host.OWS_NV_ADD_SENSOR]) + mac + struct.pack('<HBH', short, typ, sub)
-            r = self.ows_call(host.OWS_SUB_NV_IMPORT, req, timeout=timeout)
+            r = nv_call(req)
             if not r or len(r) < 2 or r[0] != host.OWS_NV_ADD_SENSOR or r[1] != 0x00:
                 raise RuntimeError(f'OWS_NV_ADD_SENSOR ({mac.decode()}) failed: {r!r}')
         return len(parsed)
