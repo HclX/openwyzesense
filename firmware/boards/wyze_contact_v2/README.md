@@ -27,9 +27,10 @@ Inside the AAA battery bay (2×4 pad grid at the positive end):
 | DIO0 | UART0 TX | Pull-up at init | Console & ROM SBL (`T` pad) |
 | DIO1 | UART0 RX | Pull-up, active-low SBL | Console & ROM SBL backdoor (`R` pad, `0xC5FE01C5`) |
 | DIO2 | LED | Push-pull output, active-high, LOW, `DRV_MAX` | — |
-| DIO3 | External input #1 *(verify reed/hall vs button)* | `PULLUP` in init, `NOPULL` in app | Strong candidate for reed/hall switch |
+| DIO3 | Reed/hall switch | `PULLUP` in init, `NOPULL` in app | Checked on 77BD514D with a magnet |
+| DIO10 | Battery sense (raw AAA cell, `AUXIO3`) | Analog, stock `ADC[4]` | From the stock dump; reading not yet compared with a meter |
 | DIO4 | Factory test `W` pad | Input, hyst, pull-up | Flag match to `wyze_leak` `DIO14` |
-| DIO12 | External input #2 *(verify button vs reed/hall)* | `IRQ_NEGEDGE`, no pull, wakeup `0x9000000C` | Strong candidate for pairing button |
+| DIO12 | Pairing button | `IRQ_NEGEDGE`, no pull, wakeup `0x9000000C` | Checked on 77BD514D |
 
 ## Protocol (`sensor_type = 0x0E`, `fw_version = 0x21`)
 
@@ -42,6 +43,6 @@ Inside the AAA battery bay (2×4 pad grid at the positive end):
 
 - **Verified**: Dual-slot boot (Slot A `v0.2.24+1` / `137217`), Page 29 factory MAC (`0x1D000`), **`DIO12` pairing button**, **`DIO3` reed/hall switch** (magnet open/close), pairing and secured link.
 - **Open**:
-  1. **Battery ADC pin not wired yet**: `AON_BATMON` reports boosted `VDDS` (`raw = 114` / `3.56 V`, `100%`), whereas the single AAA measured **`1.344 V`** on a multimeter (stock firmware reported `raw = 42` -> `1.3125 V`, 1 LSB away). Trace the battery-sense ADC DIO from the stock `contact_v2/77BD514D` dump and configure `BOARD_BATTERY_ADC_DIO` / `BOARD_BATTERY_ADC_INPUT`.
+  1. **Battery reading**: `AON_BATMON` sees the boosted `VDDS` (`3.56 V`), so the firmware reads the cell on `DIO10` (`AUXIO3`, stock `ADC[4]`, from the stock dump). Compare its reading with a multimeter; stock was 1 LSB (`1/32 V`) away on a cell of `1.344 V`.
   2. Decide `MODE_CONF` (`DCDC_RECHARGE = 1` as stock, vs `0`) and default `txPower` (`+12` vs `+14 dBm`) on a single 1.5 V AAA boost rail.
   3. Preserve Page 29 (`0x1D000`) when flashing — never erase it.

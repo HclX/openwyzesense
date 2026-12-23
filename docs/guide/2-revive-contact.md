@@ -81,12 +81,12 @@ all wires off for a few seconds.
 
 ## 4. Battery in, pair
 
-Take the wires off, put a **fresh CR2032** in, and close the case. The LED blinks once (a quarter of a second). Five
-quick blinks mean the battery is low.
+Take the wires off, put a **fresh CR2032** in, and close the case. The LED blinks once. Two
+blinks mean the battery is too low, five that the chip has no MAC.
 
 Turn on pairing at your gateway (in wyzesense2mqtt-rs: its web page, `POST /api/scan`, or MQTT), then **hold the
-sensor's button for 3 seconds**: while you still hold it, the LED blinks 3 times slowly and pairing starts. After
-that, 3 slow blinks mean it paired, and 3 quick ones mean no gateway answered (try again, closer).
+sensor's button for 3 seconds**: while you still hold it, the LED blinks 3 times and pairing starts. After
+that, 3 blinks mean it paired, and 4 mean no gateway answered (try again, closer).
 
 It pairs under its original MAC, as a contact sensor, with a stock dongle or with ours. If wyzesense2mqtt-rs still
 lists a `00000000` entry from its dead days, delete it.

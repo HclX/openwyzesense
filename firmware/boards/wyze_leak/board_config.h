@@ -35,6 +35,5 @@
 #define BOARD_HAS_FACTORY_MAC                1  // 8 ASCII hex MAC at Flash Page 29 (0x1D000)
 #define BOARD_MAC_ADDR                       0x1D000u
 #define BOARD_TX_POWER                       0xB818u  // RADIO_TX_POWER_12DBM (+12 dBm, standard VDDR, ~17 mA)
-#define BOARD_BOOT_LOW_BAT_MV                2375     // stock leak_v2 boot low-battery cutoff (0x4C = 76/32 V)
 #define BOARD_LOW_BAT_WARN_MV                2500     // stock leak_v2 low-battery warning (0x50 = 80/32 V)
 #define BOARD_LOW_POWER                      1        // CR2450 coin cell: standby between events

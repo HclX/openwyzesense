@@ -1,6 +1,6 @@
 # What gets built: each product is one app on one board, as <product>.elf/.hex/.bin, with flash-<product> when
-# the board can be flashed from here. Boards without firmware we could check against are placeholders
-# (boards/<board>/README.md) with no products: Wyze hub, v2 contact, v2 motion, climate, leak.
+# the board can be flashed from here. The Wyze hub is a placeholder (boards/wyze_hub/README.md) with no product: we
+# have no firmware of it to check against.
 #
 #   ows_product(<product> <app> <board> [SENSOR_TYPE <hex>] [SLOTS])
 

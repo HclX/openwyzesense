@@ -14,8 +14,8 @@ On 2026-11-03 (#67) this file took over what was open in `tasks.md` (the TASK-01
   done and verified on hardware ([roaming.md](design/roaming.md)). Only after it: moving the house network onto our
   gateways, and only on the user's explicit go.
 - **Battery** (`TASK-25`, [low-battery.md](design/low-battery.md), #40): reports under load and the low-battery flag
-  are done (archive #75). Left: a run on the battery rig with a simulated weak cell, the `< 2.50 V` guard on `OWNV`
-  writes, an RF-silent `load <ms>` console command, and a battery-life estimate per sensor (#40).
+  are done (archive #75). Left: a run on the battery rig with a simulated weak cell, the battery check before the join
+  record is written, an RF-silent `load <ms>` console command, and a battery-life estimate per sensor (#40).
 - **Radio link security** (#28, [security.md](design/security.md)): prototype on PR #78, verified on the LaunchPad
   and the spare dongle (§7). Left: roaming with two of our gateways on the air (the LaunchPad as a second gateway);
   wyzesense2mqtt-rs pushing `K_net`, carrying the secured mark in handovers and taking only the RSSI from
@@ -47,7 +47,7 @@ the evidence.
   `BL_CONFIG`.
 - `TASK-07`: `test_hw_tx.py::test_gateway_keeps_its_table_in_flash` and a 35-cycle pair / delete loop (real page 30
   compactions).
-- `TASK-08`: `test_hw_boot.py`, `test_hw_ota.py`, `test_hw_contact_ota.py`; OTA refused at 2.45 V (5 blinks).
+- `TASK-08`: `test_hw_boot.py`, `test_hw_ota.py`, `test_hw_contact_ota.py`; OTA refused below 1.8 V (a short press blinks twice).
 - `TASK-09`: `test_hw_contact_battery.py`; standby current on a coin cell with no wires (~1-2 µA expected).
 - `TASK-10`: every `0x53F0` sub-ID through the dongle's CH554 (no truncation of the 63-byte reports); `test_hw_ccfg.py`.
 - `TASK-11` / `TASK-21`: `ENTER_SBL` with no bootloader traffic recovers by the watchdog; `sbl` on a sensor's
@@ -72,6 +72,7 @@ with the SDR running.
 ## Hardware research
 
 - `TASK-20`: the dongle's CH554 with frames over 63 bytes, and leaving update mode (`0x4312`) without a replug (#64).
+- v2 contact (77BD514D): compare the cell voltage the sensor reports (`DIO10`, from the stock dump) with a multimeter.
 - `TASK-22`: the A6 mark (`GW_FLAG_ANNOUNCE`) with the remaining stock v2 sensors: v2 leak and v2 motion (v2 contact
   and climate took it, 2026-10-24).
 - v1 motion (`sensor-motion-v1`, `TASK-13`): built and simulated, never run on hardware.

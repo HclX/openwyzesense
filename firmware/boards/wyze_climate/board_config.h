@@ -26,6 +26,5 @@
 #define BOARD_HAS_FACTORY_MAC         1   // 8 ASCII hex MAC at Flash Page 29 (0x1D000)
 #define BOARD_MAC_ADDR                0x1D000u
 #define BOARD_TX_POWER                0xB818u  // RADIO_TX_POWER_12DBM (+12 dBm, standard VDDR, matching stock)
-#define BOARD_BOOT_LOW_BAT_MV         2590     // 83/32 V
 #define BOARD_LOW_BAT_WARN_MV         2625     // stock climate_v2 0x54 (84/32 V)
 #define BOARD_LOW_POWER               1        // CR2450 coin cell: standby between samples
