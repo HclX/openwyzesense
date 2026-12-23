@@ -1,0 +1,48 @@
+name: e2e-host
+
+# reference/tests/test_host_e2e.py with wyzesense2mqtt-rs built at w2m_ref; called by ci.yml and w2m-main.yml
+on:
+  workflow_call:
+    inputs:
+      w2m_ref:
+        description: "commit or branch of HclX/wyzesense2mqtt-rs"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        id: w2m
+        with:
+          repository: HclX/wyzesense2mqtt-rs
+          ref: ${{ inputs.w2m_ref }}
+          path: w2m
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: mosquitto
+        run: sudo apt-get update && sudo apt-get install -y mosquitto mosquitto-clients
+
+      - name: Cache the wyzesense2mqtt-rs build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            w2m/target
+          key: w2m-${{ steps.w2m.outputs.commit }}
+
+      - name: Build wyzesense2mqtt-rs
+        run: cd w2m && git log -1 --format='%H %cs %s' && cargo build --release --bin wyzesense2mqtt-rs
+
+      - name: Host build (the firmware apps as host programs)
+        run: cmake --preset host && cmake --build --preset host
+
+      - name: End to end
+        run: OWS_W2M=$PWD/w2m/target/release/wyzesense2mqtt-rs uv run pytest -v -s reference/tests/test_host_e2e.py

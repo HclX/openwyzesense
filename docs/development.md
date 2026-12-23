@@ -105,6 +105,10 @@ then reaches MQTT. `reference/tests/test_host_e2e.py` does all of that against a
 sensors, restarts of both sides) and runs in CI (`e2e-host`, wyzesense2mqtt-rs built at a pinned commit); locally:
 `OWS_W2M=<path to wyzesense2mqtt-rs> uv run pytest reference/tests/test_host_e2e.py`.
 
+CI runs it twice: `ci.yml` with a pinned wyzesense2mqtt-rs commit (`w2m_ref`), so that a change there cannot fail a
+pull request here, and `w2m-main.yml` every day with its newest `main`. When the daily run passes, move the pin to that
+commit; when it fails, find out which side has to change before a release.
+
 ## Repository tools for the devices
 
 The user guide uses only `ows-flash` (`crates/ows-flash`; `cargo build --release -p ows-flash`, then
