@@ -6,6 +6,7 @@
 
 #include "host_proto.h"
 #include "timeutil.h"
+#include "wyze_app.h"
 
 // An async packet the host does not ACK goes out 4 times in all, ~160 ms apart (stock dongle 77A85A36).
 #define HOST_SENDS     4u
@@ -42,9 +43,12 @@ uint32_t gw_next_random(gateway_t *gw)
     return x;
 }
 
-static bool is_alarm(uint16_t cmd)
+// Whether this host packet is one to keep. Not a keypad's: it carries no time, so a PIN that reaches the host minutes
+// late would count as just typed.
+static bool is_alarm(const uint8_t *pkt)
 {
-    return cmd == HOST_ALARM || cmd == HOST_ALARM2;
+    uint16_t cmd = (uint16_t)((uint16_t)pkt[2] << 8 | pkt[4]);
+    return cmd == HOST_ALARM || (cmd == HOST_ALARM2 && pkt[5 + 9] != SENSOR_KEYPAD);
 }
 
 static size_t count_unacked(const gateway_t *gw, bool kept)
@@ -65,7 +69,7 @@ uint8_t gw_alarms_waiting(const gateway_t *gw)
 {
     uint8_t n = 0;
     for (size_t i = 0; i < UNACKED_SLOTS; i++) {
-        n += gw->unacked[i].used && is_alarm(gw_unacked_cmd(gw, i));
+        n += gw->unacked[i].used && is_alarm(gw->unacked[i].pkt);
     }
     return n;
 }
@@ -132,7 +136,7 @@ void gw_host_send(gateway_t *gw, uint16_t cmd, const uint8_t *payload, size_t n)
         return;
     }
     bool fits = len <= sizeof gw->unacked[0].pkt;
-    bool behind = fits && is_alarm(cmd) && count_unacked(gw, true) > 0;
+    bool behind = fits && is_alarm(pkt) && count_unacked(gw, true) > 0;
     if (!behind) {
         gw->io.host(gw->io.ctx, pkt, len);
     }
@@ -140,7 +144,7 @@ void gw_host_send(gateway_t *gw, uint16_t cmd, const uint8_t *payload, size_t n)
         return;
     }
     bool kept = behind || !has_free_unacked(gw);
-    if (kept && !is_alarm(cmd)) {
+    if (kept && !is_alarm(pkt)) {
         return;
     }
     if (kept) {
@@ -217,7 +221,7 @@ void gw_tick(gateway_t *gw, uint32_t now_ms)
         gw->io.host(gw->io.ctx, gw->unacked[oldest].pkt, gw->unacked[oldest].len);
         gw->unacked[oldest].next_ms = now_ms + HOST_RESEND_MS;
         if (++gw->unacked[oldest].sends == HOST_SENDS) {
-            if (is_alarm(gw_unacked_cmd(gw, oldest))) {
+            if (is_alarm(gw->unacked[oldest].pkt)) {
                 gw->unacked[oldest].kept = true;
                 limit_kept(gw, GW_MAX_KEPT);
             } else {

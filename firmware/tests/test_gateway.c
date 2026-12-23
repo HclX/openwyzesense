@@ -334,15 +334,21 @@ static void test_host_resends(void)
     CHECK(n_host == 2);  // no resends
 }
 
+// This plaintext of sensor 777B42DF arrives by radio.
+static void hear(gateway_t *gw, const uint8_t *pt, size_t len, uint8_t seq)
+{
+    uint8_t ct[32], f[64];
+    size_t n = app_encrypt(pt, len, ct);
+    gw_rx(gw, f, mac_build_data(f, seq, PAN, SHORT, 0x0006, ct, n, true), -60);
+}
+
 // An event of contact sensor 777B42DF with this counter arrives by radio.
 static void hear_event(gateway_t *gw, uint8_t counter)
 {
     uint8_t pt[32] = {APP_EVENT, '7', '7', '7', 'B', '4', '2', 'D', 'F', SENSOR_CONTACT_V1, 0x17, 0x5B, 0, 1, 0};
-    uint8_t ct[32], f[64];
     pt[14] = counter & 1;
     pt[16] = counter;
-    size_t n = app_encrypt(pt, 17, ct);
-    gw_rx(gw, f, mac_build_data(f, counter, PAN, SHORT, 0x0006, ct, n, true), -60);
+    hear(gw, pt, 17, counter);
 }
 
 // The counters of the events sent to the host since n_host was 0, as text: "1 2 3"
@@ -448,6 +454,19 @@ static void test_alarms_wait_for_the_host(void)
     n_host = 0;
     run_gw(&gw, &t, 20000);
     CHECK(n_host == 0);
+
+    // A leak alarm waits too; a keypad's PIN must not arrive late (it carries no time), so it gets the 4 sends only.
+    static const uint8_t types[] = {SENSOR_LEAK_V2, SENSOR_KEYPAD};
+    for (size_t i = 0; i < sizeof types; i++) {
+        uint8_t pt[20] = {APP_ALARM2, '7', '7', '7', 'B', '4', '2', 'D', 'F', types[i], 0x09};
+        n_host = 0;
+        hear(&gw, pt, sizeof pt, (uint8_t)(100 + i));
+        run_gw(&gw, &t, 8000);
+        CHECK(n_host == (types[i] == SENSOR_KEYPAD ? 4 : 5));
+        check_host_stats(&gw, 7 + GW_MAX_KEPT, types[i] == SENSOR_KEYPAD ? 0 : 1);
+        gw_host(&gw, p, host_build_ack(p, HOST_ALARM2, false));
+        check_host_stats(&gw, 7 + GW_MAX_KEPT, 0);
+    }
 }
 
 // --- feature flags (R3) ---
