@@ -243,7 +243,9 @@ static void report_leak_state(sensor_app_t *a)
 static void on_input(sensor_app_t *a, int input, bool level)
 {
     sensor_console_input(input, level);
+#if BOARD_HAS_PROBE || BOARD_HAS_EVENT
     const sensor_profile_t *prof = sensor_profile(a->sensor.cfg.type);
+#endif
 #if BOARD_HAS_PROBE
     if (input == INPUT_PROBE_PRESENT) {
         sensor_app_sync_probe_input(a);
