@@ -170,8 +170,8 @@ __attribute__((noinline)) static uint8_t ota_write_delta(ota_delta_t *d, sensor_
                 d->fill = 0;
                 d->out = 0;
                 d->skip = slot_hash_page_matches(slot_flash, d->page);
-                if (!d->skip &&
-                    sensor_app_ota_bat_low(a)) {  // the page is erased next; one block can finish several (#205)
+                // The page is erased next. One block can finish several, so its own check is not enough (#205)
+                if (!d->skip && sensor_app_ota_bat_low(a)) {
                     ret = OTA_DEFERRED_BATTERY;
                     goto clear_and_ret;
                 }
@@ -302,8 +302,9 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
         why = OTA_WHY("another board");
     } else if (o->version <= boot_running_version()) {
         why = OTA_WHY("not newer");
-    } else if ((low_bat = sensor_app_ota_bat_low(a))) {
+    } else if (sensor_app_ota_bat_low(a)) {
         why = OTA_WHY("battery low");
+        low_bat = true;
     }
 
     a->ota_has_table = false;
