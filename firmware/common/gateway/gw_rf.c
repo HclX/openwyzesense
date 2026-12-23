@@ -85,7 +85,10 @@ static void send_pending(gateway_t *gw, gw_pending_t *p)
     uint8_t mac[8], data[sizeof p->data];
     memcpy(mac, p->mac, sizeof mac);
     memcpy(data, p->data, sizeof data);
-    p->used = false;
+    // The pairing goes step by step: a sensor that polls again did not get the frame (another's report was on the air),
+    // so it stays until gw_join_step() or GW_JOIN_SENDS. Sent only once, one collision ended the pairing (#217).
+    bool join = kind == PEND_ASSOC_RESP || kind == PEND_JOIN_TOKEN || kind == PEND_JOIN_DONE;
+    p->used = join && ++p->sends < GW_JOIN_SENDS;
     bool more = kind != PEND_ASSOC_RESP && gw_has_downlink(gw, (uint16_t)dst);
     switch (kind) {
         case PEND_ASSOC_RESP:
@@ -121,6 +124,22 @@ static void send_pending(gateway_t *gw, gw_pending_t *p)
             break;
         default:
             break;
+    }
+}
+
+// A message from src: it has what the step of the pairing before it was waiting for.
+static void gw_join_step(gateway_t *gw, uint16_t src, const uint8_t *pt)
+{
+    for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+        gw_pending_t *p = &gw->pending[i];
+        if (!p->used) {
+            continue;
+        }
+        if (pt[0] == APP_JOIN_ANNOUNCE ? p->kind == PEND_ASSOC_RESP && p->short_addr == src
+                                       : p->dst == src && (p->kind == PEND_JOIN_TOKEN ||
+                                                           (p->kind == PEND_JOIN_DONE && pt[0] != APP_JOIN_RESPONSE))) {
+            p->used = false;
+        }
     }
 }
 
@@ -557,6 +576,9 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
         // A secured frame we cannot open (no net_key yet, or no session): no ACK so the sensor retries with SL_HELLO.
         bool unkeyed =
             pt[0] == APP_OURS && pt[1] == SL_FRAME && (!gw->have_net_key || !gw_session_of(gw, (uint16_t)m.src));
+        if (ours) {
+            gw_join_step(gw, (uint16_t)m.src, pt);
+        }
         if (ours && !unkeyed) {
             gw_send_ack(gw, m.seq, gw_has_downlink(gw, (uint16_t)m.src));
         }

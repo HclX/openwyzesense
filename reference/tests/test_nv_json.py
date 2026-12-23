@@ -265,6 +265,7 @@ def test_host_link_nv_import_export(tmp_path):
             assert got['network'] == v14['network']
             assert got['sensors'] == v14['sensors']
             assert [m.decode() for m in link.sensors()] == [s['mac'] for s in v14['sensors']]
+            assert link.host_stats() == {'lost': 0, 'waiting': 0}
         finally:
             link.close()
     finally:

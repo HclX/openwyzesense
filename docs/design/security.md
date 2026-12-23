@@ -182,7 +182,7 @@ itself. Today it does not: after `MAX_TRIES` (8) unanswered tries it drops the r
 - **No key yet** (the host has not connected). The gateway cannot verify anything, so it **does not ACK** secured
   frames (an ACK would tell the sensor its report was delivered). The sensor, instead of dropping a report after its
   tries, **keeps it and retries with backoff** (e.g. 1, 5, 15 min, then with each heartbeat; the queue holds 4 reports,
-  keeping the latest state per type). The first retry after the key arrives goes through the first case. Reports are
+  of which at most one heartbeat and one motion summary, so the last events stay however long it takes, #220). The first retry after the key arrives goes through the first case. Reports are
   delayed, not lost, and the backoff bounds the battery cost.
 
 How long "no key" lasts:

@@ -324,6 +324,24 @@ sequenceDiagram
     Sensor->>GW: Initial 0xA1 (Status) / 0xE8 (Climate)
 ```
 
+**The host ends up with the current state** (`sensor_t.unsynced`, #199, #200). A report nobody ACKs is given up after
+its resends. If it carried the state (`0xA2`; leak `0xEA`; climate `0xE8`), the state *as it is then* goes again after
+1, 5 and 15 min, and after that in place of the `0xA1` of each heartbeat, so a long outage costs no more than plain
+heartbeats. The first one ACKed is followed by the `0xA1` it stood in for. The same happens at a start of a joined
+sensor, since the state may have changed while it was off or in a reset: 3 s after the start, or 5 min after a brownout
+or a watchdog reset (`QUIET_BOOT_REPORT_MS`), so that a weak cell is not pulled down again. A motion sensor starts as
+"no motion"; a climate sensor's first sample goes anyway. On a secured link the report itself stays queued until there
+is a session (`docs/design/security.md`). An ACK means the gateway has it; it does not mean the host does (#201).
+
+**Frames that meet on the air.** Nobody listens before sending, and a 32-byte report takes 81 ms, so two sensors can
+hide each other's frames.
+
+- *Sensor → gateway* (`retry_jitter_ms()`): a frame without an ACK goes again, 8 times in all, 250 ms later plus 0-3
+  slots of 165 ms. The slots come from the MAC and the frame's number, so two sensors that met once drift apart (#216).
+- *Gateway → sensor* (`send_pending()`, `gw_join_step()`): the pairing goes step by step, so a sensor that polls again
+  did not get the last frame. The association response, `0xA4` and `0xA6` go again on its next poll, 3 times in all
+  (`GW_JOIN_SENDS`), until it goes on to the next step (#217). Other downlinks are sent once.
+
 ---
 
 ## 5. Host Protocol & Gateway Design (`firmware/common/gateway.c`, `host_proto.c`)
@@ -333,7 +351,7 @@ All traffic between the host (`wyzesense2mqtt-rs`, `host_link.py`, or an ESP32/E
 - **Host → Gateway**: `AA 55` + `type (0x43 sync | 0x53 async)` + `b2` (`payload_len + 3`) + `cmd_id` + `payload[0..N]` + `checksum_be16` (16-bit big-endian sum of all preceding bytes starting at `AA 55`).
 - **Gateway → Host**: `55 AA` + `type (0x43 | 0x53)` + `b2` (`payload_len + 3`) + `cmd_id` + `payload[0..N]` + `checksum_be16`.
 - **7-Byte `HOST_ACK` (`0x53FF`)**: `magic(2)` + `0x53` + `<cmd_lo>(1)` + `0xFF` + `checksum_be16(2)` (e.g., `AA 55 53 19 FF 02 6A` to ACK `0x5319`). Note that for `HOST_ACK`, `b2` encodes the acknowledged command byte rather than `payload_len + 3`.
-- **Flow Control & Retries**: Every `0x53` async frame sent by the gateway to the host (`0x5319` Alarm, `0x5320` ScanResult, `0x5322` GetR1Rsp, `0x5331` SensorListItem, `0x5332` TimeSyncReq, and `0x53F1` OWS replies/events) is buffered in `gw->unacked[]` and retransmitted every **`160 ms`** up to **`4` times** (`HOST_RETRY_MS = 160`, `HOST_MAX_TRIES = 4`; stock `150 ms × 4`) until the host sends `HOST_ACK`. Periodic `0x5332` (`TimeSyncReq`) fires every **`~11.5 minutes`** (`692 s`, stock `11 min`).
+- **Flow Control & Retries**: Every `0x53` async frame sent by the gateway to the host (`0x5319` Alarm, `0x5320` ScanResult, `0x5322` GetR1Rsp, `0x5331` SensorListItem, `0x5332` TimeSyncReq, and `0x53F1` OWS replies/events) is buffered in `gw->unacked[]` and retransmitted every **`160 ms`** up to **`4` times** (`HOST_RETRY_MS = 160`, `HOST_MAX_TRIES = 4`; stock `150 ms × 4`) until the host sends `HOST_ACK`. Our gateway then **keeps an alarm** (`0x5319`, `0x5355`), as its sensor has its ACK and will not send it again (#201); not a keypad's `0x5355`, which carries no time: a PIN delivered minutes late would count as just typed: up to `8`, for `5 min`, sent again in order every `5 s`; a new alarm goes out behind those that wait. What it gives up it counts (`OWS_SUB_HOST_STATS`). Periodic `0x5332` (`TimeSyncReq`) fires every **`~11.5 minutes`** (`692 s`, stock `11 min`).
 - **CH554 63-Byte USB-HID Frame Ceiling (Design Invariant)**: On `gateway-dongle`, the CH554 USB-HID bridge chip transports UART frames inside 64-byte USB HID reports (`[len, frame_bytes...]`, max **63 bytes** per frame, i.e., **max `56 bytes` of payload** after the 7-byte header + checksum). Every stock and OWS `0x43`/`0x53` packet **must** stay `<= 63 bytes` total (`payload <= 56 B`) so identical framing works over both direct UART and `/dev/hidrawN`, and fits inside `gw->unacked[].pkt[64]` (`TASK-10`).
 
 ### 5.2 Stock vs. OpenWyzeSense Host Commands
@@ -381,6 +399,7 @@ All OWS-specific host extensions share **one** top-level async command pair, str
 | `0x05` | `OWS_SUB_ENTER_SBL` | Host → GW | Requires 4-byte confirmation magic `"OSBL"` (`[0x05, "OSBL"]`). On direct-UART gateways (`gateway-contact-v1`, `gateway-launchpad`), replies `[0x05, 0x00]` and jumps to the ROM Serial Bootloader via `chip_enter_sbl()` (§6.6). **Refused (`0xE0`) on `gateway-dongle`** (whose CH554 requires `0x4312`) and **blocked over remote `/ws/bridge`** by `buffer.c`. |
 | `0x06` | `OWS_SUB_NV_IMPORT` | Host ↔ GW | Zero-ladder sensor-table migration & export (`CLEAR = 1`, `SET_NET = 2`, `ADD_SENSOR = 3` (`[0x03, mac[8], short_le16, type[, sub_id_le16][, flags]]`, flags bit 0 `OWS_NV_SENSOR_SECURE`: the secured mark, #28) replying `4 B` `[0x06, op, status, count]`, and `GET_SENSOR = 4` (`[0x04, idx[, 1]]`) replying `18 B` `[0x06, 0x04, status, count, idx, sub_id_le16, mac[8], short_le16, type]`, plus `flags` when asked with the trailing `1` for `--nv-export` / `GET /contact/nv`). |
 | `0x07` | `OWS_SUB_NET_KEY` | Host ↔ GW | Query (`[0x07]`) or push (`[0x07, key(16)]`) the 16-byte Secured Link network key `K_net` into gateway RAM (never written to flash). Reply: `[0x07, has_key(1)]`. |
+| `0x08` | `OWS_SUB_HOST_STATS` | Host → GW | Alarms (`0x5319`, `0x5355`) the host did not ACK (§5.1, #201). Reply (`6 B`): `[0x08, lost_be32(4), waiting(1)]`: given up since the gateway started, and still waiting. |
 | `0x10` | `OWS_SUB_OTA_OFFER` | Host → GW | Stages or cancels dual-slot OTA update offers (`[0x10, mac[8], 24-byte offer metadata[, caps]]` = `33`/`34 B` incl. sub-ID, or `size_a = 0` to cancel; `caps`: `0x01` `CAP_RELOC`, `0x02` `CAP_DELTA`, transparent `0xE0` fallback to 32 B V1). Supports up to **8 concurrent staged sensor MACs** (`GW_MAX_OTA_TARGETS = 8`) and `"********"` wildcard fleet offers. |
 | `0x11` | `OWS_SUB_OTA_NEED` | GW → Host | Gateway requests an OTA block (`OTA_BLOCK = 80` bytes) from the host (`[0x11, mac[8], slot(1), offset_be32(4), len(1)]` = `15 B`). |
 | `0x12` | `OWS_SUB_OTA_DATA` | Host → GW | Host supplies a `<= 32 B` chunk (`OTA_HOST_CHUNK = 32`, `[0x12, offset_be32(4), data[<=32]]` <= `37 B`) for the active 80-byte OTA block buffer. |
@@ -550,6 +569,10 @@ flowchart TD
   - After an initial `10 s` awake window at power-up (`DEBUG_WINDOW_MS`, dynamically extended by a sliding `5-minute` inactivity timer whenever valid console RX arrives inside that window, or closed immediately via `sleep`), `uart_sleep()` disables `UART0` and releases `PowerCC26XX_PERIPH_UART0`, `board.c` releases the standby constraint (`PowerCC26XX_SB_DISALLOW`), and the radio turns off whenever `sensor_listening(&a->sensor)` is `false`.
   - `clock_wait(ms)` enters TI `PowerCC26XX_STANDBY` (~1 µA), waking immediately on an edge interrupt from `DIO7` (reed/PIR) or `DIO11`/`DIO0` (button), or when the RTC timer reaches `sensor_next_event()`.
 - In native tests (`firmware/tests/test_apps.c`), a single test process instantiates multiple `gateway_app_t`, `sensor_app_t`, and `sniffer_app_t` instances on a shared virtual clock and simulated radio air, advancing time instantly when all nodes are sleeping.
+- **PIR and our own TX (`sensor_app_unblank_if_due()`)**: a frame can set off the PIR, so its input is ignored for 2 s after each TX
+  (`PIR_TX_BLANK_MS`, as stock). If it is high at the end and was low before, it is looked at once more 1 s later (`PIR_SETTLE_MS`): still
+  high is motion and is reported, low was the TX (#202). A real pulse that starts and ends within those 3 s is not seen; people
+  moving about give another.
 
 ---
 
@@ -624,6 +647,8 @@ Because OpenWyzeSense spans bare-metal 906.8 MHz sub-GHz RF firmware, ultra-low-
 | **Env 4B** | **External `wyze_contact_v1` 2-Pin cJTAG HIL** | **Yes** (`LAUNCHXL-CC1310` jumpers **pulled**, wired to `wyze_contact_v1`, plus Spare Dongle) | **Script-Automated HIL** *(Mutually exclusive with Env 4A: requires jumper swap)* | `OWS_HW=1 OWS_HW_TX=1 OWS_HW_CONTACT=1 uv run pytest reference/tests/test_hw_contact_*.py` | TI UniFlash `DSLite` (`tools/uniflash.py`, `xds110_2pin.ccxml`) flashes external `wyze_contact_v1`, verifies CCFG MAC preservation, tests post-debug board reset recovery, `10 s` → `5 min` console sleep window, and console-triggered 906.8 MHz dual-slot OTA. |
 | **Env 4C** | **Networked ESP32 / ESP8266 IP Relay HIL** | **Yes** (Wi-Fi-provisioned ESP wired to `wyze_contact_v1` on LAN) | **Script-Automated HIL** (Requires manual initial Wi-Fi AP setup once) | `OWS_HW=1 OWS_HW_ESP32=<ip> OWS_W2M=... uv run pytest reference/tests/test_hw_esp32.py` | Spawns local `wyzesense2mqtt-rs` + `mosquitto` on host PC, points live ESP relay at it via HTTP, and verifies `/ws/bridge` handshake, `/contact/reset`, `/contact/flash` SBL streaming, and dual-slot ESP `/ota` rollback/reconnect. |
 | **Env 5** | **Hands-On Physical, Electrical, Stock-Sensor & RF Field Tests** | **Yes** (Standalone battery sensors, stock sensors, bench PSU/ammeter, Wi-Fi AP, CH554 USB) | **Manual Only** *(Cannot be script-automated — see §10.3)* | Human operator + multimeter/PSU + smartphone/laptop + house/bench RF walk | Standalone `CR2450` `STANDBY` wake & `~1–2 µA` current, brownout/low-battery voltage sag, physical magnet bounce, tactile `3.04 s` button hold & visual LED blink patterns, sealed stock sensor pairing/PIR/climate actuation, captive-portal Wi-Fi setup & router power-cycle recovery, 4-wire pinless SBL/WDT recovery, CH554 USB replug, and multi-room RF range. |
+
+`test_state_after_faults` (#212) (in `test_apps.c`) checks one rule for every sensor type, plain and secured, and every fault (gateway deaf or without power for up to 24 h, lost ACKs, sensor without power, brownout, host that stalls): **within one heartbeat after the fault, the state the host knows is the sensor's**, for no more than a set number of frames and ms of receiver time. A new sensor type, report or fault gets a row in its tables; a change that raises a budget has to say what the battery gets for it.
 
 #### Summary of Existing Script-Automated HIL Suites (`reference/tests/test_hw*.py`)
 

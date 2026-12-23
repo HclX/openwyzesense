@@ -58,6 +58,7 @@ ALL_CASES = [
     'reboot',
     'legacy_info',
     'cfg_tlv',
+    'host_away_alarms',
     'ota_mid_cmd',
     'ota_resumable',
     'ota_delta_matrix',
@@ -358,6 +359,11 @@ def case_reboot(ser, link, mac, _ctx):
     info = parse_sensor_info(ser.cmd('info', wait_s=0.5))
     print(f'  post-reboot sensor info: {info["raw"] if info else None}')
     assert info and info['mac'] == mac.decode() and info['state'] == 4
+    # its state goes again 3 s after the start, though nothing changed (#200): one A2 for "event 0", one for the start
+    pkts += collect_host(link, 8.0)
+    events = [p for p in pkts if p['cmd'] == host.ALARM and p['payload'][8:9] == b'\xa2' and mac in p['payload']]
+    print(f'  A2 reports: {len(events)}')
+    assert len(events) >= 2, 'no state report after the reboot'
 
 
 def case_legacy_info(ser, link, mac, _ctx):
@@ -1077,7 +1083,7 @@ def pair_sensor_as_type(ser, link, mac, sensor_type):
 
     assert link.call(host.SET_SCAN, b'\x01')[0]['payload'] == b'', 'SET_SCAN(1) failed'
     try:
-        ser.write(b'join\r\n')
+        ser.write(b'\r\njoin\r\n')
         scan = link.wait_for(host.SCAN_RESULT, 15)
         assert scan and scan[0]['payload'][1:9] == mac, f'no SCAN_RESULT for {mac.decode()}: {scan!r}'
         assert link.call(host.GET_R1, mac + app.R1_TOKEN, timeout=10), 'no R1 reply'
@@ -1093,6 +1099,42 @@ def pair_sensor_as_type(ser, link, mac, sensor_type):
         if 'state 4' in last_info:
             return last_info
     raise AssertionError(f'sensor did not reach state 4 after re-pairing as 0x{sensor_type:02X}: {last_info!r}')
+
+
+def case_host_away_alarms(ser, link, mac, _ctx):
+    """Pause host reads so alarms queue on the gateway (#228), then verify order and OWS_SUB_HOST_STATS."""
+    # Drain anything stale and check baseline stats from the gateway.
+    collect_host(link, 0.5)
+    base = link.host_stats()
+    assert base is not None, 'gateway did not answer OWS_SUB_HOST_STATS (0x08)'
+    print(f'  baseline host_stats: {base}')
+
+    # Fire 3 events without reading/ACKing from the host link so the gateway keeps them.
+    for val in (1, 0, 1):
+        ser.cmd(f'event {val}', wait_s=0.2)
+        time.sleep(1.5)
+    time.sleep(2.0)
+
+    pkts = collect_host(link, 4.0)
+    raw = []
+    events = []
+    for p in pkts:
+        if p['cmd'] == host.ALARM:
+            parsed = host.parse_alarm(p['payload'])
+            pt = parsed['plaintext']
+            if pt[0] == 0xA2 and pt[1:9] == mac:
+                st = pt[14]
+                raw.append((parsed['time_ms'], st))
+                if not events or events[-1] != st:
+                    events.append(st)
+    print(f'  raw A2 pkts ({len(raw)}): {raw}')
+    print(f'  collapsed A2 transitions: {events}')
+    # The gateway may resend an alarm while the host is paused, so collapse consecutive identical
+    # retries; the first 3 distinct transitions must be [1, 0, 1].
+    assert events[:3] == [1, 0, 1], f'expected ordered [1, 0, 1] kept alarms, got {events}'
+    after = link.host_stats()
+    print(f'  post-drain host_stats: {after}')
+    assert after is not None and after['lost'] == base['lost'] and after['waiting'] == 0, f'bad host_stats: {after}'
 
 
 def case_motion_profile(ser, link, mac, ctx):
@@ -1169,6 +1211,7 @@ CASE_FUNCS = {
     'reboot': case_reboot,
     'legacy_info': case_legacy_info,
     'cfg_tlv': case_cfg_tlv,
+    'host_away_alarms': case_host_away_alarms,
     'ota_mid_cmd': case_ota_mid_cmd,
     'ota_resumable': case_ota_resumable,
     'ota_delta_matrix': case_ota_delta_matrix,
@@ -1235,7 +1278,7 @@ def main():
 
         link.ota_cancel()
         assert link.sensor_cmd(mac, 0, host.OWS_CMD_CANCEL) == 0x00
-        collect_host(link, 0.3)
+        collect_host(link, 2.0)  # let any post-boot A1/B0/OWS_INFO settle before idle_a2/unknown_mac
 
         ctx = {
             'fw_dir': fw_dir,

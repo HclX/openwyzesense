@@ -21,6 +21,7 @@
 #include "sniffer_app.h"
 #include "seclink.h"
 #include "wyze_app.h"
+#include "../common/sensor/sensor_internal.h"
 
 static int failures, checks;
 
@@ -542,6 +543,7 @@ static void test_reset_keeps_the_pairing(void)
 static void test_heartbeat(void)
 {
     const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    run(15000);  // past the reports of the start before
     uint64_t on0 = host_rx_on_us(sn), t0 = host_now_us();
     // a v2 contact sensor's heartbeat (A1) comes every 120 min
     const pkt_t *r = alarm_from(mac, APP_STATUS, 121 * 60000);
@@ -550,6 +552,16 @@ static void test_heartbeat(void)
     // its receiver was on only around its own frames: well under 0.1 % of the time
     CHECK((host_rx_on_us(sn) - on0) * 1000 < host_now_us() - t0);
     CHECK(gw->nv_bad_writes == 0 && sn->nv_bad_writes == 0);
+}
+
+// Alarms (0x5319) of type from mac since got index from
+static int alarms_since(size_t from, const uint8_t mac[8], uint8_t type)
+{
+    int k = 0;
+    for (size_t i = from; i < n_got; i++) {
+        k += got[i].cmd == HOST_ALARM && got[i].n > 22 && got[i].p[8] == type && !memcmp(got[i].p + 9, mac, 8);
+    }
+    return k;
 }
 
 static int event_alarms(size_t from, int state)
@@ -598,6 +610,52 @@ static void test_inputs(void)
     run(5000);
     CHECK(event_alarms(from, 0) + event_alarms(from, 1) == 0);
     CHECK(sn->tx_frames == tx0 && host_rx_on_us(sn) == on0);
+}
+
+// The door opened while the sensor had no power, or was in a reset: the host hears it after the start (#200)
+static void test_change_while_off(void)
+{
+    boot_world();
+    handshake();
+    pair(true);
+    const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    run(15000);
+    size_t from = n_got;
+    host_input(sn, INPUT_EVENT, true);
+    host_boot(sn);
+    run(15000);
+    CHECK(event_alarms(from, 1) == 1 && event_alarms(from, 0) == 0);
+    CHECK(alarms_since(from, mac, APP_STATUS) == 1 && sensor_app.sensor.unsynced == 0);
+
+    // the gateway hears nothing at the start: the state goes when it does
+    host_input(sn, INPUT_EVENT, false);
+    gw->miss_frames = 1000;
+    host_boot(sn);
+    run(15000);
+    CHECK(sensor_app.sensor.unsynced == 2);  // 1: the start; 2: one report given up
+    gw->miss_frames = 0;
+    from = n_got;
+    run(6u * 60000);
+    CHECK(event_alarms(from, 0) == 1 && event_alarms(from, 1) == 0 && sensor_app.sensor.unsynced == 0);
+
+    // a brownout: silent for 5 min (the cell recovers), then the state
+    host_input(sn, INPUT_EVENT, true);
+    sn->battery = true;
+    sn->battery_mv = 2400;
+    sn->reset_source = CHIP_RESET_VDDS;
+    host_boot(sn);
+    from = n_got;
+    unsigned tx0 = sn->tx_frames;
+    run(4u * 60000);
+    CHECK(sn->tx_frames == tx0);
+    run(2u * 60000);
+    CHECK(event_alarms(from, 1) == 1 && sensor_app.sensor.unsynced == 0);
+
+    // a sensor that never joined says nothing
+    boot_world();
+    tx0 = sn->tx_frames;
+    run(10000);
+    CHECK(sn->tx_frames == tx0 && !sensor_app.sensor.unsynced);
 }
 
 // The sensor misses the gateway's ACK and sends its report again: the host gets it twice, as from a stock dongle,
@@ -1643,6 +1701,51 @@ static void test_ota_unified_delta(void)
     CHECK(sn->slot == 1 && running_version() == 17 && slot_holds(1, img_new[1], host_ota.len[1]));
 }
 
+// One delta block can finish several pages (17 B each when little changes). The battery is read before each erase, not
+// once per block: a cell that sinks below the limit with page 2 keeps page 3 as it is, and the update goes on
+// when the cell has recovered (#205)
+static void test_ota_battery_per_page(void)
+{
+    static uint8_t delta_buf[4096];
+    boot_ota_world(GW_FLAG_OTA | GW_FLAG_ANNOUNCE);
+    size_t old_len = make_reloc_image(0, img_old, 14, 12920, 14, 0x42, true);
+    host_install_slot(sn, 0, img_old, old_len);
+    memset(sn->flash + SLOT_B_BASE, 0xFF, SLOT_SIZE);
+    host_boot(sn);
+    run(100);
+    const pkt_t *rk = ows_call(OWS_SUB_NET_KEY, net_key, sizeof net_key);
+    CHECK(rk && rk->n == 2 && rk->p[1] == 1);
+    pair(false);
+    run(12000);
+    memset(sn->flash + SLOT_B_BASE + BOOT_PAGE, 0x5A, SLOT_SIZE - BOOT_PAGE);  // an older image: shows an erase
+
+    uint32_t erases = sn->flash_erases;
+    host_has_reloc_update(15, 12920, 15, 0x42);
+    const uint8_t modes[4] = {0, OTA_DELTA_MODE_RELOC_SPARSE, OTA_DELTA_MODE_RELOC_SPARSE, OTA_DELTA_MODE_RELOC_SPARSE};
+    host_ota.delta_len = build_test_delta_stream(1, NULL, 0, modes, delta_buf);
+    host_ota.delta_stream = delta_buf;
+    CHECK(host_ota.delta_len <= 2 * OTA_BLOCK);  // three pages in two blocks: at least two of them in one
+    sn->battery_mv = 2000;
+    sn->flash_drain_mv = 70;  // 1930 mV after page 0, 1860 after page 1, 1790 after page 2, in the block of page 3
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DEFERRED_BATTERY);
+    CHECK(sn->flash_erases - erases == 3 && sn->battery_mv == 1790);
+    CHECK(slot_hash_page_matches(sn->flash + SLOT_B_BASE, 2) && sn->flash[SLOT_B_BASE + 3 * BOOT_PAGE] == 0x5A);
+    run(500);
+    CHECK(sn->slot == 0 && running_version() == 14);
+
+    sn->battery_mv = 3000;
+    sn->flash_drain_mv = 0;
+    n_got = sn_len = 0;
+    CHECK(stage_caps(OTA_CAPS_SUPPORTED) == 0);
+    CHECK(say("status", "", 100));
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+    CHECK(sn->flash_erases - erases == 4);  // page 3 only: nothing is erased twice
+    run(500);
+    CHECK(sn->slot == 1 && running_version() == 15 && slot_holds(1, img_new[1], host_ota.len[1]));
+}
+
 // Refused: not newer than what runs. Accepted without a button press on a normal A1 check-in.
 static void test_ota_refused(void)
 {
@@ -1767,16 +1870,6 @@ static size_t last_from_sensor(size_t from, uint8_t pt[APP_MAX_PAYLOAD], uint8_t
     return n;
 }
 
-// Alarms (0x5319) of type from mac since got index from
-static int alarms_since(size_t from, const uint8_t mac[8], uint8_t type)
-{
-    int k = 0;
-    for (size_t i = from; i < n_got; i++) {
-        k += got[i].cmd == HOST_ALARM && got[i].n > 22 && got[i].p[8] == type && !memcmp(got[i].p + 9, mac, 8);
-    }
-    return k;
-}
-
 // A frame on the air from an attacker's radio (a device in "another process")
 static void inject(const uint8_t *frame, size_t len)
 {
@@ -1860,6 +1953,7 @@ static void test_secure_link(void)
     CHECK(say("event 0", "ok", 100));
     r = alarm_from(mac, APP_EVENT, 10000);
     CHECK(r && r->p[8 + 14] == 0 && sensor_app.sensor.sl.session);
+    run(15000);  // the A1 after it, and its polls
 
     // the gateway restarts and its host pushes the key again: the sensor's next report finds no session (no ACK),
     // it says hello at once, and the report goes again
@@ -2532,6 +2626,60 @@ static size_t count_ota_ok(size_t from)
         }
     }
     return n;
+}
+
+// Two sensors whose reports overlap on the air: the resends must drift apart, so that the host gets both
+static void test_two_reports_at_once(void)
+{
+    static sensor_app_t sensor2_app;
+    host_reset();
+    n_got = sn_len = 0;
+    host_rx_init(&host_rx);
+    gw = host_add("gateway", &gw_app, HOST_APP(gateway));
+    sn = host_add("sensor1", &sensor_app, HOST_APP(sensor));
+    host_dev_t *sn2 = host_add("sensor2", &sensor2_app, HOST_APP(sensor));
+    sn->has_mac = sn2->has_mac = true;
+    memcpy(sn->mac, "77AAA001", 8);
+    memcpy(sn2->mac, "77AAA002", 8);
+    host_boot(gw);
+    host_boot(sn);
+    host_boot(sn2);
+    host_run(100);
+    handshake();
+    pair(false);
+    run(10000);
+    CHECK(call(HOST_SET_SCAN, "\x01", 1) != NULL);
+    host_console_send(sn2, (const uint8_t *)"join\r\n", 6);
+    CHECK(wait_host(HOST_SCAN_RESULT, 15000) != NULL);
+    CHECK(call(HOST_GET_R1, "77AAA0020123456789ABCDEF", 24) != NULL);
+    CHECK(call(HOST_SET_SCAN, "\x00", 1) != NULL);
+    CHECK(call(HOST_VERIFY_SENSOR, "77AAA002\xff\x04", 10) != NULL);
+    run(15000);
+    CHECK(sensor2_app.sensor.state == SENSOR_JOINED);
+
+    // An ACK has only the frame's number: here both count alike, and each would take the other's ACK for its own
+    sensor2_app.sensor.seq += 100;
+
+    bool level = false;
+    static const uint16_t short2[] = {2, 5};  // sensor 1 has 1; 5 has the same two low bits
+    for (int k = 0; k < 2; k++) {
+        gw_app.gw.sensors[1].short_addr = sensor2_app.sensor.short_addr = short2[k];
+        int lost = 0, rounds = 0;
+        for (int d = -75; d <= 75; d += 5, rounds++) {  // a report is 81 ms long
+            size_t from = n_got;
+            level = !level;
+            host_input(d < 0 ? sn : sn2, INPUT_EVENT, level);
+            run((uint32_t)(d < 0 ? -d : d));
+            host_input(d < 0 ? sn2 : sn, INPUT_EVENT, level);
+            run(8000);
+            lost += !alarms_since(from, (const uint8_t *)"77AAA001", APP_EVENT) +
+                    !alarms_since(from, (const uint8_t *)"77AAA002", APP_EVENT);
+        }
+        if (lost) {
+            fprintf(stderr, "short addresses 1 and %u: %d of %d reports lost\n", short2[k], lost, 2 * rounds);
+        }
+        CHECK(lost == 0);
+    }
 }
 
 // Multi-sensor batch & wildcard fleet OTA (TASK-16): two sensors on the same radio air short-pressed back-to-back
@@ -3860,6 +4008,73 @@ static void test_brownout_boot_suppression(void)
     CHECK(sn->max_zero_waits <= 2);
 }
 
+// An A1 goes out now, and blanks the PIR input
+static void heartbeat_now(void)
+{
+    sensor_app.sensor.next_heartbeat = sensor_app.now_ms;
+    sn->woken = true;
+    for (int i = 0; i < 500 && !sensor_app.event_blanked; i++) {
+        run(1);
+    }
+    CHECK(sensor_app.event_blanked);
+}
+
+// Motion that starts while the PIR input is blanked after an unrelated frame (here a heartbeat, #202)
+static void test_motion_in_tx_blank(void)
+{
+    boot_world();
+    sn->battery = true;
+    host_boot(sn);
+    handshake();
+    CHECK(say("type motion", "ok", 100));
+    pair_as(false, SENSOR_MOTION_V1);
+    run(10000);
+    CHECK(!sensor_app.event_blanked && !sensor_app.sensor.pir.active);
+
+    // 1. The PIR rises 0.5 s after the heartbeat and stays high for 5 s
+    size_t from = n_got;
+    heartbeat_now();
+    run(500);
+    host_input(sn, INPUT_EVENT, true);
+    run(5000);
+    host_input(sn, INPUT_EVENT, false);
+    run(1000);
+    CHECK(event_alarms(from, 1) == 1 && sensor_app.sensor.pir.active);
+    run(310000);  // clears as any motion does
+    CHECK(event_alarms(from, 0) == 1 && !sensor_app.sensor.pir.active);
+
+    // 2. The TX sets off the PIR, whose output holds for 2.3 s (an AM312): no motion, and no frame because of it
+    run(10000);
+    from = n_got;
+    heartbeat_now();
+    run(1000);  // its poll is the last TX, and starts the blank again
+    uint32_t left = sensor_app.event_blank_until - sensor_app.now_ms;
+    CHECK(sensor_app.event_blanked && left > 1500 && left < 2000);
+    host_input(sn, INPUT_EVENT, true);
+    run(2300);
+    host_input(sn, INPUT_EVENT, false);
+    run(10000);
+    CHECK(event_alarms(from, 1) == 0 && !sensor_app.sensor.pir.active && !sensor_app.event_blanked);
+
+    // 3. While motion is on, a pulse that starts in the blank and lasts puts off the clear, as one outside it does
+    from = n_got;
+    host_input(sn, INPUT_EVENT, true);
+    run(500);
+    host_input(sn, INPUT_EVENT, false);
+    run(200000);
+    CHECK(event_alarms(from, 1) == 1 && sensor_app.sensor.pir.active);
+    heartbeat_now();
+    run(500);
+    host_input(sn, INPUT_EVENT, true);
+    run(5000);
+    host_input(sn, INPUT_EVENT, false);
+    run(200000);
+    CHECK(event_alarms(from, 0) == 0 && sensor_app.sensor.pir.active);
+    run(110000);
+    CHECK(event_alarms(from, 0) == 1 && !sensor_app.sensor.pir.active);
+    CHECK(sn->max_zero_waits <= 2);
+}
+
 // Battery reliability regressions:
 // 1. Short (< 2 s) PIR pulse during PIR_TX_BLANK_MS clears cleanly instead of sticking active forever.
 // 2. Short-press OTA does not spin the CPU (wait == 0) while info_pending waits behind active OTA.
@@ -4121,6 +4336,199 @@ static void test_unkeyed_outage_and_watchdog(void)
     CHECK(sensor_app.sensor.sl.session);
 }
 
+// --- one rule for every sensor type and fault (#212): after the fault, within one heartbeat, the host knows the state ---
+
+typedef enum { ST_ON, ST_LEAK, ST_CLIMATE } state_kind_t;
+
+static const struct {
+    const char *console;  // "type" command
+    uint8_t type;
+    state_kind_t kind;
+} kinds[] = {
+    {"type contact", SENSOR_CONTACT_V1, ST_ON}, {"type contact2", SENSOR_CONTACT_V2, ST_ON},
+    {"type motion", SENSOR_MOTION_V1, ST_ON},   {"type motion2", SENSOR_MOTION_V2, ST_ON},
+    {"type leak", SENSOR_LEAK_V2, ST_LEAK},     {"type climate", SENSOR_CLIMATE_V2, ST_CLIMATE},
+};
+
+typedef enum {
+    FAULT_NONE,
+    FAULT_DEAF,        // the gateway hears nothing for ms
+    FAULT_NO_ACK,      // the sensor hears nothing for ms
+    FAULT_GW_OFF,      // the gateway has no power for ms; then the host shakes hands with it again
+    FAULT_POWER_OFF,   // the state changes while the sensor has no power
+    FAULT_BROWNOUT,    // the same, and it starts from a brownout: silent for 5 min
+    FAULT_HOST_STALL,  // the host does not read the gateway for ms
+    FAULT_HOST_AWAY    // the same, and what the gateway sent it meanwhile is lost
+} fault_t;
+
+static const struct {
+    const char *name;
+    fault_t fault;
+    uint32_t ms;
+    // The most the sensor may spend from the change until the host has the state (plain, secured): frames sent, and
+    // ms with the receiver on. About a fifth over what it takes; a change that needs more costs battery.
+    unsigned max_tx[2];
+    uint32_t max_rx_ms[2];
+} faults[] = {
+    {"none", FAULT_NONE, 0, {2, 2}, {30, 30}},
+    {"deaf 1 s", FAULT_DEAF, 1000, {5, 5}, {1650, 1650}},
+    {"deaf 10 s", FAULT_DEAF, 10000, {12, 24}, {4300, 8800}},
+    {"no ACK 1 s", FAULT_NO_ACK, 1000, {5, 5}, {1000, 1000}},
+    {"no ACK 10 min", FAULT_NO_ACK, 600000, {30, 38}, {14500, 18500}},
+    {"gateway restart", FAULT_GW_OFF, 100, {5, 15}, {1000, 5000}},
+    {"gateway off 1 h", FAULT_GW_OFF, 3600000, {50, 64}, {22000, 27500}},
+    {"gateway off 24 h", FAULT_GW_OFF, 86400000, {160, 505}, {68000, 215000}},
+    {"power off", FAULT_POWER_OFF, 0, {4, 8}, {80, 240}},
+    {"brownout", FAULT_BROWNOUT, 0, {4, 8}, {60, 240}},
+    {"host stalls 0.4 s", FAULT_HOST_STALL, 400, {2, 2}, {30, 30}},
+    {"host away 10 s", FAULT_HOST_AWAY, 10000, {2, 2}, {30, 30}},
+    {"host away 4 min", FAULT_HOST_AWAY, 240000, {2, 2}, {30, 30}},
+};
+
+// The world changes: the door, the motion, the water; the temperature goes to -5.25 degC and back to 21.50
+static void set_world(state_kind_t kind, bool on)
+{
+    if (kind == ST_CLIMATE) {
+        sn->climate_centi_c = on ? -525 : 2150;
+        sn->climate_humidity = on ? 80 : 45;
+    } else {
+        host_input(sn, INPUT_EVENT, on);
+    }
+}
+
+// Whether the last report the host got from the sensor since got index 0 has its state. That is the world's, but a
+// motion sensor's own: it holds an active state for a while, and a PIR that is high at the start is no motion yet.
+static bool host_knows(state_kind_t kind, bool on)
+{
+    const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    if (sensor_app.sensor.cfg.type == SENSOR_MOTION_V1 || sensor_app.sensor.cfg.type == SENSOR_MOTION_V2) {
+        on = sensor_app.sensor.pir.active;
+    }
+    pump_host();
+    for (size_t i = n_got; i-- > 0;) {
+        const pkt_t *g = &got[i];
+        if (kind == ST_LEAK) {
+            if (g->cmd == HOST_ALARM2 && g->n >= 21 && !memcmp(g->p + 1, mac, 8)) {
+                return g->p[15] == on;
+            }
+        } else if (g->cmd == HOST_ALARM && g->n > 24 && !memcmp(g->p + 9, mac, 8)) {
+            const uint8_t *v = g->p + 8 + 14;
+            if (kind == ST_CLIMATE && g->p[8] == APP_CLIMATE) {
+                int centi = (int8_t)v[0] * 100 + (int8_t)v[1];
+                return abs(centi - sn->climate_centi_c) < 50 && abs(v[2] - sn->climate_humidity) < 3;
+            }
+            if (kind == ST_ON && (g->p[8] == APP_EVENT || g->p[8] == APP_STATUS)) {
+                return v[0] == on;
+            }
+        }
+    }
+    return false;
+}
+
+static void run_fault(size_t f, state_kind_t kind, bool on, bool secure)
+{
+    switch (faults[f].fault) {
+        case FAULT_NONE:
+            set_world(kind, on);
+            break;
+        case FAULT_DEAF:
+        case FAULT_NO_ACK: {
+            host_dev_t *d = faults[f].fault == FAULT_DEAF ? gw : sn;
+            d->miss_frames = 1u << 30;
+            set_world(kind, on);
+            run(faults[f].ms);
+            d->miss_frames = 0;
+            break;
+        }
+        case FAULT_GW_OFF:
+            gw->booted = false;
+            set_world(kind, on);
+            host_run(faults[f].ms);
+            host_boot(gw);
+            host_rx_init(&host_rx);
+            run(100);
+            handshake();
+            if (secure) {
+                push_net_key();  // the gateway keeps it in RAM only
+            }
+            break;
+        case FAULT_POWER_OFF:
+        case FAULT_BROWNOUT:
+            set_world(kind, on);
+            sn->reset_source = faults[f].fault == FAULT_BROWNOUT ? CHIP_RESET_VDDS : CHIP_RESET_PWR_ON;
+            host_boot(sn);
+            sn->reset_source = CHIP_RESET_PWR_ON;
+            break;
+        case FAULT_HOST_STALL:
+            set_world(kind, on);
+            host_run(faults[f].ms);
+            break;
+        case FAULT_HOST_AWAY: {
+            uint8_t b[256];
+            set_world(kind, on);
+            for (uint32_t t = 0; t < faults[f].ms; t += 100) {
+                host_run(100);
+                while (host_console_take(gw, b, sizeof b)) {
+                }
+            }
+            host_rx_init(&host_rx);
+            break;
+        }
+    }
+}
+
+static void test_state_after_faults(void)
+{
+    for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        for (int secure = 0; secure < 2; secure++) {
+            boot_world();
+            sn->battery = true;
+            sn->has_climate = kinds[k].kind == ST_CLIMATE;
+            sn->no_input[INPUT_EVENT] = sn->has_climate;
+            set_world(kinds[k].kind, false);
+            host_boot(sn);
+            run(400);
+            handshake();
+            if (secure) {
+                push_net_key();
+            }
+            CHECK(say(kinds[k].console, "ok", 100) && sensor_app.sensor.cfg.type == kinds[k].type);
+            pair_as(false, kinds[k].type);
+            run(400000);
+            CHECK(sensor_app.sensor.sl.session == (bool)secure);
+            for (size_t f = 0; f < sizeof faults / sizeof faults[0]; f++) {
+                for (int on = 1; on >= 0; on--) {
+                    n_got = 0;
+                    uint64_t rx0 = host_rx_on_us(sn);
+                    unsigned tx0 = sn->tx_frames;
+                    run_fault(f, kinds[k].kind, on, secure);
+                    uint64_t end = host_now_us(), limit = end + sensor_heartbeat_ms(&sensor_app.sensor) * 1000ull;
+                    if (faults[f].fault == FAULT_HOST_AWAY) {
+                        // The gateway has it: no waiting for a heartbeat. (A motion sensor holds "active" for 5 min, a
+                        // climate sensor measures every 27 s.)
+                        limit = end + 10000000;
+                        limit += sensor_app.sensor.pir.active ? 300000000 : kinds[k].kind == ST_CLIMATE ? 27000000 : 0;
+                    }
+                    while (!host_knows(kinds[k].kind, on) && host_now_us() < limit) {
+                        run(500);
+                    }
+                    unsigned tx = sn->tx_frames - tx0;
+                    uint32_t rx_ms = (uint32_t)((host_rx_on_us(sn) - rx0) / 1000);
+                    bool ok = host_knows(kinds[k].kind, on);
+                    if (!ok || tx > faults[f].max_tx[secure] || rx_ms > faults[f].max_rx_ms[secure]) {
+                        fprintf(stderr, "%s%s, %s, state %d: %s after %u s; %u frames sent, receiver on for %u ms\n",
+                                kinds[k].console, secure ? " secured" : "", faults[f].name, on,
+                                ok ? "known" : "not known", (unsigned)((host_now_us() - end) / 1000000), tx, rx_ms);
+                    }
+                    CHECK(ok && tx <= faults[f].max_tx[secure] && rx_ms <= faults[f].max_rx_ms[secure]);
+                    run(400000);
+                    CHECK(host_knows(kinds[k].kind, on));  // and it stays right
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -4128,6 +4536,7 @@ int main(void)
     test_reset_keeps_the_pairing();
     test_heartbeat();
     test_inputs();
+    test_change_while_off();
     test_battery_led();
     test_battery_console_awake();
     test_any_nv_page_boots();
@@ -4146,6 +4555,7 @@ int main(void)
     test_software_sbl_entry_apps();
     test_zero_ladder_migration();
     test_motion_v1_pir_and_ota();
+    test_two_reports_at_once();
     test_ota_multi_sensor_and_wildcard();
     test_repurposed_diy_profile_and_ota();
     test_ota_update();
@@ -4158,6 +4568,7 @@ int main(void)
     test_ota_resumable();
     test_ota_cross_slot_reloc();
     test_ota_unified_delta();
+    test_ota_battery_per_page();
     test_ota_refused();
     test_ota_off_and_not_a_slot_image();
     test_sniffer_max_frame();
@@ -4174,9 +4585,11 @@ int main(void)
     test_coverage_gaps();
     test_brownout_boot_suppression();
     test_battery_reliability();
+    test_motion_in_tx_blank();
     test_unkeyed_outage_and_watchdog();
     test_leak_v2_app();
     test_climate_v2_app();
+    test_state_after_faults();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

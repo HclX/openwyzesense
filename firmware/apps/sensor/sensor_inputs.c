@@ -176,33 +176,49 @@ void sensor_app_pulse_finish(sensor_app_t *a)
 
 void sensor_app_blank_event_input(sensor_app_t *a, uint32_t ms)
 {
+#if BOARD_HAS_EVENT
     uint32_t until = a->now_ms + ms;
     if (!a->event_blanked || time_before(a->event_blank_until, until)) {
-        a->event_blank_until = until;
-    }
-    if (!a->event_blanked) {
         a->event_blanked = true;
+        a->event_blank_until = until;
+        a->in[INPUT_EVENT].seen = a->in[INPUT_EVENT].level;
         input_set_event_irq(false);
     }
+#else
+    (void)a;
+    (void)ms;
+#endif
 }
 
 void sensor_app_unblank_if_due(sensor_app_t *a)
 {
+#if BOARD_HAS_EVENT
     if (!a->event_blanked || !time_reached(a->now_ms, a->event_blank_until)) {
         return;
     }
-    a->event_blanked = false;
-    input_set_event_irq(true);
+    sensor_input_t *in = &a->in[INPUT_EVENT];
     if (input_present(INPUT_EVENT)) {
         bool v = input_level(INPUT_EVENT);
-        a->in[INPUT_EVENT].level = v;
-        a->in[INPUT_EVENT].seen = v;
-        a->in[INPUT_EVENT].since = a->now_ms;
+        if (!v || in->level) {
+            in->level = v;
+        } else if (!in->seen) {
+            // It rose while blanked: motion, or the TX itself. Motion if it is still high after PIR_SETTLE_MS (#202).
+            in->seen = true;
+            a->event_blank_until = a->now_ms + PIR_SETTLE_MS;
+            return;
+        }  // else still high: level stays low, so sensor_app_poll_inputs() reports the rise
+        in->seen = v;
+        in->since = a->now_ms;
         if ((a->sensor.cfg.type == SENSOR_MOTION_V1 || a->sensor.cfg.type == SENSOR_MOTION_V2) && !v) {
             // Clear pir.pin_high if a short PIR pulse already ended while blanked after TX.
             sensor_pir(&a->sensor, false, a->now_ms);
         }
     }
+    a->event_blanked = false;
+    input_set_event_irq(true);
+#else
+    (void)a;
+#endif
 }
 
 static void report_leak_state(sensor_app_t *a)

@@ -41,8 +41,13 @@ the evidence.
 - The relay's bench items (#81 wiring, `TASK-01`, `TASK-02`, the relay half of `TASK-08` and `TASK-11`): moved to
   HclX/wyzesense_relay `docs/TODO.md` (2026-11-08).
 - `TASK-03`, `TASK-05`: `test_hw.py` and `test_hw_tx.py` on the LaunchPad.
+- #216, #217: two sensors triggered together, 20 times: the host gets every report (a sensor's resends are now 250-745 ms
+  apart). A stock sensor pairs with our gateway as before, also while another sensor is being triggered.
 - `TASK-04`: `test_hw_sensor.py`; on a coin cell, fast magnet toggles while the gateway is out of reach: the settled
   state is never dropped or inverted.
+- #199, #200: on a battery sensor without the secured link, move the magnet with the gateway unplugged, plug it in
+  within 5 min: the state arrives without touching the sensor (by 6 min after the change). Take the cell out, move the
+  magnet, put it back: the new state arrives within 10 s. `bench_test.py --cases reboot` checks the second by console.
 - `TASK-06`: a contact gateway keeps `BL_CONFIG` `0xC5FE0AC5`; `/contact/flash` refuses an image with a bad
   `BL_CONFIG`.
 - `TASK-07`: `test_hw_tx.py::test_gateway_keeps_its_table_in_flash` and a 35-cycle pair / delete loop (real page 30
@@ -54,6 +59,8 @@ the evidence.
   console, then `uart_sbl.py info` without touching `W` or `S`.
 - `TASK-12`: the LED and button patterns by eye (guide level 3 table, plus 2 × 100 ms / 3 × 250 ms around an OTA); a
   gateway's scan blink and RX pulse; stock sensors pair and report.
+- #220: a secured leak sensor made wet while its gateway is unplugged; plugged in again after more than 8 h: the host
+  gets the leak.
 - [x] `TASK-14`: a stock dongle's sensors moved to a relay by `nv.json` without re-pairing (2026-11-01, archive #90
   phase 1).
 
@@ -76,6 +83,9 @@ with the SDR running.
 - `TASK-22`: the A6 mark (`GW_FLAG_ANNOUNCE`) with the remaining stock v2 sensors: v2 leak and v2 motion (v2 contact
   and climate took it, 2026-10-24).
 - v1 motion (`sensor-motion-v1`, `TASK-13`): built and simulated, never run on hardware.
+- #202, on a real PIR (v1 or v2 motion, or an AM312): nobody in view for a day gives no motion report after a
+  heartbeat (our own TX must not count: `PIR_SETTLE_MS`), and walking about right after a heartbeat gives one within
+  3-4 s.
 - #84 follow-up (archive): two of our gateways pairing at once can still collide; carrier sense before a beacon, as
   stock seems to do, would fix it.
 - Who left the LaunchPad UART at divisor 0 with a full FIFO (FACTS.md §5): `uart_init` copes; the cause is open (seen

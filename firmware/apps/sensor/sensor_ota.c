@@ -170,6 +170,11 @@ __attribute__((noinline)) static uint8_t ota_write_delta(ota_delta_t *d, sensor_
                 d->fill = 0;
                 d->out = 0;
                 d->skip = slot_hash_page_matches(slot_flash, d->page);
+                // The page is erased next. One block can finish several, so its own check is not enough (#205)
+                if (!d->skip && sensor_app_ota_bat_low(a)) {
+                    ret = OTA_DEFERRED_BATTERY;
+                    goto clear_and_ret;
+                }
                 if (d->is_patch) {
                     d->state = OTA_D_OP;
                 } else {
@@ -234,9 +239,9 @@ __attribute__((noinline)) static uint8_t ota_write_delta(ota_delta_t *d, sensor_
     }
 
 finish_stream:
-    d->active = false;
     a->ota_reloc = false;
 clear_and_ret:
+    d->active = false;
     memset(a->ota_reloc_bmap, 0, sizeof a->ota_reloc_bmap);
     d->fill = 0;
     return ret;
@@ -283,15 +288,12 @@ void sensor_app_ota_close_window(sensor_app_t *a)
 uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
 {
     sensor_app_t *a = ctx;
-    uint32_t mv = sensor_app_battery_mv(a);  // the lower of idle and loaded (#75)
-    uint32_t min_mv = sensor_app_eff_ota_min_mv(a) + (a->ota_bat_deferred ? OTA_BAT_HYSTERESIS_MV : 0u);
-    uint32_t rail_low = sensor_app_rail_mv_if_low();
+    bool low_bat = false;
     int slot = boot_running_slot();
     uint8_t dst = slot == 0 ? 1u : 0u;
     o->slot = dst;  // the build for the slot not running
 
     const char *why = NULL;
-    bool low_bat = false;
     if (slot < 0) {
         why = OTA_WHY("not a slot image");
     } else if (sensor_is_secured(&a->sensor) && !o->sealed) {
@@ -300,7 +302,7 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
         why = OTA_WHY("another board");
     } else if (o->version <= boot_running_version()) {
         why = OTA_WHY("not newer");
-    } else if (mv < min_mv || rail_low) {
+    } else if (sensor_app_ota_bat_low(a)) {
         why = OTA_WHY("battery low");
         low_bat = true;
     }
@@ -333,26 +335,17 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
     }
     sensor_console_ota_offer(o, why);
     if (!why) {
+        a->ota_bat_deferred = false;  // it has recovered: from here on the plain limit
         sensor_app_led_blink(a, LED_BLINK_MS, 3);
         return OTA_DONE_OK;
     }
-    if (low_bat) {
-        a->sensor.ota.detail = (uint16_t)(mv < min_mv ? mv : rail_low);
-        return OTA_DEFERRED_BATTERY;
-    }
-    return OTA_DONE_REFUSED;
+    return low_bat ? OTA_DEFERRED_BATTERY : OTA_DONE_REFUSED;
 }
 
 uint8_t sensor_app_ota_write(void *ctx, uint32_t off, const uint8_t *data, size_t len, uint32_t *next_off)
 {
     sensor_app_t *a = ctx;
-    uint32_t mv = sensor_app_battery_mv(a);
-    uint32_t min_mv = sensor_app_eff_ota_min_mv(a);
-    uint32_t rail_low = sensor_app_rail_mv_if_low();
-    if (mv < min_mv || rail_low) {
-        sensor_console_puts("ota deferred: battery low\r\n");
-        a->ota_bat_deferred = true;
-        a->sensor.ota.detail = (uint16_t)(mv < min_mv ? mv : rail_low);
+    if (sensor_app_ota_bat_low(a)) {
         return OTA_DEFERRED_BATTERY;
     }
     uint32_t total = SLOT_IMAGE_OFFSET + a->ota_offer_size;
@@ -443,9 +436,6 @@ void sensor_app_ota_end(void *ctx, uint8_t status)
 {
     sensor_app_t *a = ctx;
     sensor_console_ota_end(status);
-    if (status == OTA_DONE_OK) {
-        a->ota_bat_deferred = false;
-    }
     if (status != OTA_DONE_REFUSED) {
         sensor_app_ota_close_window(a);
     }

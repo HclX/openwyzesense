@@ -369,6 +369,12 @@ class HostLink:
             return None
         return bool(p[0])
 
+    def host_stats(self, timeout=1.0):
+        """Our gateway's count of alarms the host did not ACK (OWS_SUB_HOST_STATS): {'lost': given up since its start,
+        'waiting': still kept}, or None from a stock dongle or older firmware."""
+        p = self.ows_call(host.OWS_SUB_HOST_STATS, timeout=timeout)
+        return {'lost': int.from_bytes(p[:4], 'big'), 'waiting': p[4]} if p and len(p) == 5 else None
+
     def build_info(self, timeout=1.0):
         """Our gateway's three-page build info block (OWS_SUB_BUILD_INFO, <= 56 B CH554-safe), or None."""
         p0 = self.ows_call(host.OWS_SUB_BUILD_INFO, b'\x00', timeout=timeout)
@@ -800,6 +806,8 @@ def main():
                 print(f'exported NV to {args.nv_export}', flush=True)
             return
         print('sensors:', [s.decode(errors='replace') for s in link.sensors()], flush=True)
+        if stats := link.host_stats():
+            print(f'alarms not taken by the host: {stats["lost"]} lost, {stats["waiting"]} waiting', flush=True)
         if ota_spec:
             raw_target = ota_spec[0].strip()
             builds = [pathlib.Path(p).read_bytes() for p in ota_spec[1:]]

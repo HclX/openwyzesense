@@ -387,6 +387,11 @@ gw_pending_t *gw_queue(gateway_t *gw, uint64_t dst, uint8_t kind)
             p = &gw->pending[i];
         }
     }
+    for (size_t i = 0; i < GW_MAX_PENDING && !p; i++) {  // full: one kept only to be sent again makes room
+        if (gw->pending[i].sends) {
+            p = &gw->pending[i];
+        }
+    }
     if (!p) {
         return NULL;
     }

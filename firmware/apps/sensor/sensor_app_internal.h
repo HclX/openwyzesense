@@ -56,6 +56,13 @@
 #define BOARD_HAS_CLIMATE 0
 #endif
 #endif
+#ifndef BOARD_HAS_EVENT  // INPUT_EVENT: reed, PIR or leak probes; not on the climate board
+#if defined(BOARD_INPUT_EVENT_DIO) && BOARD_INPUT_EVENT_DIO >= 0
+#define BOARD_HAS_EVENT 1
+#else
+#define BOARD_HAS_EVENT 0
+#endif
+#endif
 #ifndef BOARD_HAS_PROBE
 #if defined(BOARD_INPUT_PROBE_EVENT_DIO) && BOARD_INPUT_PROBE_EVENT_DIO >= 0
 #define BOARD_HAS_PROBE 1
@@ -77,6 +84,7 @@
 
 #define CLIMATE_SAMPLE_MS    27000u  // stock climate_v2 sampling interval (0x6978 = 27 s)
 #define PIR_TX_BLANK_MS      2000u   // stock motion_v1: blank DIO9/DIO10 IRQs for 2 s after RF TX
+#define PIR_SETTLE_MS        1000u   // high at the end of the blank and this much later: motion, not our own TX
 #define MAX_DEBOUNCE_MS      5000u   // upper bound for custom INPUT_EVENT debounce in NV_CFG (0x21)
 #define MIN_PULSE_MS         500u    // minimum periodic front-end enable (DIO7) sampling period
 #define MAX_PULSE_MS         60000u
@@ -103,6 +111,8 @@
 #define CONFIRM_MS            60000u    // an OTA image that runs this long confirms itself (docs/design/ota.md)
 #define LED_BLINK_MS          100u      // standardized LED blink half-period (100 ms ON / 100 ms OFF)
 #define OTA_WINDOW_MS         (5u * 60 * 1000)
+#define BOOT_REPORT_MS        3000u             // after a start: the current state, then an A1
+#define QUIET_BOOT_REPORT_MS  (5u * 60 * 1000)  // after a brownout or watchdog reset: the state report waits this long
 #define OTA_POLL_EVERY_MS     10000u  // in the window: an update staged after the press is still found within this
 
 #ifndef BOARD_OTA_MIN_MV
@@ -139,6 +149,9 @@
 
 // Core app helpers (sensor_app.c)
 uint32_t sensor_app_battery_mv(const sensor_app_t *a);
+// The battery (the lower of idle and loaded, #75) or its rail is too low for a flash write; ota.detail gets its mV. An
+// update under way is then put off, and the next one needs OTA_BAT_HYSTERESIS_MV more to start (#134).
+bool sensor_app_ota_bat_low(sensor_app_t *a);
 #if BOARD_HAS_BAT_ADC
 uint32_t chip_battery_mv(void);  // already declared in chip.h; kept explicit for inline guard below
 #endif

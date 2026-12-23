@@ -20,6 +20,7 @@
 #define POLL_MS             700u  // between data requests while waiting
 #define A5_MS               200u  // A4 -> A5
 #define ACK_TIMEOUT_MS      250u  // resend after (hypothesis 4: identical copies 0.25 s apart)
+#define RETRY_SLOT_MS       165u  // twice a report's 81 ms on the air: one slot apart, two that overlapped are clear
 #define MAX_TRIES           8u
 #define MAX_DEBUG_TRIES     2u    // cap disposable 0xC5 bat_debug retries to avoid multi-second RX/TX drain
 #define WAIT_FRAME_MS       500u  // after an ACK with frame-pending
@@ -81,6 +82,7 @@ void sensor_leave(sensor_t *s)
     s->info_pending = false;
     s->heartbeat_info_count = 0;
     s->stock_b0_streak = 0;
+    s->unsynced = 0;
     memset(&s->sl, 0, sizeof s->sl);
     memset(&s->pir, 0, sizeof s->pir);
 }
@@ -118,10 +120,13 @@ void sensor_next_step(sensor_t *s, uint32_t at)
     sensor_schedule(s, next, at);
 }
 
+// How much later than ACK_TIMEOUT_MS a resend goes: 0-3 slots, in another order for every sensor and
+// frame. Two sensors whose frames met once would else meet at every resend, and both reports be lost (#216).
 static uint32_t retry_jitter_ms(const sensor_t *s)
 {
-    uint32_t id = s->short_addr ? s->short_addr : s->cfg.mac[7];
-    return (((id ^ (uint32_t)s->tries) & 0x01u) * 64u) + (((id >> 1) & 0x01u) * 16u);
+    uint32_t h = (ows_get_be32(s->cfg.mac + 4) ^ ((uint32_t)s->out[2] << 16)) * 0x9E3779B1u;  // out[2]: frame number
+    h = (h ^ (h >> 15)) * 0x85EBCA6Bu;
+    return ((h >> (30u - 2u * s->tries)) & 3u) * RETRY_SLOT_MS;
 }
 
 // Sends a frame. With ack: keeps it for resending until its ACK comes.
@@ -263,9 +268,18 @@ static void send_report(sensor_t *s, const sensor_queued_t *q, uint32_t now)
 
 void sensor_queue_report(sensor_t *s, uint8_t msg, uint32_t now)
 {
-    if (s->n_queued == SENSOR_QUEUE_LEN) {
-        size_t drop = (s->step == ACT_REPORT && s->radio_phase == SENSOR_RADIO_WAIT_ACK) ? 1 : 0;
-        memmove(s->queued + drop, s->queued + drop + 1, (SENSOR_QUEUE_LEN - 1 - drop) * sizeof s->queued[0]);
+    size_t first = (s->step == ACT_REPORT && s->radio_phase == SENSOR_RADIO_WAIT_ACK) ? 1 : 0;  // 0 is on the air
+    size_t drop = s->n_queued == SENSOR_QUEUE_LEN ? first : SENSOR_QUEUE_LEN;
+    if (msg == APP_STATUS || msg == APP_MOTION_SUMMARY) {
+        // only the latest is of use: those of a long outage must not push an event out (a leak's state is in no A1)
+        for (size_t i = first; i < s->n_queued; i++) {
+            if (s->queued[i].msg == msg) {
+                drop = i;
+            }
+        }
+    }
+    if (drop < s->n_queued) {
+        memmove(s->queued + drop, s->queued + drop + 1, (s->n_queued - 1 - drop) * sizeof s->queued[0]);
         s->n_queued--;
     }
     sensor_queued_t *q = &s->queued[s->n_queued++];
@@ -290,6 +304,31 @@ void sensor_queue_report(sensor_t *s, uint8_t msg, uint32_t now)
              (s->step == ACT_NONE || (s->step == ACT_REPORT && time_before(report_at, s->radio_at))))) {
             sensor_schedule(s, ACT_REPORT, report_at);
         }
+    }
+}
+
+// The report that carries the state: the one the type sends when it changes.
+static uint8_t state_report(const sensor_t *s)
+{
+    return s->cfg.type == SENSOR_CLIMATE_V2 ? APP_CLIMATE : s->cfg.type == SENSOR_LEAK_V2 ? APP_ALARM2 : APP_EVENT;
+}
+
+// Nobody took a report: if it had the state, it goes again in 1, 5 and 15 min, then with each heartbeat (in place
+// of its A1, so that a long outage costs no more than before).
+static void report_lost(sensor_t *s, uint8_t msg, uint32_t now)
+{
+    static const uint8_t RETRY_MIN[] = {1, 5, 15};
+    if (msg != state_report(s)) {
+        return;
+    }
+    if (s->unsynced < sizeof RETRY_MIN) {
+        uint32_t at = now + RETRY_MIN[s->unsynced] * 60000u;
+        if (time_before(at, s->next_heartbeat)) {
+            s->next_heartbeat = at;
+        }
+    }
+    if (s->unsynced < UINT8_MAX) {
+        s->unsynced++;
     }
 }
 
@@ -491,6 +530,10 @@ static void on_ack_data(sensor_t *s, const mac_frame_t *m, uint32_t now)
         }
     } else if (msg) {
         memmove(s->queued, s->queued + 1, (size_t)(--s->n_queued) * sizeof s->queued[0]);
+        if (s->unsynced && msg == state_report(s)) {  // the host has it now: the A1 it went in place of
+            s->unsynced = 0;
+            sensor_queue_report(s, APP_STATUS, now);
+        }
         if (msg == APP_STATUS) {  // after A1: poll for the time / for commands
             s->next_heartbeat = now + sensor_heartbeat_ms(s);
             bool v2 = is_v2_contact_or_motion(s->cfg.type) || s->check_in;
@@ -872,6 +915,7 @@ static void on_ack_timeout(sensor_t *s, uint32_t now)
         return;
     }
     if (s->step == ACT_REPORT && s->n_queued) {
+        report_lost(s, s->queued[0].msg, now);
         memmove(s->queued, s->queued + 1, (size_t)(--s->n_queued) * sizeof s->queued[0]);
     }
     sensor_next_step(s, now + SENSOR_REPORT_GAP_MS);
@@ -953,7 +997,10 @@ void sensor_tick(sensor_t *s, uint32_t now)
     sensor_pir_tick(s, now);
     if (s->state == SENSOR_JOINED && time_reached(now, s->next_heartbeat)) {
         s->next_heartbeat = now + sensor_heartbeat_ms(s);
-        sensor_queue_report(s, APP_STATUS, now);
+        if (s->cfg.type == SENSOR_CLIMATE_V2 && !s->sent_climate) {
+            s->unsynced = 0;  // nothing measured yet: the first sample goes anyway
+        }
+        sensor_queue_report(s, s->unsynced ? state_report(s) : APP_STATUS, now);
         uint8_t period = (s->cfg.type == SENSOR_MOTION_V1 || s->cfg.type == SENSOR_CONTACT_V1) ? 6 : 12;
         if (s->gw_ours && !s->low_battery && s->stock_b0_streak < 3 && ++s->heartbeat_info_count >= period) {
             s->heartbeat_info_count = 0;

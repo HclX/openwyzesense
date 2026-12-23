@@ -29,6 +29,17 @@ enum { NV_SENSOR_SECURE = 0x01 };  // sensor record byte 18 (ours, #28): proved 
 
 // Core host transport & RNG (gateway.c)
 uint32_t gw_next_random(gateway_t *gw);
+#define UNACKED_SLOTS (GW_MAX_UNACKED + GW_MAX_KEPT)
+
+static inline uint16_t gw_unacked_cmd(const gateway_t *gw, size_t i)
+{
+    const uint8_t *p = gw->unacked[i].pkt;
+    return (uint16_t)((uint16_t)p[2] << 8 | p[4]);
+}
+
+// Alarms the host has not ACKed yet
+uint8_t gw_alarms_waiting(const gateway_t *gw);
+
 void gw_host_send(gateway_t *gw, uint16_t cmd, const uint8_t *payload, size_t n);
 void gw_ows_send(gateway_t *gw, uint8_t sub_id, const uint8_t *payload, size_t n);
 void gw_pump_sensor_list(gateway_t *gw);

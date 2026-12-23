@@ -131,6 +131,12 @@ static void decrypt_last(uint8_t *pt, size_t *n)
     *n = m.payload_len;
 }
 
+static void ack_last_tx(sensor_t *s, uint32_t now)
+{
+    uint8_t ack[3] = {0x02, 0x00, sent[(n_sent - 1) % 64].b[2]};
+    sensor_rx(s, ack, 3, now);
+}
+
 #define MAC8(s) {(s)[0], (s)[1], (s)[2], (s)[3], (s)[4], (s)[5], (s)[6], (s)[7]}
 
 static void test_captured_join(void)
@@ -398,6 +404,103 @@ static void test_heartbeat_and_climate(void)
     CHECK(pt[0] == APP_STATUS && s.counter == 104);
 }
 
+// The times, in ms, at which a report of type msg went out first (not its resends) in [*now, until), nobody answering
+static int report_times(sensor_t *s, uint8_t msg, uint32_t *now, uint32_t until, uint32_t *at, int max)
+{
+    int n_at = 0;
+    for (; *now < until; *now += 50) {
+        size_t before = n_sent;
+        uint8_t pt[48];
+        size_t n;
+        sensor_tick(s, *now);
+        if (n_sent == before || s->tries != 1) {
+            continue;
+        }
+        decrypt_last(pt, &n);
+        if (pt[0] == msg && n_at < max) {
+            at[n_at++] = *now;
+        }
+    }
+    return n_at;
+}
+
+#define GIVE_UP_MS 6000  // 8 tries, 250 ms and up to 3 slots of 165 ms apart
+
+// Nobody takes the report of a change (the gateway off, its host restarting): the state goes again after 1, 5 and
+// 15 min, then with each heartbeat, until it is ACKed (#199)
+static void test_state_until_taken(uint8_t type)
+{
+    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    sensor_config_t cfg = {type, MAC8("77FFFF03"), 0x0F, {0}, 0, 0, 0};
+    uint8_t state = type == SENSOR_CLIMATE_V2 ? APP_CLIMATE : type == SENSOR_LEAK_V2 ? APP_ALARM2 : APP_EVENT;
+    sensor_t s;
+    uint32_t now = 1000, at[8] = {0};
+    uint8_t pt[48];
+    size_t n;
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0x0F0F, 0x0001, 100, now);
+    n_sent = 0;
+    if (type == SENSOR_CLIMATE_V2) {
+        sensor_climate_sample(&s, 2100, 50, now);
+    } else if (type == SENSOR_LEAK_V2) {
+        sensor_leak(&s, true, false, true, now);
+    } else {
+        sensor_event(&s, 1, now);
+    }
+    uint32_t hb = sensor_heartbeat_ms(&s);
+    int n_at = report_times(&s, state, &now, 25u * 60000 + 2 * hb, at, 8);
+    CHECK(n_at == 6);
+    CHECK(at[1] - at[0] >= 60000 && at[1] - at[0] < 60000 + GIVE_UP_MS);
+    CHECK(at[2] - at[1] >= 300000 && at[2] - at[1] < 300000 + GIVE_UP_MS);
+    CHECK(at[3] - at[2] >= 900000 && at[3] - at[2] < 900000 + GIVE_UP_MS);
+    CHECK(at[4] - at[3] == hb && at[5] - at[4] == hb);
+
+    // The gateway is back: the next one is taken, and has the state; then the A1, and plain heartbeats again
+    now = at[5] + hb;
+    size_t before = n_sent;
+    sensor_tick(&s, now);
+    CHECK(n_sent == before + 1 && s.unsynced != 0);
+    decrypt_last(pt, &n);
+    CHECK(pt[0] == state);
+    CHECK(type == SENSOR_CLIMATE_V2 ? pt[14] == 21 && pt[16] == 50
+          : type == SENSOR_LEAK_V2  ? pt[15] == 1
+                                    : pt[14] == 1);
+    ack_last_tx(&s, now + 5);
+    CHECK(s.unsynced == 0);
+    now += 1000;
+    sensor_tick(&s, now);
+    decrypt_last(pt, &n);
+    CHECK(pt[0] == APP_STATUS);
+    ack_last_tx(&s, now + 5);
+    CHECK(report_times(&s, state, &now, now + 2 * hb + 60000, at, 8) == 0);
+}
+
+// A change while an earlier one waits for its retry: the newer state goes, at once; a lost A1 alone changes nothing
+static void test_newer_state_wins(void)
+{
+    static const sensor_io_t io = {on_tx, on_joined, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    sensor_config_t cfg = {SENSOR_CONTACT_V2, MAC8("77FFFF04"), 0x0F, {0}, 0, 0, 0};
+    sensor_t s;
+    uint32_t now = 1000, at[8] = {0};
+    uint8_t pt[48];
+    size_t n;
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0x0F0F, 0x0001, 100, now);
+    sensor_status(&s, now);
+    uint32_t hb = s.next_heartbeat;
+    CHECK(report_times(&s, APP_STATUS, &now, now + 30000, at, 8) == 1);
+    CHECK(s.unsynced == 0 && s.next_heartbeat == hb);
+
+    sensor_event(&s, 1, now);
+    CHECK(report_times(&s, APP_EVENT, &now, now + 30000, at, 8) == 1 && s.unsynced == 1);
+    sensor_event(&s, 0, now);
+    sensor_tick(&s, now);
+    decrypt_last(pt, &n);
+    CHECK(pt[0] == APP_EVENT && pt[14] == 0);
+    ack_last_tx(&s, now + 5);
+    CHECK(s.unsynced == 0);
+}
+
 static int ota_offers_seen, ota_writes_seen;
 
 static uint8_t fake_ota_offer(void *ctx, sensor_ota_offer_t *o)
@@ -543,12 +646,6 @@ static void test_handshake_and_queue_edge_cases(void)
     CHECK(run(&s, &now, 40260) == 1);
     decrypt_last(pt, &n);
     CHECK(pt[0] == APP_EVENT && pt[14] == 0);
-}
-
-static void ack_last_tx(sensor_t *s, uint32_t now)
-{
-    uint8_t ack[3] = {0x02, 0x00, sent[(n_sent - 1) % 64].b[2]};
-    sensor_rx(s, ack, 3, now);
 }
 
 static void test_motion_v1_pir(void)
@@ -933,6 +1030,50 @@ static void test_sl_backoff_cap_and_event_expedite(void)
     CHECK(s.sl.hello_sent && n_sent == 1);
 }
 
+// A secured sensor keeps its reports while the gateway is gone. A heartbeat waits only once, so the heartbeats of a long
+// outage do not push the event out: a leak's state is in no heartbeat (#220).
+static void test_queue_keeps_the_event(void)
+{
+    sensor_t s;
+    sensor_config_t cfg = {.type = SENSOR_LEAK_V2, .fw_version = 0x10};
+    memcpy(cfg.mac, "77A1B2C3", 8);
+    sensor_io_t io = {.tx = on_tx};
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, 1000);
+    s.gw_ours = true;
+    s.gw_features = A6_OURS_SECURE;
+    s.sl.have_key = true;
+
+    uint32_t now = 10000u;
+    sensor_leak(&s, true, false, false, now);
+    while (now < 24u * 3600000u) {  // nobody answers for a day
+        now = sensor_next_event(&s, now);
+        sensor_tick(&s, now);
+    }
+    CHECK(!s.sl.session && s.n_queued == 2);
+    CHECK(s.queued[0].msg == APP_ALARM2 && s.queued[0].data[0] == 1);
+    CHECK(s.queued[1].msg == APP_STATUS);
+
+    // more events than there is room for: the newest stay, in order
+    for (int i = 0; i < 6; i++) {
+        sensor_leak(&s, i % 2 == 0, false, false, now);
+    }
+    sensor_queue_report(&s, APP_STATUS, now);
+    CHECK(s.n_queued == SENSOR_QUEUE_LEN && s.queued[SENSOR_QUEUE_LEN - 1].msg == APP_STATUS);
+    CHECK(s.queued[SENSOR_QUEUE_LEN - 2].msg == APP_ALARM2 && s.queued[SENSOR_QUEUE_LEN - 2].data[0] == 0);
+    CHECK(s.queued[SENSOR_QUEUE_LEN - 3].msg == APP_ALARM2 && s.queued[SENSOR_QUEUE_LEN - 3].data[0] == 1);
+
+    // a heartbeat that is on the air stays until its ACK; the next one waits behind it
+    s.sl.session = true;
+    s.n_queued = 1;
+    s.queued[0].msg = APP_STATUS;
+    s.step = ACT_REPORT;
+    s.radio_phase = SENSOR_RADIO_WAIT_ACK;
+    sensor_queue_report(&s, APP_STATUS, now);
+    sensor_queue_report(&s, APP_STATUS, now);
+    CHECK(s.n_queued == 2);
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -958,6 +1099,11 @@ int main(int argc, char **argv)
 
     test_captured_join();
     test_heartbeat_and_climate();
+    test_state_until_taken(SENSOR_CONTACT_V2);
+    test_state_until_taken(SENSOR_MOTION_V2);
+    test_state_until_taken(SENSOR_LEAK_V2);
+    test_state_until_taken(SENSOR_CLIMATE_V2);
+    test_newer_state_wins();
     test_truncated_payloads();
     test_handshake_and_queue_edge_cases();
     test_motion_v1_pir();
@@ -968,6 +1114,7 @@ int main(int argc, char **argv)
     test_next_event_overdue_deadline();
     test_check_in_clears_sl_backoff();
     test_sl_backoff_cap_and_event_expedite();
+    test_queue_keeps_the_event();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {
