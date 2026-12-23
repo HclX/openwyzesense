@@ -261,6 +261,7 @@ void sensor_app_init(sensor_app_t *a)
             a->in[i].level = a->in[i].seen = input_level(i);  // as they are: no event at boot
         }
     }
+#if BOARD_HAS_EVENT
     sensor_app_sync_probe_input(a);
     if (a->sensor.cfg.type == SENSOR_LEAK_V2) {
         sensor_app_sync_leak_fields(a);
@@ -269,6 +270,7 @@ void sensor_app_init(sensor_app_t *a)
         a->sensor.state_byte = a->in[INPUT_EVENT].level && a->sensor.cfg.type != SENSOR_MOTION_V1 &&
                                a->sensor.cfg.type != SENSOR_MOTION_V2;
     }
+#endif
     a->joined_at_boot = a->sensor.state == SENSOR_JOINED;
     if (a->joined_at_boot) {  // the state may have changed while we were off or resetting: the first heartbeat has it
         a->sensor.unsynced = 1;

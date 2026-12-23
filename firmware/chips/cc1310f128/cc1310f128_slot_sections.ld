@@ -159,6 +159,8 @@ SECTIONS
         *sensor_inputs.c.obj(.rodata*)
         *sensor_cfg.c.obj(.rodata* .text.cfg_pack_param .text.sensor_app_on_ows_cmd_after_ack)
 
+        *sensor_pir.c.obj(.text.sensor_pir_tick .text.sensor_pir_next_event .text.sensor_pir .text* .rodata*)
+
         /* Wildcards for helper/new functions in cooler Zone 2 files, followed by high-churn sensor_cfg tail */
         *sensor_seclink.c.obj(.text*)
         *sensor_nv.c.obj(.text*)
@@ -172,8 +174,7 @@ SECTIONS
     /* --- Zone 3 (Pages 11..12 on production sensors): Hot-Core (sensor_app.c + sensor.c) behind 4 KB firewall --- */
     .text : ALIGN(SLOT_ZONE_ALIGN)
     {
-        /* Optional board glue (e.g. sensor_console.c on LaunchPad; 0 B on production sensors) + PIR helpers */
-        *sensor_pir.c.obj(.text.sensor_pir_tick .text.sensor_pir_next_event .text.sensor_pir .text* .rodata*)
+        /* Optional board glue (e.g. sensor_console.c on LaunchPad; 0 B on production sensors) */
         *(EXCLUDE_FILE(*sensor_app.c.obj *sensor.c.obj) .text*)
         *(EXCLUDE_FILE(*sensor_app.c.obj *sensor.c.obj) .rodata*)
 
