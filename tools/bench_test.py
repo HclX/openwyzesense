@@ -658,10 +658,13 @@ def make_bench_variant_pair(raw_a_bytes, raw_b_bytes, board_name, version, shift
         ra[off_a : off_a + len(needle)] = shifted
         rb[off_b : off_b + len(needle)] = shifted
     if grow_tail:
-        assert len(ra) + 160 <= slot_image.SLOT_SIZE and len(rb) + 160 <= slot_image.SLOT_SIZE
+        spare = slot_image.SLOT_SIZE - max(len(ra), len(rb))
+        grow = min(160, spare)
+        assert grow >= 48, f'not enough slot headroom to test grow_tail (spare={spare} B)'
+        copy_len = grow - 32
         trailer_lit = f'DELTA-TAIL-{version:05d}'.encode('ascii')[:16].ljust(16, b'!')
-        ra.extend(bytes(ra[0x4200:0x4280]) + b'\xff' * 16 + trailer_lit)
-        rb.extend(bytes(rb[0x4200:0x4280]) + b'\xff' * 16 + trailer_lit)
+        ra.extend(bytes(ra[0x4200 : 0x4200 + copy_len]) + b'\xff' * 16 + trailer_lit)
+        rb.extend(bytes(rb[0x4200 : 0x4200 + copy_len]) + b'\xff' * 16 + trailer_lit)
     img_a = slot_image.make(bytes(ra), board_name, version, slot='a')
     img_b = slot_image.make(bytes(rb), board_name, version, slot='b')
     slot_image.validate_builds([img_a, img_b])

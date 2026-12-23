@@ -6,6 +6,7 @@
 #include "endian.h"
 #include "input.h"
 #include "seclink.h"
+#include "sensor_profile.h"
 
 // Writes a record that is not in the page yet: the same one again would only bring the next erase nearer (#209)
 static void save_item(nvstore_t *nv, uint16_t item, const uint8_t *data, uint16_t len)
@@ -139,35 +140,10 @@ void sensor_app_save_cfg(sensor_app_t *a)
 // What a stock sensor of the type puts in A3/A5 (FACTS.md §4.3): firmware version, A3 bytes 11-13.
 void sensor_app_set_type(sensor_t *s, uint8_t type)
 {
-    static const uint8_t a3_contact2[3] = {0x2c, 0x01, 0x00};
-    static const uint8_t a3_climate2[3] = {0x66, 0x00, 0x00};
-    static const uint8_t a3_default[3] = {0x00, 0x00, 0x00};
-    const uint8_t *extra = a3_default;
-
+    const sensor_profile_t *p = sensor_profile(type);
     s->cfg.type = type;
-    switch (type) {
-        case SENSOR_CONTACT_V2:
-            s->cfg.fw_version = 0x21;
-            extra = a3_contact2;
-            break;
-        case SENSOR_CLIMATE_V2:
-            s->cfg.fw_version = 0x0F;
-            extra = a3_climate2;
-            break;
-        case SENSOR_MOTION_V2:
-            s->cfg.fw_version = 0x12;
-            break;
-        case SENSOR_MOTION_V1:
-            s->cfg.fw_version = 0x19;
-            break;
-        case SENSOR_LEAK_V2:
-            s->cfg.fw_version = 0x06;
-            break;
-        default:
-            s->cfg.fw_version = 0x10;
-            break;
-    }
-    memcpy(s->cfg.a3_extra, extra, 3);
+    s->cfg.fw_version = p->fw_version;
+    memcpy(s->cfg.a3_extra, p->a3_extra, 3);
 }
 
 void sensor_app_restore_cfg(sensor_app_t *a)

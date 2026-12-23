@@ -175,6 +175,7 @@ SECTIONS
     .text : ALIGN(SLOT_ZONE_ALIGN)
     {
         /* Optional board glue (e.g. sensor_console.c on LaunchPad; 0 B on production sensors) */
+        *sensor_profile.c.obj(.text* .rodata*)
         *(EXCLUDE_FILE(*sensor_app.c.obj *sensor.c.obj) .text*)
         *(EXCLUDE_FILE(*sensor_app.c.obj *sensor.c.obj) .rodata*)
 
