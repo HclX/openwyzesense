@@ -933,6 +933,50 @@ static void test_sl_backoff_cap_and_event_expedite(void)
     CHECK(s.sl.hello_sent && n_sent == 1);
 }
 
+// A secured sensor keeps its reports while the gateway is gone. A heartbeat waits only once, so the heartbeats of a long
+// outage do not push the event out: a leak's state is in no heartbeat (#220).
+static void test_queue_keeps_the_event(void)
+{
+    sensor_t s;
+    sensor_config_t cfg = {.type = SENSOR_LEAK_V2, .fw_version = 0x10};
+    memcpy(cfg.mac, "77A1B2C3", 8);
+    sensor_io_t io = {.tx = on_tx};
+    sensor_init(&s, &cfg, &io);
+    sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, 1000);
+    s.gw_ours = true;
+    s.gw_features = A6_OURS_SECURE;
+    s.sl.have_key = true;
+
+    uint32_t now = 10000u;
+    sensor_leak(&s, true, false, false, now);
+    while (now < 24u * 3600000u) {  // nobody answers for a day
+        now = sensor_next_event(&s, now);
+        sensor_tick(&s, now);
+    }
+    CHECK(!s.sl.session && s.n_queued == 2);
+    CHECK(s.queued[0].msg == APP_ALARM2 && s.queued[0].data[0] == 1);
+    CHECK(s.queued[1].msg == APP_STATUS);
+
+    // more events than there is room for: the newest stay, in order
+    for (int i = 0; i < 6; i++) {
+        sensor_leak(&s, i % 2 == 0, false, false, now);
+    }
+    sensor_queue_report(&s, APP_STATUS, now);
+    CHECK(s.n_queued == SENSOR_QUEUE_LEN && s.queued[SENSOR_QUEUE_LEN - 1].msg == APP_STATUS);
+    CHECK(s.queued[SENSOR_QUEUE_LEN - 2].msg == APP_ALARM2 && s.queued[SENSOR_QUEUE_LEN - 2].data[0] == 0);
+    CHECK(s.queued[SENSOR_QUEUE_LEN - 3].msg == APP_ALARM2 && s.queued[SENSOR_QUEUE_LEN - 3].data[0] == 1);
+
+    // a heartbeat that is on the air stays until its ACK; the next one waits behind it
+    s.sl.session = true;
+    s.n_queued = 1;
+    s.queued[0].msg = APP_STATUS;
+    s.step = ACT_REPORT;
+    s.radio_phase = SENSOR_RADIO_WAIT_ACK;
+    sensor_queue_report(&s, APP_STATUS, now);
+    sensor_queue_report(&s, APP_STATUS, now);
+    CHECK(s.n_queued == 2);
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -968,6 +1012,7 @@ int main(int argc, char **argv)
     test_next_event_overdue_deadline();
     test_check_in_clears_sl_backoff();
     test_sl_backoff_cap_and_event_expedite();
+    test_queue_keeps_the_event();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {
