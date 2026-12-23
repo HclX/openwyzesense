@@ -248,8 +248,10 @@ def world(request):
 
 
 def dongle(w):
+    """The gateway while it is connected, else None: wyzesense2mqtt-rs keeps one that went away in the list, with
+    online false."""
     d = w.api('/api/dongles')
-    return d['dongles'][0] if d and d.get('dongles') else None
+    return next((x for x in (d or {}).get('dongles', []) if x.get('online', True)), None)
 
 
 def paired(w, mac):
@@ -313,9 +315,11 @@ def test_wyzesense2mqtt_pairs_and_hears_our_sensor_over_ip(world):
     assert d['mac'] == gw_mac and d['sensor_count'] == 1
     switch(w, s1, mac, True)
 
-    # the sensor resets (it keeps its join): still reporting, without pairing again
+    # the sensor resets (it keeps its join): still reporting, without pairing again. Its events count from 1 again;
+    # wyzesense2mqtt-rs takes a number it had less than 30 s ago for a copy (HclX/wyzesense2mqtt-rs#158): drop the
+    # wait when the version ci.yml pins has that fixed
     say(s1, '!reset')
-    time.sleep(0.5)
+    time.sleep(31)
     switch(w, s1, mac, False)
 
     # a second sensor joins the same gateway; both report

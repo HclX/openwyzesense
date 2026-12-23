@@ -1,0 +1,17 @@
+name: w2m-main
+
+# Our firmware with the newest wyzesense2mqtt-rs, every day: ci.yml uses a pinned one, so without this a change there
+# that breaks ours shows up only when the pin moves. Not part of a pull request's checks.
+on:
+  schedule:
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-host:
+    uses: ./.github/workflows/e2e-host.yml
+    with:
+      w2m_ref: main

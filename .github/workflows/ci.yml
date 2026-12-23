@@ -99,42 +99,13 @@ jobs:
           name: ows-flash
           path: target/release/ows-flash
 
-  # wyzesense2mqtt-rs over IP driving our gateway and sensor firmware as host programs (no hardware):
-  # reference/tests/test_host_e2e.py
+  # wyzesense2mqtt-rs over IP driving our gateway and sensor firmware as host programs (no hardware). The version is
+  # pinned so that a change over there cannot fail a pull request here; w2m-main.yml runs the same with its newest one
+  # every day. Move the pin when that one passes.
   e2e-host:
-    runs-on: ubuntu-24.04
-    env:
-      W2M_REF: 6909b665a067b8ef67b857c5e58610bfb6f711fb     # HclX/wyzesense2mqtt-rs (ows), the version checked against
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/checkout@v4
-        with:
-          repository: HclX/wyzesense2mqtt-rs
-          ref: ${{ env.W2M_REF }}
-          path: w2m
-
-      - uses: astral-sh/setup-uv@v5
-
-      - name: mosquitto
-        run: sudo apt-get update && sudo apt-get install -y mosquitto mosquitto-clients
-
-      - name: Cache the wyzesense2mqtt-rs build
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            w2m/target
-          key: w2m-${{ env.W2M_REF }}
-
-      - name: Build wyzesense2mqtt-rs
-        run: cd w2m && cargo build --release --bin wyzesense2mqtt-rs
-
-      - name: Host build (the firmware apps as host programs)
-        run: cmake --preset host && cmake --build --preset host
-
-      - name: End to end
-        run: OWS_W2M=$PWD/w2m/target/release/wyzesense2mqtt-rs uv run pytest -v -s reference/tests/test_host_e2e.py
+    uses: ./.github/workflows/e2e-host.yml
+    with:
+      w2m_ref: 3ce77b77ce98919983d1bd1a6f90e03584a0a571   # HclX/wyzesense2mqtt-rs main, 2026-12-23
 
   release:
     # the release bundle (#89, tools/release_bundle.py): every run assembles it as an artifact; a v* tag publishes it
