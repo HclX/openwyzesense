@@ -267,9 +267,18 @@ static void send_report(sensor_t *s, const sensor_queued_t *q, uint32_t now)
 
 void sensor_queue_report(sensor_t *s, uint8_t msg, uint32_t now)
 {
-    if (s->n_queued == SENSOR_QUEUE_LEN) {
-        size_t drop = (s->step == ACT_REPORT && s->radio_phase == SENSOR_RADIO_WAIT_ACK) ? 1 : 0;
-        memmove(s->queued + drop, s->queued + drop + 1, (SENSOR_QUEUE_LEN - 1 - drop) * sizeof s->queued[0]);
+    size_t first = (s->step == ACT_REPORT && s->radio_phase == SENSOR_RADIO_WAIT_ACK) ? 1 : 0;  // 0 is on the air
+    size_t drop = s->n_queued == SENSOR_QUEUE_LEN ? first : SENSOR_QUEUE_LEN;
+    if (msg == APP_STATUS || msg == APP_MOTION_SUMMARY) {
+        // only the latest is of use: those of a long outage must not push an event out (a leak's state is in no A1)
+        for (size_t i = first; i < s->n_queued; i++) {
+            if (s->queued[i].msg == msg) {
+                drop = i;
+            }
+        }
+    }
+    if (drop < s->n_queued) {
+        memmove(s->queued + drop, s->queued + drop + 1, (s->n_queued - 1 - drop) * sizeof s->queued[0]);
         s->n_queued--;
     }
     sensor_queued_t *q = &s->queued[s->n_queued++];
