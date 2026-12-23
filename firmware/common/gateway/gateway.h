@@ -16,6 +16,8 @@
 #define GW_DOWNLINK_MS (6u * 60 * 60 * 1000)  // ... generic sleepy-sensor commands survive at least one 4 h heartbeat
 #define GW_MAX_JOINING 4                      // sensors between their A3 and their Verify Sensor
 #define GW_MAX_UNACKED 4                      // async packets to the host awaiting its ACK
+#define GW_MAX_KEPT    8                      // ... and alarms kept after that, for a host that is away (#201)
+#define GW_KEPT_MS     (5u * 60 * 1000)       // ... for this long
 
 // OWS_SUB_CCFG (0x53F0 0x03 -> 0x53F1 0x03): put the firmware's built-in CCFG (hal/ccfg.h) back in the chip, in two
 // steps so that no stray or replayed packet can do it:
@@ -141,10 +143,16 @@ typedef struct {
         uint8_t len;
         uint32_t order;
         uint32_t next_ms;
+        uint32_t at_ms;
         bool used;
+        bool kept;  // an alarm the host does not ACK: now sent only with the others of its kind, every few seconds
         uint8_t sends;
         uint8_t pkt[64];
-    } unacked[GW_MAX_UNACKED];
+    } unacked[GW_MAX_UNACKED + GW_MAX_KEPT];
+    uint32_t kept_next_ms;  // the kept alarms go out one by one, in order: when the next one does
+    uint32_t kept_sent;     // ... the order number of the last one sent in this round
+    bool kept_round;        // ... a round is on (else kept_next_ms is the start of the next)
+    uint32_t alarms_lost;   // alarms given up without an ACK since the start (OWS_SUB_HOST_STATS)
     gw_pending_t pending[GW_MAX_PENDING];
     uint32_t pending_order;
     uint32_t unacked_order;

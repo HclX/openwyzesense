@@ -334,6 +334,122 @@ static void test_host_resends(void)
     CHECK(n_host == 2);  // no resends
 }
 
+// An event of contact sensor 777B42DF with this counter arrives by radio.
+static void hear_event(gateway_t *gw, uint8_t counter)
+{
+    uint8_t pt[32] = {APP_EVENT, '7', '7', '7', 'B', '4', '2', 'D', 'F', SENSOR_CONTACT_V1, 0x17, 0x5B, 0, 1, 0};
+    uint8_t ct[32], f[64];
+    pt[14] = counter & 1;
+    pt[16] = counter;
+    size_t n = app_encrypt(pt, 17, ct);
+    gw_rx(gw, f, mac_build_data(f, counter, PAN, SHORT, 0x0006, ct, n, true), -60);
+}
+
+// The counters of the events sent to the host since n_host was 0, as text: "1 2 3"
+static const char *events_sent(void)
+{
+    static char s[256];
+    size_t at = 0;
+    host_pkt_t h;
+    s[0] = 0;
+    for (size_t i = 0; i < n_host; i++) {
+        if (host_parse(host[i].b, host[i].n, &h) && h.cmd == HOST_ALARM && at < sizeof s - 5) {
+            at += (size_t)snprintf(s + at, sizeof s - at, "%s%u", at ? " " : "", h.payload[24]);
+        }
+    }
+    return s;
+}
+
+static void run_gw(gateway_t *gw, uint32_t *t, uint32_t ms)
+{
+    for (uint32_t end = *t + ms; *t < end;) {
+        *t += 10;
+        gw_tick(gw, *t);
+    }
+}
+
+static void check_host_stats(gateway_t *gw, uint32_t lost, uint8_t waiting)
+{
+    uint8_t p[HOST_MAX_PACKET], sub = OWS_SUB_HOST_STATS;
+    host_pkt_t h = {0};
+    n_host = 0;
+    gw_host(gw, p, host_build(p, HOST_OWS_CMD, &sub, 1, false));
+    CHECK(n_host == 2 && host_parse(host[1].b, host[1].n, &h) && h.cmd == HOST_OWS_RSP && h.len == 6);
+    if (!h.payload || h.len < 6) {
+        return;
+    }
+    CHECK(h.payload[0] == OWS_SUB_HOST_STATS && h.payload[4] == lost && h.payload[5] == waiting);
+    gw_host(gw, p, host_build_ack(p, HOST_OWS_RSP, false));
+}
+
+// The host is away (#201): alarms wait for it, in order, a limited number for a limited time.
+static void test_alarms_wait_for_the_host(void)
+{
+    gateway_t gw;
+    uint8_t p[HOST_MAX_PACKET];
+    uint32_t t = 1000;
+    gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
+    CHECK(gw_add_sensor(&gw, (const uint8_t *)"777B42DF", 0x0006));
+    gw_tick(&gw, t);
+
+    n_host = 0;
+    hear_event(&gw, 1);
+    run_gw(&gw, &t, 1000);
+    CHECK(!strcmp(events_sent(), "1 1 1 1"));  // as stock, so far
+    n_host = 0;
+    run_gw(&gw, &t, 5000);
+    CHECK(!strcmp(events_sent(), "1"));
+    check_host_stats(&gw, 0, 1);
+
+    // A new event goes out at once, behind the one that waits.
+    n_host = 0;
+    hear_event(&gw, 2);
+    run_gw(&gw, &t, 100);
+    CHECK(!strcmp(events_sent(), "1 2"));
+
+    // The host is back: it ACKs what it gets, and nothing comes twice after that.
+    n_host = 0;
+    run_gw(&gw, &t, 5000);
+    CHECK(!strcmp(events_sent(), "1 2"));
+    gw_host(&gw, p, host_build_ack(p, HOST_ALARM, false));
+    gw_host(&gw, p, host_build_ack(p, HOST_ALARM, false));
+    check_host_stats(&gw, 0, 0);
+    n_host = 0;
+    run_gw(&gw, &t, 20000);
+    CHECK(n_host == 0);
+
+    // More than there is room for: the oldest are given up and counted. The others stay in order.
+    for (int c = 1; c <= GW_MAX_UNACKED + GW_MAX_KEPT + 3; c++) {
+        hear_event(&gw, (uint8_t)c);
+    }
+    run_gw(&gw, &t, 1000);
+    check_host_stats(&gw, 7, GW_MAX_KEPT);
+    n_host = 0;
+    run_gw(&gw, &t, 5000);
+    CHECK(!strcmp(events_sent(), "8 9 10 11 12 13 14 15"));
+
+    // They do not keep the host's other packets from being sent again.
+    n_host = 0;
+    gw_host(&gw, p, host_build(p, HOST_GET_VERSION, NULL, 0, false));
+    run_gw(&gw, &t, 600);
+    size_t versions = 0;
+    host_pkt_t h;
+    for (size_t i = 0; i < n_host; i++) {
+        versions += host_parse(host[i].b, host[i].n, &h) && h.cmd == 0x5317;
+    }
+    CHECK(versions == 4);
+
+    // Not for ever: after 5 minutes they are old news.
+    for (int i = 0; i < 60; i++) {
+        n_host = 0;
+        run_gw(&gw, &t, 5000);
+    }
+    check_host_stats(&gw, 7 + GW_MAX_KEPT, 0);
+    n_host = 0;
+    run_gw(&gw, &t, 20000);
+    CHECK(n_host == 0);
+}
+
 // --- feature flags (R3) ---
 
 // The captured zero-MAC report (known-issues.md §1, vector ZERO_MAC): an A1 from short address 0x0010, FCS dropped
@@ -1572,6 +1688,7 @@ int main(int argc, char **argv)
     test_replay(argv[1]);
     test_host();
     test_host_resends();
+    test_alarms_wait_for_the_host();
     test_time_requests();
     test_update_mode_reply();
     test_flags();

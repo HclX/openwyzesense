@@ -325,16 +325,15 @@ def test_wyzesense2mqtt_pairs_and_hears_our_sensor_over_ip(world):
     switch(w, s2, mac2, True)
     switch(w, s1, mac, True)
 
-    # an outage of wyzesense2mqtt-rs: ows-relay keeps the alarms (wyzesense_relay relay/buffer.c) and sends them on
-    # once it is back; the event made during the outage reaches MQTT (ws_bridge.py, a thin relay, loses it)
-    if w.relay_kind == 'ows-relay':
-        w.stop('w2m')
-        time.sleep(1)
-        say(s1, '!input event 0')  # closed, while nobody listens
-        time.sleep(2)
-        n = len(w.mqtt_lines)
-        w.start_w2m()
-        wait(lambda: mqtt_state(w, mac, n) == 'closed', 30, f'{mac} closed on MQTT, sent on after the outage')
+    # an outage of wyzesense2mqtt-rs: the event made meanwhile reaches MQTT once it is back. ows-relay keeps the alarms
+    # (wyzesense_relay relay/buffer.c); with ws_bridge.py, a thin relay, the gateway does (#201)
+    w.stop('w2m')
+    time.sleep(1)
+    say(s1, '!input event 0')  # closed, while nobody listens
+    time.sleep(2)
+    n = len(w.mqtt_lines)
+    w.start_w2m()
+    wait(lambda: mqtt_state(w, mac, n) == 'closed', 30, f'{mac} closed on MQTT, sent on after the outage')
 
 
 def ota_queue_item(w, mac):

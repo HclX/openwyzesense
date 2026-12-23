@@ -4240,12 +4240,13 @@ static const struct {
 
 typedef enum {
     FAULT_NONE,
-    FAULT_DEAF,       // the gateway hears nothing for ms
-    FAULT_NO_ACK,     // the sensor hears nothing for ms
-    FAULT_GW_OFF,     // the gateway has no power for ms; then the host shakes hands with it again
-    FAULT_POWER_OFF,  // the state changes while the sensor has no power
-    FAULT_BROWNOUT,   // the same, and it starts from a brownout: silent for 5 min
-    FAULT_HOST_STALL  // the host does not read the gateway for ms
+    FAULT_DEAF,        // the gateway hears nothing for ms
+    FAULT_NO_ACK,      // the sensor hears nothing for ms
+    FAULT_GW_OFF,      // the gateway has no power for ms; then the host shakes hands with it again
+    FAULT_POWER_OFF,   // the state changes while the sensor has no power
+    FAULT_BROWNOUT,    // the same, and it starts from a brownout: silent for 5 min
+    FAULT_HOST_STALL,  // the host does not read the gateway for ms
+    FAULT_HOST_AWAY    // the same, and what the gateway sent it meanwhile is lost
 } fault_t;
 
 static const struct {
@@ -4268,6 +4269,8 @@ static const struct {
     {"power off", FAULT_POWER_OFF, 0, {4, 8}, {80, 240}},
     {"brownout", FAULT_BROWNOUT, 0, {4, 8}, {60, 240}},
     {"host stalls 0.4 s", FAULT_HOST_STALL, 400, {2, 2}, {30, 30}},
+    {"host away 10 s", FAULT_HOST_AWAY, 10000, {2, 2}, {30, 30}},
+    {"host away 4 min", FAULT_HOST_AWAY, 240000, {2, 2}, {30, 30}},
 };
 
 // The world changes: the door, the motion, the water; the temperature goes to -5.25 degC and back to 21.50
@@ -4348,6 +4351,17 @@ static void run_fault(size_t f, state_kind_t kind, bool on, bool secure)
             set_world(kind, on);
             host_run(faults[f].ms);
             break;
+        case FAULT_HOST_AWAY: {
+            uint8_t b[256];
+            set_world(kind, on);
+            for (uint32_t t = 0; t < faults[f].ms; t += 100) {
+                host_run(100);
+                while (host_console_take(gw, b, sizeof b)) {
+                }
+            }
+            host_rx_init(&host_rx);
+            break;
+        }
     }
 }
 
@@ -4377,6 +4391,12 @@ static void test_state_after_faults(void)
                     unsigned tx0 = sn->tx_frames;
                     run_fault(f, kinds[k].kind, on, secure);
                     uint64_t end = host_now_us(), limit = end + sensor_heartbeat_ms(&sensor_app.sensor) * 1000ull;
+                    if (faults[f].fault == FAULT_HOST_AWAY) {
+                        // The gateway has it: no waiting for a heartbeat. (A motion sensor holds "active" for 5 min, a
+                        // climate sensor measures every 27 s.)
+                        limit = end + 10000000;
+                        limit += sensor_app.sensor.pir.active ? 300000000 : kinds[k].kind == ST_CLIMATE ? 27000000 : 0;
+                    }
                     while (!host_knows(kinds[k].kind, on) && host_now_us() < limit) {
                         run(500);
                     }
