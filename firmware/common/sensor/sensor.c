@@ -435,6 +435,7 @@ bool sensor_poll(sensor_t *s, uint32_t now)
         return false;
     }
     s->polls_left = 1;
+    s->sl.polls = 0;  // the app's own poll (OTA window): not one that frame-pending started
     sensor_schedule(s, ACT_POLL, now);
     return true;
 }

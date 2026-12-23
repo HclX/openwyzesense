@@ -1237,6 +1237,21 @@ static void test_ota_battery(void)
     CHECK(sn->resets == 0 && sn->slot == 0 && strstr(sn_text, "ota deferred: battery low"));
 }
 
+// An update staged late in the window is found within 10 s too: the window's own polls do not use up the limit on
+// those that frame-pending starts (#206)
+static void test_ota_staged_late_in_the_window(void)
+{
+    boot_ota_world(GW_FLAG_OTA);
+    pair(false);
+    run(15000);
+    short_press();
+    run(280000);  // of 300 s
+    CHECK(sensor_app.ota_window && host_ota.needs == 0);
+    CHECK(stage() == 0);
+    CHECK(wait_ows(OWS_SUB_OTA_NEED, 11000) != NULL);
+    CHECK(ota_result(120000) == OTA_DONE_OK);
+}
+
 // Resumable OTA (#134): per-page AES-MMO hashes, hysteresis, reboot resume, corrupt page rewrite, legacy image, delta skip
 static void test_ota_resumable(void)
 {
@@ -4550,6 +4565,7 @@ int main(void)
     test_ota_reset_midway();
     test_ota_bad_crc();
     test_ota_battery();
+    test_ota_staged_late_in_the_window();
     test_ota_resumable();
     test_ota_cross_slot_reloc();
     test_ota_unified_delta();
