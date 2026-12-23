@@ -348,8 +348,14 @@ def case_checkin_backoff_clear(ctx):
     # Restart gateway without K_net and trigger an event so the sensor drops its session and enters SL_HELLO backoff.
     link = reopen_after_gw_restart(ctx, push_key=None)
     ser.cmd('event 1', wait_s=0.3)
-    time.sleep(3.5)
-    info1 = ser.cmd('info', wait_s=0.5)
+    # Wait for 8 jittered retries (#218: up to ~6 s) to exhaust and drop the session.
+    deadline = time.time() + 8.0
+    info1 = ''
+    while time.time() < deadline:
+        time.sleep(0.5)
+        info1 = ser.cmd('info', wait_s=0.5)
+        if ' secure session' not in info1:
+            break
     assert ' secure session' not in info1, f'expected session dropped without K_net: {info1}'
 
     # Restore K_net and verify the sensor stays in backoff until a manual short-press check-in clears retry_at.
@@ -666,7 +672,7 @@ def case_event_survives_heartbeats(ctx):
     pair_launchpad(ser, link, mac, expect_secure=True)
 
     # Set heartbeat_sec=30 over sealed link and confirm it took effect.
-    set_payload = host.ows_tlv_encode([(host.OWS_CFG_HEARTBEAT_SEC, 30, host.OWS_TLV_SZ_U16)])
+    set_payload = host.ows_tlv_encode([(host.OWS_CFG_HEARTBEAT_SEC, 30, host.OWS_TLV_SZ_2)])
     assert link.sensor_cmd(mac, 80, host.OWS_CMD_CFG_SET, 0, set_payload) == 0x00
     _, pkts = bench_test.trigger_and_pump(ser, link, 'event 1', 3.0)
     rsp = next((r for r in bench_test.cmd_rsps_from(pkts) if r['seq'] == 80), None)
@@ -681,7 +687,7 @@ def case_event_survives_heartbeats(ctx):
         time.sleep(135.0)
 
         # Restore K_net and check in; event 0 must still be delivered.
-        assert link.set_net_key(right_key) is True
+        assert link.net_key(right_key) is True
         _, pkts_rec = bench_test.trigger_and_pump(ser, link, 'ota', duration_s=8.0)
         states = []
         for p in pkts_rec:
