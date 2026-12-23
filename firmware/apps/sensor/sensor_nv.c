@@ -7,6 +7,16 @@
 #include "input.h"
 #include "seclink.h"
 
+// Writes a record that is not in the page yet: the same one again would only bring the next erase nearer (#209)
+static void save_item(nvstore_t *nv, uint16_t item, const uint8_t *data, uint16_t len)
+{
+    uint16_t had;
+    const uint8_t *old = nv_find(nv, item, 0, &had);
+    if (!old || had != len || memcmp(old, data, len) != 0) {
+        nv_write(nv, item, 0, data, len);
+    }
+}
+
 void sensor_app_save(void *ctx)
 {
     sensor_app_t *a = ctx;
@@ -22,14 +32,11 @@ void sensor_app_save(void *ctx)
     ows_put_le16(r + 6, s->short_addr);
     // r[8..9], the message counter, is no longer kept (RAM only, from 0 at each start: #38)
     ows_put_le16(r + 10, s->gw_features);
-    nv_write(&a->nv, NV_SENSOR_JOIN, 0, r, sizeof r);
+    save_item(&a->nv, NV_SENSOR_JOIN, r, sizeof r);
 
     uint16_t len;
     if (s->sl.have_key) {
-        const uint8_t *k = nv_find(&a->nv, NV_SENSOR_KEY, 0, &len);
-        if (!k || len != 16 || memcmp(k, s->sl.key, 16) != 0) {  // written only when it changes: a pairing
-            nv_write(&a->nv, NV_SENSOR_KEY, 0, s->sl.key, 16);
-        }
+        save_item(&a->nv, NV_SENSOR_KEY, s->sl.key, 16);
     } else if (nv_find(&a->nv, NV_SENSOR_KEY, 0, &len)) {
         nv_delete(&a->nv, NV_SENSOR_KEY, 0);
     }
@@ -188,7 +195,7 @@ void sensor_app_restore_cfg(sensor_app_t *a)
         uint16_t om = ows_get_le16(e + 4);
         uint16_t bd = ows_get_le16(e + 6);
         a->heartbeat_sec = (hb >= MIN_HEARTBEAT_SEC && hb <= MAX_HEARTBEAT_SEC) ? hb : 0;
-        a->low_bat_warn_mv = (lb >= MIN_LOW_BAT_WARN_MV && lb <= MAX_LOW_BAT_WARN_MV) ? lb : 0;
+        a->low_bat_warn_mv = lb < MIN_LOW_BAT_WARN_MV ? 0 : lb > MAX_LOW_BAT_WARN_MV ? MAX_LOW_BAT_WARN_MV : lb;
         a->ota_min_mv = (om >= MIN_OTA_MIN_MV && om <= MAX_OTA_MIN_MV) ? om : 0;
         a->bat_debug_sec = (bd >= MIN_BAT_DEBUG_SEC && bd <= MAX_BAT_DEBUG_SEC) ? bd : 0;
         a->sensor.cfg.heartbeat_ms = a->heartbeat_sec ? (uint32_t)a->heartbeat_sec * 1000u : 0u;

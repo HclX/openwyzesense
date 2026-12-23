@@ -1001,6 +1001,19 @@ static void test_sl_backoff_cap_and_event_expedite(void)
         t = s.sl.retry_at;
     }
 
+    // After about 12 h without an answer: every 2 h (#204), but every 30 min while a leak sensor is wet.
+    sensor_t gone = s;
+    for (size_t i = 0; i < 40; i++) {
+        uint32_t t0 = t;
+        sensor_sl_failed(&gone, t);
+        t = gone.sl.retry_at;
+        CHECK(t - t0 == (i < 22 ? 1800000u : 7200000u));
+    }
+    gone.leak[0] = 1;
+    sensor_sl_failed(&gone, t);
+    CHECK(gone.sl.retry_at == t + 1800000u);
+    t = s.sl.retry_at;
+
     // 2. Physical leak/contact edges within <60 s of a failure pull retry_at to t_fail + 60 s (and repeated chatter is
     //    idempotent, never bypassing the 60 s cooldown).
     uint32_t t_fail = t;
@@ -1074,6 +1087,97 @@ static void test_queue_keeps_the_event(void)
     CHECK(s.n_queued == 2);
 }
 
+// A gateway for one sensor: ACKs each frame it sent, always with frame-pending, then sends pt (n bytes; 0: nothing)
+static void answer_pending(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
+{
+    uint8_t ack[3], ct[64], f[80];
+    sensor_rx(s, ack, mac_build_ack(ack, s->out[2], true), now);
+    if (n) {
+        size_t len = mac_build_data(f, 0x33, s->pan, s->short_addr, s->coord, ct, app_encrypt(pt, n, ct), false);
+        f[0] |= 0x10;  // frame-pending
+        sensor_rx(s, f, len, now);
+    }
+}
+
+// Runs a sensor for ms with answer_pending(); returns the frames it sent
+static size_t run_pending(sensor_t *s, const uint8_t *pt, size_t n, uint32_t *now, uint32_t ms)
+{
+    size_t before = n_sent;
+    for (uint32_t end = *now + ms; *now < end; *now += 10) {
+        size_t sent0 = n_sent;
+        sensor_tick(s, *now);
+        if (n_sent != sent0 && s->radio_phase == SENSOR_RADIO_WAIT_ACK) {
+            answer_pending(s, pt, n, *now + 5);
+        }
+    }
+    return n_sent - before;
+}
+
+// A gateway that always says it has more: the sensor stops asking after 16 polls, until its next report (#206)
+static void test_pending_without_end(void)
+{
+    uint8_t b0[16];
+    size_t b0_len = app_mark_ours(b0, app_build_time_sync(b0, 0x1000ull), 0);
+    for (int with_frame = 0; with_frame < 2; with_frame++) {
+        sensor_t s;
+        sensor_config_t cfg = {.type = SENSOR_CONTACT_V1, .fw_version = 0x10};
+        memcpy(cfg.mac, "77A1B2C3", 8);
+        sensor_io_t io = {.tx = on_tx};
+        sensor_init(&s, &cfg, &io);
+        sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, 1000);
+        s.gw_ours = true;
+        uint32_t now = 10000;
+        for (int i = 0; i < 2; i++) {  // the second report may poll as often again
+            sensor_event(&s, i == 0, now);
+            size_t sent_n = run_pending(&s, b0, with_frame ? b0_len : 0, &now, 60000);
+            CHECK(sent_n == (with_frame ? 1u + 16u : 2u));  // no frame after all: not asked again
+            CHECK(s.radio_phase == SENSOR_RADIO_IDLE && !sensor_listening(&s) && !s.n_queued);
+        }
+    }
+}
+
+// A gateway that answers each sealed report with a resync: the first gets a new handshake at once, then one a minute
+static void test_resync_without_end(void)
+{
+    sensor_t s;
+    sensor_config_t cfg = {.type = SENSOR_CONTACT_V1, .fw_version = 0x10};
+    memcpy(cfg.mac, "77A1B2C3", 8);
+    sensor_io_t io = {.tx = on_tx};
+    sensor_init(&s, &cfg, &io);
+    // a long time after the last handshake: more than half the clock's range, where a signed difference is wrong
+    uint32_t now = 0x90000000u;
+    sensor_restore(&s, 0x65FE, 0xD425, 0x0001, 1, now);
+    s.gw_ours = true;
+    s.gw_features = A6_OURS_SECURE;
+    s.sl.have_key = s.sl.session = true;
+    s.sl.retry_at = 1000;
+
+    uint32_t t0 = now;
+    size_t hellos = 0;
+    uint32_t first = 0;
+    sensor_event(&s, true, now);
+    for (uint32_t end = now + 3600000; now < end; now += 10) {
+        size_t sent0 = n_sent;
+        sensor_tick(&s, now);
+        if (n_sent == sent0 || s.radio_phase != SENSOR_RADIO_WAIT_ACK) {
+            continue;
+        }
+        uint8_t pt[SL_SESSION_LEN] = {APP_OURS, SL_RESYNC};
+        size_t n = 2;
+        if (s.sl.hello_sent) {
+            if (s.step == ACT_HELLO) {
+                first = hellos++ ? first : now;
+            }
+            pt[1] = SL_SESSION;
+            sl_session_tag(s.sl.key, s.sl.snonce, pt + 2, pt + 2 + SL_NONCE);
+            n = SL_SESSION_LEN;
+        }
+        answer_pending(&s, pt, n, now + 5);
+    }
+    CHECK(hellos >= 1 && first - t0 < 2000);
+    CHECK(hellos <= 62);
+}
+
 int main(int argc, char **argv)
 {
     char line[512], hex[400];
@@ -1115,6 +1219,8 @@ int main(int argc, char **argv)
     test_check_in_clears_sl_backoff();
     test_sl_backoff_cap_and_event_expedite();
     test_queue_keeps_the_event();
+    test_pending_without_end();
+    test_resync_without_end();
     const uint8_t types[] = {SENSOR_CONTACT_V1, SENSOR_MOTION_V1,  SENSOR_LEAK_V2,
                              SENSOR_CLIMATE_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
     for (size_t i = 0; i < sizeof types; i++) {

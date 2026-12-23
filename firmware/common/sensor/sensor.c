@@ -13,24 +13,25 @@
 #include "wyze_app.h"
 
 // Timing, from the captured joins (ground_truth/rf/2026-10-22_18*, FACTS.md §3.1) and reports
-#define SCAN_MS             850u   // beacon request -> association request
-#define POLL_EXT_MS         1050u  // association request -> data request for the response
-#define HANDSHAKE_MS        100u   // association response -> data request, -> A3 (70 ms after)
-#define A3_MS               70u
-#define POLL_MS             700u  // between data requests while waiting
-#define A5_MS               200u  // A4 -> A5
-#define ACK_TIMEOUT_MS      250u  // resend after (hypothesis 4: identical copies 0.25 s apart)
-#define RETRY_SLOT_MS       165u  // twice a report's 81 ms on the air: one slot apart, two that overlapped are clear
-#define MAX_TRIES           8u
-#define MAX_DEBUG_TRIES     2u    // cap disposable 0xC5 bat_debug retries to avoid multi-second RX/TX drain
-#define WAIT_FRAME_MS       500u  // after an ACK with frame-pending
-#define JOIN_POLLS          10u
-#define HELLO_POLLS         2u                  // gw_secure_hello queues SL_SESSION synchronously on-chip in < 1 ms
-#define JOIN_TIMEOUT_MS     30000u              // overall ceiling on SCANNING..HANDSHAKE so a join can never wedge
-#define HEARTBEAT_V1_MS     (240u * 60 * 1000)  // A1 every 4 h: v1 motion (7 days of the house dongle's log)
-#define HEARTBEAT_MS        (120u * 60 * 1000)  // every 2 h: leak, climate, v2 motion
-#define CLIMATE_DELTA_CENTI 50                  // E8 when temperature moves 0.5 degC ...
-#define CLIMATE_DELTA_HUM   3                   // ... or humidity 3 % from the last E8 sent
+#define SCAN_MS         850u   // beacon request -> association request
+#define POLL_EXT_MS     1050u  // association request -> data request for the response
+#define HANDSHAKE_MS    100u   // association response -> data request, -> A3 (70 ms after)
+#define A3_MS           70u
+#define POLL_MS         700u  // between data requests while waiting
+#define A5_MS           200u  // A4 -> A5
+#define ACK_TIMEOUT_MS  250u  // resend after (hypothesis 4: identical copies 0.25 s apart)
+#define RETRY_SLOT_MS   165u  // twice a report's 81 ms on the air: one slot apart, two that overlapped are clear
+#define MAX_TRIES       8u
+#define MAX_DEBUG_TRIES 2u    // cap disposable 0xC5 bat_debug retries to avoid multi-second RX/TX drain
+#define WAIT_FRAME_MS   500u  // after an ACK with frame-pending
+#define JOIN_POLLS      10u
+#define POLLS_MAX       16u     // polls in a row on frame-pending: a gateway that always sets it must not keep us awake
+#define HELLO_POLLS     2u      // gw_secure_hello queues SL_SESSION synchronously on-chip in < 1 ms
+#define JOIN_TIMEOUT_MS 30000u  // overall ceiling on SCANNING..HANDSHAKE so a join can never wedge
+#define HEARTBEAT_V1_MS (240u * 60 * 1000)  // A1 every 4 h: v1 motion (7 days of the house dongle's log)
+#define HEARTBEAT_MS    (120u * 60 * 1000)  // every 2 h: leak, climate, v2 motion
+#define CLIMATE_DELTA_CENTI 50              // E8 when temperature moves 0.5 degC ...
+#define CLIMATE_DELTA_HUM   3               // ... or humidity 3 % from the last E8 sent
 
 static bool is_v2_contact_or_motion(uint8_t type)
 {
@@ -215,6 +216,7 @@ void sensor_send_report_msg(sensor_t *s, const uint8_t *pt, size_t n, uint32_t n
 // AB: AB MAC type buckets(12) 0x01
 static void send_report(sensor_t *s, const sensor_queued_t *q, uint32_t now)
 {
+    s->sl.polls = 0;
     uint8_t pt[24], n = 0;
 #if OWS_MOTION_SUMMARY
     if (q->msg == APP_MOTION_SUMMARY) {
@@ -434,6 +436,7 @@ bool sensor_poll(sensor_t *s, uint32_t now)
         return false;
     }
     s->polls_left = 1;
+    s->sl.polls = 0;  // the app's own poll (OTA window): not one that frame-pending started
     sensor_schedule(s, ACT_POLL, now);
     return true;
 }
@@ -536,10 +539,11 @@ static void on_ack_data(sensor_t *s, const mac_frame_t *m, uint32_t now)
         }
         if (msg == APP_STATUS) {  // after A1: poll for the time / for commands
             s->next_heartbeat = now + sensor_heartbeat_ms(s);
-            bool v2 = is_v2_contact_or_motion(s->cfg.type) || s->check_in;
+            // the stock v2 sensors poll on for a B0; our gateway sends them none, and says so when it has something
+            bool many = s->check_in || (is_v2_contact_or_motion(s->cfg.type) && !s->gw_ours);
             s->check_in = false;
-            s->polls_left = v2 ? JOIN_POLLS : 1;
-            sensor_schedule(s, ACT_POLL, now + (v2 ? 560u : 800u));
+            s->polls_left = many ? JOIN_POLLS : 1;
+            sensor_schedule(s, ACT_POLL, now + (many ? 560u : 800u));
         } else if (m->pending && !s->n_queued && !s->ota.active) {
             // Gateway set Frame Pending on the MAC ACK (staged OTA offer or 0x25 info request):
             // poll immediately instead of waiting for the next A1 heartbeat.
@@ -617,7 +621,8 @@ bool sensor_on_message(sensor_t *s, const uint8_t *pt, size_t n, uint32_t now)
                 s->gw_ours = true;
                 // Never let an unauthenticated 0xB0 (e.g. from an unkeyed gateway with GW_FLAG_ANNOUNCE) strip
                 // A6_OURS_SECURE from a sensor that already holds NV_SENSOR_KEY.
-                s->gw_features = feats | (s->sl.have_key ? A6_OURS_SECURE : 0u);
+                // B0_REQ_INFO asks for one frame now, it is no feature to remember (#209).
+                s->gw_features = (uint16_t)(feats & ~B0_REQ_INFO) | (s->sl.have_key ? A6_OURS_SECURE : 0u);
                 if (newly_ours && s->io.save) {
                     s->io.save(s->io.ctx);
                 }
@@ -795,6 +800,9 @@ static void act(sensor_t *s, uint32_t now)
             sensor_send_message(s, pt, 16, now);
             break;
         case ACT_POLL:
+            if (s->state == SENSOR_JOINED && !s->ota.active && ++s->sl.polls > POLLS_MAX) {
+                s->polls_left = 0;
+            }
             if (!s->polls_left) {
                 if (s->state == SENSOR_HANDSHAKE) {
                     join_done(s, false, now);
