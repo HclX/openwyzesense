@@ -21,6 +21,7 @@
 #include "sniffer_app.h"
 #include "seclink.h"
 #include "wyze_app.h"
+#include "../common/sensor/sensor_internal.h"
 
 static int failures, checks;
 
@@ -4223,6 +4224,179 @@ static void test_unkeyed_outage_and_watchdog(void)
     CHECK(sensor_app.sensor.sl.session);
 }
 
+// --- one rule for every sensor type and fault (#212): after the fault, within one heartbeat, the host knows the state ---
+
+typedef enum { ST_ON, ST_LEAK, ST_CLIMATE } state_kind_t;
+
+static const struct {
+    const char *console;  // "type" command
+    uint8_t type;
+    state_kind_t kind;
+} kinds[] = {
+    {"type contact", SENSOR_CONTACT_V1, ST_ON}, {"type contact2", SENSOR_CONTACT_V2, ST_ON},
+    {"type motion", SENSOR_MOTION_V1, ST_ON},   {"type motion2", SENSOR_MOTION_V2, ST_ON},
+    {"type leak", SENSOR_LEAK_V2, ST_LEAK},     {"type climate", SENSOR_CLIMATE_V2, ST_CLIMATE},
+};
+
+typedef enum {
+    FAULT_NONE,
+    FAULT_DEAF,       // the gateway hears nothing for ms
+    FAULT_NO_ACK,     // the sensor hears nothing for ms
+    FAULT_GW_OFF,     // the gateway has no power for ms; then the host shakes hands with it again
+    FAULT_POWER_OFF,  // the state changes while the sensor has no power
+    FAULT_BROWNOUT,   // the same, and it starts from a brownout: silent for 5 min
+    FAULT_HOST_STALL  // the host does not read the gateway for ms
+} fault_t;
+
+static const struct {
+    const char *name;
+    fault_t fault;
+    uint32_t ms;
+    // The most the sensor may spend from the change until the host has the state (plain, secured): frames sent, and
+    // ms with the receiver on. About a fifth over what it takes; a change that needs more costs battery.
+    unsigned max_tx[2];
+    uint32_t max_rx_ms[2];
+} faults[] = {
+    {"none", FAULT_NONE, 0, {2, 2}, {30, 30}},
+    {"deaf 1 s", FAULT_DEAF, 1000, {5, 5}, {1650, 1650}},
+    {"deaf 10 s", FAULT_DEAF, 10000, {12, 24}, {4300, 8800}},
+    {"no ACK 1 s", FAULT_NO_ACK, 1000, {5, 5}, {1000, 1000}},
+    {"no ACK 10 min", FAULT_NO_ACK, 600000, {30, 38}, {14500, 18500}},
+    {"gateway restart", FAULT_GW_OFF, 100, {5, 15}, {1000, 5000}},
+    {"gateway off 1 h", FAULT_GW_OFF, 3600000, {50, 64}, {22000, 27500}},
+    {"gateway off 24 h", FAULT_GW_OFF, 86400000, {160, 505}, {68000, 215000}},
+    {"power off", FAULT_POWER_OFF, 0, {4, 8}, {80, 240}},
+    {"brownout", FAULT_BROWNOUT, 0, {4, 8}, {60, 240}},
+    {"host stalls 0.4 s", FAULT_HOST_STALL, 400, {2, 2}, {30, 30}},
+};
+
+// The world changes: the door, the motion, the water; the temperature goes to -5.25 degC and back to 21.50
+static void set_world(state_kind_t kind, bool on)
+{
+    if (kind == ST_CLIMATE) {
+        sn->climate_centi_c = on ? -525 : 2150;
+        sn->climate_humidity = on ? 80 : 45;
+    } else {
+        host_input(sn, INPUT_EVENT, on);
+    }
+}
+
+// Whether the last report the host got from the sensor since got index 0 has its state. That is the world's, but a
+// motion sensor's own: it holds an active state for a while, and a PIR that is high at the start is no motion yet.
+static bool host_knows(state_kind_t kind, bool on)
+{
+    const uint8_t *mac = sensor_app.sensor.cfg.mac;
+    if (sensor_app.sensor.cfg.type == SENSOR_MOTION_V1 || sensor_app.sensor.cfg.type == SENSOR_MOTION_V2) {
+        on = sensor_app.sensor.pir.active;
+    }
+    pump_host();
+    for (size_t i = n_got; i-- > 0;) {
+        const pkt_t *g = &got[i];
+        if (kind == ST_LEAK) {
+            if (g->cmd == HOST_ALARM2 && g->n >= 21 && !memcmp(g->p + 1, mac, 8)) {
+                return g->p[15] == on;
+            }
+        } else if (g->cmd == HOST_ALARM && g->n > 24 && !memcmp(g->p + 9, mac, 8)) {
+            const uint8_t *v = g->p + 8 + 14;
+            if (kind == ST_CLIMATE && g->p[8] == APP_CLIMATE) {
+                int centi = (int8_t)v[0] * 100 + (int8_t)v[1];
+                return abs(centi - sn->climate_centi_c) < 50 && abs(v[2] - sn->climate_humidity) < 3;
+            }
+            if (kind == ST_ON && (g->p[8] == APP_EVENT || g->p[8] == APP_STATUS)) {
+                return v[0] == on;
+            }
+        }
+    }
+    return false;
+}
+
+static void run_fault(size_t f, state_kind_t kind, bool on, bool secure)
+{
+    switch (faults[f].fault) {
+        case FAULT_NONE:
+            set_world(kind, on);
+            break;
+        case FAULT_DEAF:
+        case FAULT_NO_ACK: {
+            host_dev_t *d = faults[f].fault == FAULT_DEAF ? gw : sn;
+            d->miss_frames = 1u << 30;
+            set_world(kind, on);
+            run(faults[f].ms);
+            d->miss_frames = 0;
+            break;
+        }
+        case FAULT_GW_OFF:
+            gw->booted = false;
+            set_world(kind, on);
+            host_run(faults[f].ms);
+            host_boot(gw);
+            host_rx_init(&host_rx);
+            run(100);
+            handshake();
+            if (secure) {
+                push_net_key();  // the gateway keeps it in RAM only
+            }
+            break;
+        case FAULT_POWER_OFF:
+        case FAULT_BROWNOUT:
+            set_world(kind, on);
+            sn->reset_source = faults[f].fault == FAULT_BROWNOUT ? CHIP_RESET_VDDS : CHIP_RESET_PWR_ON;
+            host_boot(sn);
+            sn->reset_source = CHIP_RESET_PWR_ON;
+            break;
+        case FAULT_HOST_STALL:
+            set_world(kind, on);
+            host_run(faults[f].ms);
+            break;
+    }
+}
+
+static void test_state_after_faults(void)
+{
+    for (size_t k = 0; k < sizeof kinds / sizeof kinds[0]; k++) {
+        for (int secure = 0; secure < 2; secure++) {
+            boot_world();
+            sn->battery = true;
+            sn->has_climate = kinds[k].kind == ST_CLIMATE;
+            sn->no_input[INPUT_EVENT] = sn->has_climate;
+            set_world(kinds[k].kind, false);
+            host_boot(sn);
+            run(400);
+            handshake();
+            if (secure) {
+                push_net_key();
+            }
+            CHECK(say(kinds[k].console, "ok", 100) && sensor_app.sensor.cfg.type == kinds[k].type);
+            pair_as(false, kinds[k].type);
+            run(400000);
+            CHECK(sensor_app.sensor.sl.session == (bool)secure);
+            for (size_t f = 0; f < sizeof faults / sizeof faults[0]; f++) {
+                for (int on = 1; on >= 0; on--) {
+                    n_got = 0;
+                    uint64_t rx0 = host_rx_on_us(sn);
+                    unsigned tx0 = sn->tx_frames;
+                    run_fault(f, kinds[k].kind, on, secure);
+                    uint64_t end = host_now_us(), limit = end + sensor_heartbeat_ms(&sensor_app.sensor) * 1000ull;
+                    while (!host_knows(kinds[k].kind, on) && host_now_us() < limit) {
+                        run(500);
+                    }
+                    unsigned tx = sn->tx_frames - tx0;
+                    uint32_t rx_ms = (uint32_t)((host_rx_on_us(sn) - rx0) / 1000);
+                    bool ok = host_knows(kinds[k].kind, on);
+                    if (!ok || tx > faults[f].max_tx[secure] || rx_ms > faults[f].max_rx_ms[secure]) {
+                        fprintf(stderr, "%s%s, %s, state %d: %s after %u s; %u frames sent, receiver on for %u ms\n",
+                                kinds[k].console, secure ? " secured" : "", faults[f].name, on,
+                                ok ? "known" : "not known", (unsigned)((host_now_us() - end) / 1000000), tx, rx_ms);
+                    }
+                    CHECK(ok && tx <= faults[f].max_tx[secure] && rx_ms <= faults[f].max_rx_ms[secure]);
+                    run(400000);
+                    CHECK(host_knows(kinds[k].kind, on));  // and it stays right
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     test_pairing_and_events();
@@ -4281,6 +4455,7 @@ int main(void)
     test_unkeyed_outage_and_watchdog();
     test_leak_v2_app();
     test_climate_v2_app();
+    test_state_after_faults();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }
