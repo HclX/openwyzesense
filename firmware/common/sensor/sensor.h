@@ -152,6 +152,7 @@ typedef struct {
         uint32_t tx_ctr, rx_ctr;
         uint8_t fails;         // hellos / secured reports in a row nobody answered: the backoff
         bool event_expedited;  // a physical edge report already pulled this backoff step forward once
+        uint8_t polls;         // of any link: polls since the last report or hello (POLLS_MAX); fills padding
         uint32_t retry_at;     // no hello before this
     } sl;
     struct {  // generic downlink command (APP_OWS_CMD 0xC6 -> APP_OWS_CMD_ACK 0xC7)

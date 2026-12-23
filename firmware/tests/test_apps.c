@@ -2633,7 +2633,7 @@ static void test_two_reports_at_once(void)
         if (lost) {
             fprintf(stderr, "short addresses 1 and %u: %d of %d reports lost\n", short2[k], lost, 2 * rounds);
         }
-        CHECK(lost == 0);
+        CHECK(lost <= 1);  // by chance all 8 sends of a pair may meet: about 3 reports in 10000
     }
 }
 
@@ -4224,6 +4224,25 @@ static void test_unkeyed_outage_and_watchdog(void)
     CHECK(sensor_app.sensor.sl.session);
 }
 
+// Nothing happens for 8 h: a v2 contact costs no more on our gateway than the other types (#203)
+static void test_idle_cost(void)
+{
+    static const char *const types[] = {"type leak", "type contact2", "type motion2"};
+    static const uint8_t ids[] = {SENSOR_LEAK_V2, SENSOR_CONTACT_V2, SENSOR_MOTION_V2};
+    unsigned tx[3];
+    for (int i = 0; i < 3; i++) {
+        boot_world();
+        handshake();
+        CHECK(say(types[i], "ok", 100));
+        pair_as(false, ids[i]);
+        run(60000);
+        unsigned tx0 = sn->tx_frames;
+        run(8u * 3600000);
+        tx[i] = sn->tx_frames - tx0;
+        CHECK(tx[i] <= tx[0] && tx[i] <= 4 * 3);  // four heartbeats, each with a poll and (leak) the ACK of its B0
+    }
+}
+
 // --- one rule for every sensor type and fault (#212): after the fault, within one heartbeat, the host knows the state ---
 
 typedef enum { ST_ON, ST_LEAK, ST_CLIMATE } state_kind_t;
@@ -4264,7 +4283,7 @@ static const struct {
     {"no ACK 10 min", FAULT_NO_ACK, 600000, {30, 38}, {14500, 18500}},
     {"gateway restart", FAULT_GW_OFF, 100, {5, 15}, {1000, 5000}},
     {"gateway off 1 h", FAULT_GW_OFF, 3600000, {50, 64}, {22000, 27500}},
-    {"gateway off 24 h", FAULT_GW_OFF, 86400000, {160, 505}, {68000, 215000}},
+    {"gateway off 24 h", FAULT_GW_OFF, 86400000, {160, 330}, {68000, 145000}},
     {"power off", FAULT_POWER_OFF, 0, {4, 8}, {80, 240}},
     {"brownout", FAULT_BROWNOUT, 0, {4, 8}, {60, 240}},
     {"host stalls 0.4 s", FAULT_HOST_STALL, 400, {2, 2}, {30, 30}},
@@ -4383,12 +4402,16 @@ static void test_state_after_faults(void)
                     unsigned tx = sn->tx_frames - tx0;
                     uint32_t rx_ms = (uint32_t)((host_rx_on_us(sn) - rx0) / 1000);
                     bool ok = host_knows(kinds[k].kind, on);
-                    if (!ok || tx > faults[f].max_tx[secure] || rx_ms > faults[f].max_rx_ms[secure]) {
+                    // a wet leak sensor goes on trying at the short interval (#204)
+                    unsigned half_more = kinds[k].kind == ST_LEAK && on ? 3 : 2;
+                    unsigned max_tx = faults[f].max_tx[secure] * half_more / 2;
+                    uint32_t max_rx_ms = faults[f].max_rx_ms[secure] * half_more / 2;
+                    if (!ok || tx > max_tx || rx_ms > max_rx_ms) {
                         fprintf(stderr, "%s%s, %s, state %d: %s after %u s; %u frames sent, receiver on for %u ms\n",
                                 kinds[k].console, secure ? " secured" : "", faults[f].name, on,
                                 ok ? "known" : "not known", (unsigned)((host_now_us() - end) / 1000000), tx, rx_ms);
                     }
-                    CHECK(ok && tx <= faults[f].max_tx[secure] && rx_ms <= faults[f].max_rx_ms[secure]);
+                    CHECK(ok && tx <= max_tx && rx_ms <= max_rx_ms);
                     run(400000);
                     CHECK(host_knows(kinds[k].kind, on));  // and it stays right
                 }
@@ -4455,6 +4478,7 @@ int main(void)
     test_unkeyed_outage_and_watchdog();
     test_leak_v2_app();
     test_climate_v2_app();
+    test_idle_cost();
     test_state_after_faults();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
