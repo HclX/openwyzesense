@@ -172,7 +172,7 @@ function(ows_board board)
         return()
     endif()
     set(dir "${CMAKE_CURRENT_SOURCE_DIR}/boards/${board}")
-    add_library(board_${board} STATIC soc/cc13x0/board.c soc/cc13x0/radio.c)
+    add_library(board_${board} STATIC soc/cc13x0/board.c)
     if(NOT OWS_LOW_POWER STREQUAL "")
         target_compile_definitions(board_${board} PRIVATE OWS_LOW_POWER=${OWS_LOW_POWER})
     endif()
@@ -274,8 +274,13 @@ function(ows_product name app board)
     set(ld "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}/${BOARD_CHIP}.ld")
     # ccfg.c and the startup code are linked as objects, not from a library: nothing references them
     # ccfg_builtin.c: the same CCFG again as data (hal/ccfg.h), for ccfg_restore()
-    add_executable(${name}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/aes_cc13x0.c "${dir}/ccfg.c"
-                   soc/cc13x0/ccfg_builtin.c soc/cc13x0/build_info.c
+    if(app STREQUAL "gateway")
+        # Always-on gateways keep RFCORE powered and force RAT/RTC sync on any power-down (#231).
+        # Compiled only into gateway images so sensor OTA slot layouts stay byte-for-byte unchanged.
+        list(APPEND defs OWS_RADIO_KEEP_AWAKE=1)
+    endif()
+    add_executable(${name}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/radio.c soc/cc13x0/aes_cc13x0.c
+                   "${dir}/ccfg.c" soc/cc13x0/ccfg_builtin.c soc/cc13x0/build_info.c
                    "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
     target_include_directories(${name}.elf PRIVATE apps/${app})
     target_link_libraries(${name}.elf board_${board} soc_cc13x0 board_${board})
@@ -309,9 +314,10 @@ function(ows_product name app board)
         foreach(slot a b)
             set(sname ${name}-slot-${slot})
             set(sld "${CMAKE_CURRENT_SOURCE_DIR}/chips/${BOARD_CHIP}/${BOARD_CHIP}_slot_${slot}.ld")
-            add_executable(${sname}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/aes_cc13x0.c
-                           soc/cc13x0/slot_header.c soc/cc13x0/slot_veneers.S soc/cc13x0/ccfg_builtin.c
-                           soc/cc13x0/build_info.c "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
+            add_executable(${sname}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/radio.c
+                           soc/cc13x0/aes_cc13x0.c soc/cc13x0/slot_header.c soc/cc13x0/slot_veneers.S
+                           soc/cc13x0/ccfg_builtin.c soc/cc13x0/build_info.c
+                           "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
             target_include_directories(${sname}.elf PRIVATE apps/${app})
             target_link_libraries(${sname}.elf board_${board} soc_cc13x0 board_${board})
             target_compile_definitions(${sname}.elf PRIVATE ${defs} ${ccfg_defs})
