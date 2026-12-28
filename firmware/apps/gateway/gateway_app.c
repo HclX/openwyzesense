@@ -115,11 +115,11 @@ static void handle_coredump_cmd(const uint8_t *p, uint16_t len, uint32_t now_ms)
         ows_put_be32(rsp + 14, h.sram_crc32);
         ows_put_be32(rsp + 18, h.uptime_ms);
         ows_put_be64(rsp + 22, h.build_id);
-        ows_put_be32(rsp + 30, h.regs[15]);  // pc
-        ows_put_be32(rsp + 34, h.regs[14]);  // lr
-        ows_put_be32(rsp + 38, h.cfsr);
-        ows_put_be32(rsp + 42, h.hfsr);
-        ows_put_be32(rsp + 46, h.rtc_now);
+        ows_put_be32(rsp + 30, h.regs[13]);  // sp
+        ows_put_be32(rsp + 34, h.regs[15]);  // pc
+        ows_put_be32(rsp + 38, h.regs[14]);  // lr
+        ows_put_be32(rsp + 42, h.cfsr);
+        ows_put_be32(rsp + 46, h.hfsr);
         ows_put_be32(rsp + 50, h.rfc_cmdsta);
         send_coredump_rsp(rsp, 54);
     } else if (op == COREDUMP_OP_READ) {
