@@ -145,9 +145,8 @@ void __attribute__((noreturn)) coredump_save_and_reset(uint8_t reason, const uin
     // Throttle / anti-wear: NEVER erase or overwrite an already-occupied slot during a crash loop.
     // The host reads the dump after reboot and sends OWS_SUB_COREDUMP CLEAR (rate-limited by uptime).
     if (slot_is_erased()) {
-        // Compute SRAM CRC and build header on stack *before* disabling VIMS.
+        // Capture registers & metadata before disabling VIMS.
         const uint8_t *sram = (const uint8_t *)COREDUMP_SRAM_ADDR;
-        uint32_t sram_crc = calc_sram_crc(sram, COREDUMP_SRAM_LEN);
         uint32_t pdstat0 = HWREG(PRCM_BASE + PRCM_O_PDSTAT0);
         bool rfc_on = (pdstat0 & PRCM_PDSTAT0_RFC_ON) != 0;
 
@@ -163,7 +162,6 @@ void __attribute__((noreturn)) coredump_save_and_reset(uint8_t reason, const uin
         hdr.sram_addr = COREDUMP_SRAM_ADDR;
         hdr.sram_len = COREDUMP_SRAM_LEN;
         hdr.total_len = COREDUMP_TOTAL_LEN;
-        hdr.sram_crc32 = sram_crc;
         if (regs) {
             memcpy(hdr.regs, regs, sizeof hdr.regs);
         }
@@ -183,11 +181,13 @@ void __attribute__((noreturn)) coredump_save_and_reset(uint8_t reason, const uin
             hdr.rfc_cpeifg = 0u;
         }
 
-        // Write SRAM first, then write header (with magic) last so partial writes never look valid.
+        // Write SRAM first, then compute CRC32 over the *flash* copy (so stack changes during
+        // program_chunk() never cause a CRC mismatch), and finally write header (with magic) last.
         VIMSModeSet(VIMS_BASE, VIMS_MODE_DISABLED);
         while (VIMSModeGet(VIMS_BASE) != VIMS_MODE_DISABLED) {
         }
         if (program_chunk(CD_FLASH_ADDR + COREDUMP_HDR_LEN, sram, COREDUMP_SRAM_LEN)) {
+            hdr.sram_crc32 = calc_sram_crc((const uint8_t *)(CD_FLASH_ADDR + COREDUMP_HDR_LEN), COREDUMP_SRAM_LEN);
             (void)program_chunk(CD_FLASH_ADDR, (const uint8_t *)&hdr, sizeof hdr);
         }
         VIMSModeSet(VIMS_BASE, VIMS_MODE_ENABLED);
