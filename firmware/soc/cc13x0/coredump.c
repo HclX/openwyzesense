@@ -203,14 +203,14 @@ __attribute__((used)) void coredump_hardfault_c(const uint32_t *exc_frame)
     uint32_t regs[17];
     memset(regs, 0, sizeof regs);
     if (exc_frame) {
-        regs[0] = exc_frame[0];              // r0
-        regs[1] = exc_frame[1];              // r1
-        regs[2] = exc_frame[2];              // r2
-        regs[3] = exc_frame[3];              // r3
-        regs[12] = exc_frame[4];             // r12
-        regs[14] = exc_frame[5];             // lr
-        regs[15] = exc_frame[6];             // pc
-        regs[16] = exc_frame[7];             // xpsr
+        regs[0] = exc_frame[0];                // r0
+        regs[1] = exc_frame[1];                // r1
+        regs[2] = exc_frame[2];                // r2
+        regs[3] = exc_frame[3];                // r3
+        regs[12] = exc_frame[4];               // r12
+        regs[14] = exc_frame[5];               // lr
+        regs[15] = exc_frame[6];               // pc
+        regs[16] = exc_frame[7];               // xpsr
         regs[13] = (uint32_t)(exc_frame + 8);  // approximate pre-exception sp
     }
     coredump_save_and_reset(COREDUMP_REASON_HARDFAULT, regs);
@@ -218,12 +218,11 @@ __attribute__((used)) void coredump_hardfault_c(const uint32_t *exc_frame)
 
 static void __attribute__((naked)) coredump_hardfault_isr(void)
 {
-    __asm__ volatile(
-        "tst lr, #4\n"
-        "ite eq\n"
-        "mrseq r0, msp\n"
-        "mrsne r0, psp\n"
-        "b coredump_hardfault_c\n");
+    __asm__ volatile("tst lr, #4\n"
+                     "ite eq\n"
+                     "mrseq r0, msp\n"
+                     "mrsne r0, psp\n"
+                     "b coredump_hardfault_c\n");
 }
 
 void coredump_init(void)
