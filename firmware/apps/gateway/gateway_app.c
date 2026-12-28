@@ -8,6 +8,10 @@
 #include "ccfg.h"
 #include "chip.h"
 #include "clock.h"
+#ifdef OWS_COREDUMP
+#include "coredump.h"
+#include "endian.h"
+#endif
 #include "nv_page.h"
 #include "radio.h"
 #include "uart.h"
@@ -71,6 +75,84 @@ static int ccfg(void *ctx, bool write)
     return memcmp(ccfg_current(), want, CCFG_SIZE) ? 0 : CCFG_ALREADY_RIGHT;
 }
 
+#ifdef OWS_COREDUMP
+static void send_coredump_rsp(const uint8_t *payload, size_t len)
+{
+    uint8_t pkt[HOST_MAX_PACKET];
+    size_t n = host_build(pkt, HOST_OWS_RSP, payload, len, true);
+    if (n) {
+        uart_write(pkt, n);
+    }
+}
+
+static void handle_coredump_cmd(const uint8_t *p, uint16_t len, uint32_t now_ms)
+{
+    uint8_t ack[8];
+    size_t ack_n = host_build_ack(ack, HOST_OWS_CMD, true);
+    if (ack_n) {
+        uart_write(ack, ack_n);
+    }
+    if (len < 2) {
+        return;
+    }
+    uint8_t op = p[1];
+    uint8_t rsp[OWS_MAX_PAYLOAD];
+    rsp[0] = OWS_SUB_COREDUMP;
+    rsp[1] = op;
+    if (op == COREDUMP_OP_INFO) {
+        coredump_hdr_t h;
+        if (!coredump_present(&h)) {
+            rsp[2] = 0u;
+            send_coredump_rsp(rsp, 3);
+            return;
+        }
+        rsp[2] = 1u;
+        rsp[3] = h.version;
+        rsp[4] = h.reason;
+        rsp[5] = h.reset_source;
+        ows_put_be32(rsp + 6, h.total_len);
+        ows_put_be32(rsp + 10, h.sram_len);
+        ows_put_be32(rsp + 14, h.sram_crc32);
+        ows_put_be32(rsp + 18, h.uptime_ms);
+        ows_put_be64(rsp + 22, h.build_id);
+        ows_put_be32(rsp + 30, h.regs[15]);  // pc
+        ows_put_be32(rsp + 34, h.regs[14]);  // lr
+        ows_put_be32(rsp + 38, h.cfsr);
+        ows_put_be32(rsp + 42, h.hfsr);
+        ows_put_be32(rsp + 46, h.rtc_now);
+        ows_put_be32(rsp + 50, h.rfc_cmdsta);
+        send_coredump_rsp(rsp, 54);
+    } else if (op == COREDUMP_OP_READ) {
+        if (len < 7) {
+            rsp[2] = COREDUMP_ST_RANGE;
+            ows_put_be32(rsp + 3, 0);
+            send_coredump_rsp(rsp, 7);
+            return;
+        }
+        uint32_t off = ows_get_be32(p + 2);
+        uint8_t req_len = p[6];
+        ows_put_be32(rsp + 3, off);
+        if (!coredump_present(NULL)) {
+            rsp[2] = COREDUMP_ST_EMPTY;
+            send_coredump_rsp(rsp, 7);
+            return;
+        }
+        if (req_len == 0 || req_len > COREDUMP_MAX_READ || off >= COREDUMP_TOTAL_LEN) {
+            rsp[2] = COREDUMP_ST_RANGE;
+            send_coredump_rsp(rsp, 7);
+            return;
+        }
+        size_t n = coredump_read(off, rsp + 7, req_len);
+        rsp[2] = n ? COREDUMP_ST_OK : COREDUMP_ST_FAIL;
+        send_coredump_rsp(rsp, 7 + n);
+    } else if (op == COREDUMP_OP_CLEAR) {
+        bool force = len >= 3 && p[2] != 0;
+        rsp[2] = coredump_clear(force, now_ms);
+        send_coredump_rsp(rsp, 3);
+    }
+}
+#endif
+
 static bool sbl(void *ctx, bool enter)
 {
     gateway_app_t *a = ctx;
@@ -126,6 +208,9 @@ static void init_gateway(gateway_app_t *a)
 void gateway_app_init(gateway_app_t *a)
 {
     memset(a, 0, sizeof *a);
+#ifdef OWS_COREDUMP
+    coredump_init();
+#endif
     host_rx_init(&a->host_rx);
     init_gateway(a);
     board_keep_awake();  // the host link and the receiver never sleep
@@ -161,7 +246,11 @@ uint32_t gateway_app_step(gateway_app_t *a)
     if (a->radio_ok && (int32_t)(now - a->radio_check_ms) >= 0) {
         a->radio_check_ms = now + RADIO_CHECK_MS;
         if (!radio_rx_check()) {
+#ifdef OWS_COREDUMP
+            coredump_save_and_reset(COREDUMP_REASON_RX_CHECK, NULL);
+#else
             chip_reset();  // a frozen radio core (#85): the restart resets it (board.c)
+#endif
         }
     }
     bool got_rf = false;
@@ -181,6 +270,12 @@ uint32_t gateway_app_step(gateway_app_t *a)
             gw_rx(&a->gw, frame, n, rssi);
             continue;
         }
+#ifdef OWS_COREDUMP
+        if (pkt.cmd == HOST_OWS_CMD && pkt.len >= 1 && pkt.payload[0] == OWS_SUB_COREDUMP) {
+            handle_coredump_cmd(pkt.payload, pkt.len, now);
+            continue;
+        }
+#endif
         // the packet where it starts: host_rx_feed finds it after stray bytes too (#39); header 5 + checksum 2
         gw_host(&a->gw, pkt.payload - 5, pkt.len + 7);
     }

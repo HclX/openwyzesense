@@ -277,15 +277,20 @@ function(ows_product name app board)
     if(app STREQUAL "gateway")
         # Always-on gateways keep RFCORE powered and force RAT/RTC sync on any power-down (#231).
         # Compiled only into gateway images so sensor OTA slot layouts stay byte-for-byte unchanged.
-        list(APPEND defs OWS_RADIO_KEEP_AWAKE=1)
+        list(APPEND defs OWS_RADIO_KEEP_AWAKE=1 OWS_COREDUMP=1)
+        set(gw_extra_sources soc/cc13x0/coredump.c)
+    else()
+        set(gw_extra_sources "")
     endif()
     add_executable(${name}.elf apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/radio.c soc/cc13x0/aes_cc13x0.c
+                   ${gw_extra_sources}
                    "${dir}/ccfg.c" soc/cc13x0/ccfg_builtin.c soc/cc13x0/build_info.c
                    "${TI_SDK}/kernel/nortos/startup/startup_cc13xx_cc26xx_gcc.c")
     target_include_directories(${name}.elf PRIVATE apps/${app})
     target_link_libraries(${name}.elf board_${board} soc_cc13x0 board_${board})
     target_compile_definitions(${name}.elf PRIVATE ${defs} ${ccfg_defs})
     set_source_files_properties(apps/${app}/main.c ${OWS_APP_SOURCES_${app}} soc/cc13x0/aes_cc13x0.c
+                                ${gw_extra_sources}
                                 soc/cc13x0/build_info.c soc/cc13x0/slot_header.c
                                 PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-Werror")
     set_source_files_properties("${dir}/ccfg.c" soc/cc13x0/ccfg_builtin.c
