@@ -66,6 +66,10 @@ When your task allows using the RF bench (Wyze USB dongle + CC1310 LaunchPad on 
   owns `/dev/hidraw0`). Once all testing is done and confirmed no longer needed, restart the local test instance
   (`mosquitto` + `wyzesense2mqtt-rs` with its proper working directory), verify ports/CWD/dongle connectivity, and stop
   monitoring it so other agents can take over cleanly.
+- **Opt-in Wyze dongle `TX_STUCK` regression soak (#231)**: `tools/repro_tx_stuck_subsec.c` sweeps the 10.24 ms
+  `SUBSEC` window across `[10500, 11550) ms` in 10 ms steps (~21 min for 105 trials) against a real Wyze USB dongle
+  (`WHSB1`, uncalibrated `RCOSC_LF`; a LaunchPad gateway has `XOSC_LF` and will not reproduce it). Run only when
+  changing `firmware/soc/cc13x0/radio.c`, `third_party/ti_coresdk`, or gateway RF power management, or pre-release.
 
 ## Labels
 
