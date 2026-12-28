@@ -8,14 +8,98 @@
 #include "chip.h"
 #include "phy_settings.h"
 // clang-format off: a TI include path, not a division
+#include DeviceFamily_constructPath(driverlib/aon_rtc.h)
 #include DeviceFamily_constructPath(driverlib/rf_common_cmd.h)
 #include DeviceFamily_constructPath(driverlib/rf_data_entry.h)
 #if !(defined(BOARD_BATTERY_ADC_DIO) && BOARD_BATTERY_ADC_DIO >= 0)
 #include DeviceFamily_constructPath(driverlib/aon_batmon.h)
 #include DeviceFamily_constructPath(inc/hw_aon_batmon.h)
 #endif
+#include DeviceFamily_constructPath(inc/hw_aon_rtc.h)
+#include DeviceFamily_constructPath(inc/hw_memmap.h)
+#include DeviceFamily_constructPath(inc/hw_prcm.h)
+#include DeviceFamily_constructPath(inc/hw_rfc_dbell.h)
+#include DeviceFamily_constructPath(inc/hw_types.h)
 // clang-format on
+#include <ti/drivers/dpl/ClockP.h>
 #include <ti/drivers/dpl/HwiP.h>
+#include <ti/drivers/dpl/SwiP.h>
+#include <ti/drivers/utils/List.h>
+#include "QueueP.h"
+#include "TimerP.h"
+
+// Layout mirrors of TI CoreSDK static structs (exposed by objcopy --globalize-symbol in cmake/ti_sdk.cmake;
+// verified at compile time with _Static_assert).
+typedef struct {
+    QueueP_Elem elem;
+    QueueP_Handle readyList;
+    SwiP_Params params;
+    SwiP_Fxn fxn;
+    uint32_t trigger;
+    uint32_t state;
+} diag_SwiP_Obj;
+_Static_assert(sizeof(diag_SwiP_Obj) <= sizeof(SwiP_Struct), "SwiP_Obj size mismatch");
+
+typedef struct {
+    QueueP_Obj clockQ;
+    volatile uint32_t ticks;
+    SwiP_Struct swiStruct;
+    SwiP_Handle swi;
+    TimerP_Struct timerStruct;
+    TimerP_Handle timer;
+    volatile unsigned int numTickSkip;
+    uint32_t nextScheduledTick;
+    uint32_t maxSkippable;
+    bool inWorkFunc;
+    bool startDuringWorkFunc;
+    bool ticking;
+} diag_ClockP_Module_State;
+_Static_assert(sizeof(diag_ClockP_Module_State) == 0xa0, "ClockP_Module_State size mismatch");
+
+typedef struct {
+    QueueP_Elem elem;
+    uint32_t timeout;
+    uint32_t currTimeout;
+    uint32_t period;
+    volatile bool active;
+    ClockP_Fxn fxn;
+    uintptr_t arg;
+} diag_ClockP_Obj;
+_Static_assert(sizeof(diag_ClockP_Obj) <= sizeof(ClockP_Struct), "ClockP_Obj size mismatch");
+
+typedef struct {
+    volatile uint32_t status;
+    void *fxn;
+    uint32_t activeTimeUs;
+    bool init;
+    bool manualXoscHfSelect;
+} diag_RF_CoreState;
+_Static_assert(sizeof(diag_RF_CoreState) == 0x10, "RF_CoreState size mismatch");
+
+typedef struct {
+    List_List pPend;
+    List_List pDone;
+    void *volatile pCurrCmd;
+    void *volatile pCurrCmdCb;
+    RF_CmdHandle volatile nSeqPost;
+    RF_CmdHandle volatile nSeqDone;
+} diag_RF_CmdQ;
+_Static_assert(sizeof(diag_RF_CmdQ) == 0x1c, "RF_CmdQ size mismatch");
+
+typedef union {
+    rfc_CMD_SYNC_START_RAT_t start;
+    rfc_CMD_SYNC_STOP_RAT_t stop;
+} diag_RF_RatSyncCmd;
+_Static_assert(sizeof(diag_RF_RatSyncCmd) == 0x14, "RF_RatSyncCmd size mismatch");
+
+extern diag_RF_CoreState RF_core;
+extern diag_RF_CmdQ RF_cmdQ;
+extern volatile uint8_t RF_powerConstraint;
+extern diag_ClockP_Obj RF_clkPowerUpObj;
+extern diag_ClockP_Obj RF_clkInactivityObj;
+extern diag_SwiP_Obj RF_swiFsmObj;
+extern volatile diag_RF_RatSyncCmd RF_ratSyncCmd;
+extern diag_ClockP_Module_State ClockP_module;
 
 // RX data entries: [2-byte length][PHR 2][MAC frame][RSSI 1][timestamp 4] per element (rxConf in phy_settings.c)
 #define RX_ENTRIES               4
@@ -40,6 +124,10 @@ static uint32_t last_rx_total;  // nRxOk + nRxNok at the last radio_rx_check()
 static uint8_t quiet_checks;    // consecutive radio_rx_check() calls with zero RX activity
 static bool reopen_failed;      // last radio_reopen() left rf == NULL; rate-limit retries
 static uint32_t reopen_fail_at;
+static uint32_t last_rx_stop_ms;
+static uint32_t last_tx_done_ms;
+static uint8_t last_tx_len;
+static bool have_last_tx;
 static uint8_t rx_buf[RX_ENTRIES * RX_ENTRY_SIZE] __attribute__((aligned(4)));
 static dataQueue_t rx_queue;
 static rfc_dataEntryGeneral_t *rx_current;
@@ -50,6 +138,45 @@ static volatile uint32_t fifo_head, fifo_tail, overruns;
 
 // The stock settings send and store packets MSB first (formatConf.bMsbFirst, which the PHR needs), but the
 // 802.15.4g PSDU goes LSB first: every PSDU byte reaches us bit-reversed, and has to leave that way.
+static void capture_pre_cancel_diag(uint32_t w[CHIP_RESET_DIAG_WORDS])
+{
+    uintptr_t key = HwiP_disable();
+    uint32_t pdstat0 = HWREG(PRCM_BASE + PRCM_O_PDSTAT0);
+    bool rfc_on = (pdstat0 & PRCM_PDSTAT0_RFC_ON) != 0;
+
+    w[3] = (RF_core.status & 0x0Fu) | ((pdstat0 & 0x0Fu) << 4) | ((uint32_t)RF_powerConstraint << 8) |
+           (((uint32_t)(uintptr_t)RF_core.fxn & 0xFFFFu) << 16);
+
+    const diag_SwiP_Obj *clk_swi = (const diag_SwiP_Obj *)&ClockP_module.swiStruct;
+    uint32_t qflags = (RF_cmdQ.pPend.head ? 1u : 0u) | (RF_cmdQ.pCurrCmd ? 2u : 0u) |
+                      (RF_clkPowerUpObj.active ? 4u : 0u) | (RF_clkInactivityObj.active ? 8u : 0u) |
+                      (ClockP_module.inWorkFunc ? 16u : 0u) | (ClockP_module.ticking ? 32u : 0u) |
+                      (RF_swiFsmObj.state ? 64u : 0u) | (clk_swi->state ? 128u : 0u);
+    uint32_t inflight = (uint32_t)((RF_cmdQ.nSeqPost - RF_cmdQ.nSeqDone) & 0xFF);
+    w[4] = qflags | (inflight << 8) | ((uint32_t)rf_object.state.mode_state.cmdFs.status << 16);
+    w[5] = (uint32_t)phy_cmd_setup.status | ((uint32_t)RF_ratSyncCmd.start.status << 16);
+    w[6] = ClockP_module.ticks;
+    w[7] = ClockP_module.nextScheduledTick;
+    w[8] = RF_clkPowerUpObj.currTimeout;
+    w[9] = AONRTCCurrentCompareValueGet();
+    w[10] = HWREG(AON_RTC_BASE + AON_RTC_O_CH0CMP);
+
+    uint32_t evf = HWREG(AON_RTC_BASE + AON_RTC_O_EVFLAGS) & 0x7Fu;
+    uint32_t ispr0 = *(volatile uint32_t *)0xE000E200u;
+    if (ispr0 & (1u << 4)) {  // INT_AON_RTC_COMB (IRQ 4) pending in NVIC
+        evf |= 0x80u;
+    }
+    if (rfc_on) {
+        uint32_t cmdsta = HWREG(RFC_DBELL_BASE + RFC_DBELL_O_CMDSTA) & 0xFFu;
+        uint32_t cpeifg = HWREG(RFC_DBELL_BASE + RFC_DBELL_O_RFCPEIFG) & 0xFFFFu;
+        w[11] = cmdsta | (evf << 8) | (cpeifg << 16);
+    } else {
+        uint32_t icsr_hi = (*(volatile uint32_t *)0xE000ED04u >> 12) & 0xFFFFu;
+        w[11] = 0xFEu | (evf << 8) | (icsr_hi << 16);
+    }
+    HwiP_restore(key);
+}
+
 static void reverse_bits(uint8_t *b, size_t n)
 {
     for (size_t i = 0; i < n; i++) {
@@ -124,12 +251,19 @@ static bool fs_run_ok(void)
     while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 100u) {
     }
     if (*status < 0x0400) {
-        RF_cancelCmd(rf, h, 0);
+        uint32_t w[CHIP_RESET_DIAG_WORDS] = {0};
+        capture_pre_cancel_diag(w);
+        uint16_t st_before = *status;
+        RF_Stat cstat = RF_cancelCmd(rf, h, 0);
         t0 = clock_now_ms();
         while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 20u) {
         }
         if (*status < 0x0400) {
-            chip_reset();  // wedged CPE ignored abort: RF_pendCmd / RF_close would hang forever
+            uint16_t st_after = *status;
+            w[0] = (uint32_t)st_before | ((uint32_t)st_after << 16);
+            w[1] = rf_error ? 2u : 0u;
+            w[2] = ((uint32_t)(uint8_t)cstat) << 24;
+            chip_reset_with_diag12(CHIP_RESET_REASON_FS_STUCK, w);  // wedged CPE ignored abort
         }
     }
     return (RF_pendCmd(rf, h, RF_EventLastCmdDone) & RF_EventLastCmdDone) &&
@@ -236,8 +370,10 @@ static bool rx_stop_ended(void)
 {
     if (!rf || !rx_on) {
         rx_on = false;
+        last_rx_stop_ms = 0u;
         return true;
     }
+    uint32_t t0 = clock_now_ms();
     RF_cancelCmd(rf, rx_cmd, 1);  // 1: stop gracefully
     bool ended = rx_wait_ended(250u);
     if (!ended) {
@@ -245,17 +381,30 @@ static bool rx_stop_ended(void)
         RF_cancelCmd(rf, rx_cmd, 0);  // 0: abort
         ended = rx_wait_ended(10u);
     }
+    last_rx_stop_ms = (uint32_t)(clock_now_ms() - t0);
     rx_on = false;
     return ended;
 }
 
 void radio_rx_stop(void)
 {
+    bool rx_was_on = rx_on;
     rx_wanted = false;
     if (!rx_stop_ended()) {
         // A wedged RX command ignored even hard CMD_ABORT (nSeqPost != nSeqDone), so RF_close() would hang
         // forever in RF_pendCmd(WAIT_FOREVER) with RFCORE drawing ~6 mA: restart via boot selector instead.
-        chip_reset();
+        uint32_t w[CHIP_RESET_DIAG_WORDS] = {0};
+        capture_pre_cancel_diag(w);
+        uint32_t stop_ms = last_rx_stop_ms > 255u ? 255u : last_rx_stop_ms;
+        uint32_t since_tx = have_last_tx ? (uint32_t)(clock_now_ms() - last_tx_done_ms) : 0xFFFFu;
+        if (since_tx > 0xFFFFu) {
+            since_tx = 0xFFFFu;
+        }
+        uint32_t flags = (rx_aborted ? 1u : 0u) | (rf_error ? 2u : 0u) | (rx_was_on ? 16u : 0u) | (rx_ended ? 32u : 0u);
+        w[0] = (uint32_t)phy_cmd_rx.status;
+        w[1] = flags | (stop_ms << 16);
+        w[2] = since_tx | ((uint32_t)last_tx_len << 16);
+        chip_reset_with_diag12(CHIP_RESET_REASON_RX_STOP_RX, w);
     }
     if (rx_aborted || rf_error) {
         // Close the RF handle so PRCM_DOMAIN_RFCORE powers off immediately (0 uA in standby) without running
@@ -367,11 +516,32 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     phy_cmd_tx.pktLen = (uint16_t)(2 + len);
     phy_cmd_tx.pPkt = tx_buf;
     rx_wanted = false;
-    if (!rx_stop_ended()) {  // the receiver: stopped for the frame, on again after it
-        chip_reset();        // wedged CPE ignored CMD_ABORT: RF_close() would hang in RF_pendCmd
+    bool rx_was_on = rx_on;
+    uint32_t since_tx = have_last_tx ? (uint32_t)(clock_now_ms() - last_tx_done_ms) : 0xFFFFu;
+    if (since_tx > 0xFFFFu) {
+        since_tx = 0xFFFFu;
     }
+    uint32_t gap_ms = gap_us / 1000u;
+    if (gap_ms > 255u) {
+        gap_ms = 255u;
+    }
+    if (!rx_stop_ended()) {  // the receiver: stopped for the frame, on again after it
+        uint32_t w[CHIP_RESET_DIAG_WORDS] = {0};
+        capture_pre_cancel_diag(w);
+        uint32_t stop_ms = last_rx_stop_ms > 255u ? 255u : last_rx_stop_ms;
+        uint32_t flags = (rx_aborted ? 1u : 0u) | (rf_error ? 2u : 0u) | (gap_us ? 4u : 0u) | (rx_was_on ? 16u : 0u) |
+                         (rx_ended ? 32u : 0u);
+        w[0] = (uint32_t)phy_cmd_rx.status;
+        w[1] = flags | ((uint32_t)(uint8_t)len << 8) | (stop_ms << 16) | (gap_ms << 24);
+        w[2] = since_tx | ((uint32_t)last_tx_len << 16);
+        chip_reset_with_diag12(CHIP_RESET_REASON_RX_STOP_TX, w);  // wedged CPE ignored CMD_ABORT
+    }
+    bool rx_ended_pre = rx_ended;
+    bool trig_late = false;
     if (gap_us) {
+        uint32_t now_rat = RF_getCurrentTime();
         last_start += gap_us * 4;
+        trig_late = (int32_t)(last_start - now_rat) <= 0;
         phy_cmd_tx.startTrigger.triggerType = TRIG_ABSTIME;
         phy_cmd_tx.startTrigger.pastTrig = 1;  // already late: start now
         phy_cmd_tx.startTime = last_start;
@@ -421,14 +591,24 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
 #endif
         if (*status < 0x0400) {
             // the radio core never finished it (#85: a beacon stuck ACTIVE for hours, RF_pendCmd waiting with it):
-            // aborted; if the core does not answer even that, a restart, whose start-up resets the RF core (board.c)
+            // snapshot RF/ClockP/RTC state before RF_cancelCmd() discards the pending queue entry.
+            uint32_t w[CHIP_RESET_DIAG_WORDS] = {0};
+            capture_pre_cancel_diag(w);
+            uint16_t st_before = *status;
             tx_stuck++;
-            RF_cancelCmd(rf, h, 0);
+            RF_Stat cstat = RF_cancelCmd(rf, h, 0);
             t0 = clock_now_ms();
             while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 20u) {
             }
             if (*status < 0x0400) {
-                chip_reset();
+                uint16_t st_after = *status;
+                uint32_t stop_ms = last_rx_stop_ms > 255u ? 255u : last_rx_stop_ms;
+                uint32_t flags = (rx_aborted ? 1u : 0u) | (rf_error ? 2u : 0u) | (gap_us ? 4u : 0u) |
+                                 (trig_late ? 8u : 0u) | (rx_was_on ? 16u : 0u) | (rx_ended_pre ? 32u : 0u);
+                w[0] = (uint32_t)st_before | ((uint32_t)st_after << 16);
+                w[1] = flags | ((uint32_t)(uint8_t)len << 8) | (stop_ms << 16) | (gap_ms << 24);
+                w[2] = since_tx | ((uint32_t)last_tx_len << 16) | ((uint32_t)(uint8_t)cstat << 24);
+                chip_reset_with_diag12(CHIP_RESET_REASON_TX_STUCK, w);
             }
         }
         ok = RF_pendCmd(rf, h, RF_EventLastCmdDone) & RF_EventLastCmdDone;  // the command has ended: no wait
@@ -443,6 +623,9 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
             (void)radio_reopen();
         }
     }
+    last_tx_done_ms = clock_now_ms();
+    last_tx_len = (uint8_t)len;
+    have_last_tx = true;
     return radio_rx_start() && ok;
 }
 

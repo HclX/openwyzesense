@@ -1028,9 +1028,35 @@ uint8_t chip_reset_source(void)
     return cur->reset_source;
 }
 
+uint8_t chip_reset_reason(void)
+{
+    return CHIP_RESET_REASON_NONE;
+}
+
+void chip_reset_diag12(uint32_t out[CHIP_RESET_DIAG_WORDS])
+{
+    if (out) {
+        memset(out, 0, sizeof(uint32_t) * CHIP_RESET_DIAG_WORDS);
+    }
+}
+
 uint32_t radio_tx_stuck(void)
 {
     return 0;
+}
+
+void chip_reset_with_diag12(uint8_t reason, const uint32_t d[CHIP_RESET_DIAG_WORDS])
+{
+    (void)reason, (void)d;
+    cur->reset_pending = true;
+    cur->resets++;
+}
+
+void chip_reset_with_reason(uint8_t reason)
+{
+    (void)reason;
+    cur->reset_pending = true;
+    cur->resets++;
 }
 
 void chip_reset(void)

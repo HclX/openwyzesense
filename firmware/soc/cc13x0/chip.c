@@ -1,6 +1,7 @@
 #include "chip.h"
 
 #include <stdbool.h>
+#include <string.h>
 
 #include "radio.h"
 #include "uart.h"
@@ -24,32 +25,80 @@
 #include DeviceFamily_constructPath(inc/hw_uart.h)
 // clang-format on
 
-#define ROM_VTOR         0x10000000u
-#define ROM_SBL_ENTRY    0x10003c67u  // Thumb address of 0x10003c66 (DESIGN.md §6.6)
-#define SBL_WDT_RELOAD   11250000u    // 7.5 s at 1.5 MHz -> hardware reset on 2nd timeout (~15 s)
-#define WDT_COOKIE_ADDR  0x20003800u  // bottom word of 6 KB .stack (untouched by startup .bss clear across VECTRESET)
-#define WDT_COOKIE_MAGIC 0x57445452u  // "WDTR": records a Stage-1 WDT NMI VECTRESET as CHIP_RESET_WARM
+#define ROM_VTOR          0x10000000u
+#define ROM_SBL_ENTRY     0x10003c67u  // Thumb address of 0x10003c66 (DESIGN.md §6.6)
+#define SBL_WDT_RELOAD    11250000u    // 7.5 s at 1.5 MHz -> hardware reset on 2nd timeout (~15 s)
+#define WDT_COOKIE_ADDR   0x20003800u  // bottom word of 6 KB .stack (untouched by startup .bss clear across VECTRESET)
+#define RST_DIAG_ADDR     0x20003804u  // 12 words of pre-cancel crash snapshot (48 B, ends at 0x20003834)
+#define WDT_COOKIE_MAGIC  0x57445452u  // "WDTR": records a Stage-1 WDT NMI VECTRESET as CHIP_RESET_WARM
+#define RST_COOKIE_PREFIX 0x52535400u  // "RST\0" | reason
 
 uint64_t chip_ieee(void)
 {
     return (uint64_t)HWREG(FCFG1_BASE + FCFG1_O_MAC_15_4_1) << 32 | HWREG(FCFG1_BASE + FCFG1_O_MAC_15_4_0);
 }
 
-uint8_t chip_reset_source(void)
+static void cache_reset_info(uint8_t *out_src, uint8_t *out_reason, uint32_t out_diag[CHIP_RESET_DIAG_WORDS])
 {
-    static uint8_t cached;
+    static uint8_t cached_src;
+    static uint8_t cached_reason;
+    static uint32_t cached_diag[CHIP_RESET_DIAG_WORDS];
     static bool have_cached;
     if (!have_cached) {
         volatile uint32_t *cookie = (volatile uint32_t *)WDT_COOKIE_ADDR;
-        if (*cookie == WDT_COOKIE_MAGIC) {
-            cached = CHIP_RESET_WARM;
+        volatile uint32_t *diag = (volatile uint32_t *)RST_DIAG_ADDR;
+        uint32_t v = *cookie;
+        memset(cached_diag, 0, sizeof cached_diag);
+        if (v == WDT_COOKIE_MAGIC) {
+            cached_src = CHIP_RESET_WARM;
+            cached_reason = CHIP_RESET_REASON_WDT;
         } else {
-            cached = (uint8_t)SysCtrlResetSourceGet();
+            cached_src = (uint8_t)SysCtrlResetSourceGet();
+            if ((v & 0xFFFFFF00u) == RST_COOKIE_PREFIX) {
+                cached_reason = (uint8_t)(v & 0xFFu);
+                for (int i = 0; i < CHIP_RESET_DIAG_WORDS; i++) {
+                    cached_diag[i] = diag[i];
+                }
+            } else {
+                cached_reason = CHIP_RESET_REASON_NONE;
+            }
         }
         *cookie = 0u;
+        for (int i = 0; i < CHIP_RESET_DIAG_WORDS; i++) {
+            diag[i] = 0u;
+        }
         have_cached = true;
     }
-    return cached;
+    if (out_src) {
+        *out_src = cached_src;
+    }
+    if (out_reason) {
+        *out_reason = cached_reason;
+    }
+    if (out_diag) {
+        for (int i = 0; i < CHIP_RESET_DIAG_WORDS; i++) {
+            out_diag[i] = cached_diag[i];
+        }
+    }
+}
+
+uint8_t chip_reset_source(void)
+{
+    uint8_t src = 0u;
+    cache_reset_info(&src, NULL, NULL);
+    return src;
+}
+
+uint8_t chip_reset_reason(void)
+{
+    uint8_t reason = 0u;
+    cache_reset_info(NULL, &reason, NULL);
+    return reason;
+}
+
+void chip_reset_diag12(uint32_t out[CHIP_RESET_DIAG_WORDS])
+{
+    cache_reset_info(NULL, NULL, out);
 }
 
 static void batmon_on(void)
@@ -106,13 +155,18 @@ uint32_t chip_flash_min_mv(void)
 // app's start-up, which already undoes what survives it (board.c: the RF core, the HF crystal). Not a system
 // reset: SysCtrlSystemReset (and HapiResetDevice) on the LaunchPad, its debugger keeping the JTAG power domain on,
 // left the ROM boot code waiting for a pin wake-up (always from a running app; 2026-10-24, test_hw_ota.py).
-static void __attribute__((noreturn)) chip_reset_internal(bool from_wdt)
+static void __attribute__((noreturn)) chip_reset_internal(bool from_wdt, uint8_t reason,
+                                                          const uint32_t d[CHIP_RESET_DIAG_WORDS])
 {
     volatile uint32_t *const icer = (volatile uint32_t *)0xE000E180, *const icpr = (volatile uint32_t *)0xE000E280;
     uintptr_t zero;
     uint32_t ipsr;
     __asm__ volatile("cpsid i\n\tmrs %0, ipsr" : "=r"(ipsr));
-    *(volatile uint32_t *)WDT_COOKIE_ADDR = from_wdt ? WDT_COOKIE_MAGIC : 0u;
+    *(volatile uint32_t *)WDT_COOKIE_ADDR = from_wdt ? WDT_COOKIE_MAGIC : (RST_COOKIE_PREFIX | (uint32_t)reason);
+    volatile uint32_t *diag = (volatile uint32_t *)RST_DIAG_ADDR;
+    for (int i = 0; i < CHIP_RESET_DIAG_WORDS; i++) {
+        diag[i] = d ? d[i] : 0u;
+    }
     for (int i = 0; i < 2; i++) {
         icer[i] = 0xFFFFFFFFu, icpr[i] = 0xFFFFFFFFu;  // every interrupt off, none pending
     }
@@ -142,9 +196,19 @@ static void __attribute__((noreturn)) chip_reset_internal(bool from_wdt)
     }
 }
 
+void chip_reset_with_diag12(uint8_t reason, const uint32_t d[CHIP_RESET_DIAG_WORDS])
+{
+    chip_reset_internal(false, reason, d);
+}
+
+void chip_reset_with_reason(uint8_t reason)
+{
+    chip_reset_internal(false, reason, NULL);
+}
+
 void chip_reset(void)
 {
-    chip_reset_internal(false);
+    chip_reset_internal(false, CHIP_RESET_REASON_SW, NULL);
 }
 
 // If JTAG_PD was latched on (by OpenOCD/UniFlash without power-cycling, or by TCK pad noise in the field),
@@ -179,7 +243,7 @@ static void wdt_nmi_isr(void)
         (void)WatchdogIntStatus();
         WatchdogLock();
     }
-    chip_reset_internal(true);
+    chip_reset_internal(true, CHIP_RESET_REASON_WDT, NULL);
 }
 
 void chip_watchdog_start(uint32_t timeout_ms)

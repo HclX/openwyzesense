@@ -136,8 +136,17 @@ void gateway_app_init(gateway_app_t *a)
     // behind its host's back (the watchdog, the radio recovery, #85) fixes its clock without a new handshake
     a->gw.time_req_armed = true;
     a->gw.next_time_req_ms = a->gw.now_ms + 300;
-    uint8_t boot_p[3] = {OWS_SUB_GW_BOOT, chip_reset_source(), a->radio_ok ? 1u : 0u};
-    uint8_t pkt[16];
+    uint32_t rdiag[CHIP_RESET_DIAG_WORDS];
+    chip_reset_diag12(rdiag);
+    uint8_t boot_p[4 + CHIP_RESET_DIAG_WORDS * 4];  // 52 B (<= 56 B CH554 single-report USB-HID limit)
+    boot_p[0] = OWS_SUB_GW_BOOT;
+    boot_p[1] = chip_reset_source();
+    boot_p[2] = a->radio_ok ? 1u : 0u;
+    boot_p[3] = chip_reset_reason();
+    for (size_t i = 0; i < CHIP_RESET_DIAG_WORDS; i++) {
+        ows_put_le32(boot_p + 4 + i * 4, rdiag[i]);
+    }
+    uint8_t pkt[64];
     size_t n = host_build(pkt, HOST_OWS_RSP, boot_p, sizeof boot_p, true);
     if (n) {
         uart_write(pkt, n);
@@ -161,7 +170,7 @@ uint32_t gateway_app_step(gateway_app_t *a)
     if (a->radio_ok && (int32_t)(now - a->radio_check_ms) >= 0) {
         a->radio_check_ms = now + RADIO_CHECK_MS;
         if (!radio_rx_check()) {
-            chip_reset();  // a frozen radio core (#85): the restart resets it (board.c)
+            chip_reset_with_reason(CHIP_RESET_REASON_RX_CHECK);  // a frozen radio core (#85): restart resets it
         }
     }
     bool got_rf = false;
