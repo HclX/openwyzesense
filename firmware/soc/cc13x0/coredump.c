@@ -66,6 +66,11 @@ static bool slot_is_erased(void)
     return true;
 }
 
+bool coredump_is_erased(void)
+{
+    return slot_is_erased();
+}
+
 bool coredump_present(coredump_hdr_t *out)
 {
     const coredump_hdr_t *h = (const coredump_hdr_t *)CD_FLASH_ADDR;

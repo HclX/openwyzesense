@@ -75,8 +75,18 @@ typedef struct __attribute__((packed)) {
 // Checked in C11/C17 firmware and host builds.
 _Static_assert(sizeof(coredump_hdr_t) == COREDUMP_HDR_LEN, "coredump_hdr_t must be 160 bytes");
 
+// Info state reported in rsp[2] of COREDUMP_OP_INFO.
+enum {
+    COREDUMP_INFO_EMPTY = 0,    // region is erased (all 0xFF), ready to capture a crash
+    COREDUMP_INFO_PRESENT = 1,  // valid coredump header present (magic == COREDUMP_MAGIC)
+    COREDUMP_INFO_DIRTY = 2,    // non-0xFF without valid magic (e.g. leftover stock flash or partial write)
+};
+
 // Read-only metadata check (0 flash writes). Returns true if a valid header is stored.
 bool coredump_present(coredump_hdr_t *out);
+
+// Read-only check (0 flash writes). Returns true if the entire coredump range is erased (all 0xFF).
+bool coredump_is_erased(void);
 
 // Copies up to `len` bytes starting at `offset` (0..COREDUMP_TOTAL_LEN). Returns bytes copied (0 if empty/out of range).
 size_t coredump_read(uint32_t offset, uint8_t *out, size_t len);

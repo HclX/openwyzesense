@@ -102,11 +102,11 @@ static void handle_coredump_cmd(const uint8_t *p, uint16_t len, uint32_t now_ms)
     if (op == COREDUMP_OP_INFO) {
         coredump_hdr_t h;
         if (!coredump_present(&h)) {
-            rsp[2] = 0u;
+            rsp[2] = coredump_is_erased() ? COREDUMP_INFO_EMPTY : COREDUMP_INFO_DIRTY;
             send_coredump_rsp(rsp, 3);
             return;
         }
-        rsp[2] = 1u;
+        rsp[2] = COREDUMP_INFO_PRESENT;
         rsp[3] = h.version;
         rsp[4] = h.reason;
         rsp[5] = h.reset_source;
