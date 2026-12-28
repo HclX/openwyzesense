@@ -36,7 +36,9 @@ static volatile bool rx_ended;  // the receive command has ended (stopped, abort
 static bool rx_aborted;         // rx_stop_ended() escalated to hard CMD_ABORT: RF core needs full reopen (#104)
 static volatile bool rf_error;  // RF driver reported RF_EventError (e.g. ERROR_SYNTH_PROG): reopen on next check
 static uint32_t tx_stuck;       // transmits the radio core never finished (#85), since the start
-static bool rf_power_mgmt_off;  // RF_PowerConstraintDisallow held on always-on boards (#231)
+#ifdef OWS_RADIO_KEEP_AWAKE
+static bool rf_power_mgmt_off;  // RF_PowerConstraintDisallow held on always-on gateways (#231)
+#endif
 static uint32_t last_rx_total;  // nRxOk + nRxNok at the last radio_rx_check()
 static uint8_t quiet_checks;    // consecutive radio_rx_check() calls with zero RX activity
 static bool reopen_failed;      // last radio_reopen() left rf == NULL; rate-limit retries
@@ -142,6 +144,7 @@ static void radio_close(void)
     if (!rf) {
         return;
     }
+#ifdef OWS_RADIO_KEEP_AWAKE
     if (rf_power_mgmt_off) {
         // Release RF_PowerConstraintDisallow before RF_close(), otherwise RF_ratReleaseChannels() blocks
         // power-down and RF_close() waits forever on semSync.
@@ -149,6 +152,7 @@ static void radio_close(void)
         (void)RF_control(rf, RF_CTRL_SET_POWER_MGMT, &enable);
         rf_power_mgmt_off = false;
     }
+#endif
     RF_close(rf);
     rf = NULL;
 }
@@ -172,18 +176,16 @@ bool radio_init(void)
     if (!rf) {
         return false;
     }
+#ifdef OWS_RADIO_KEEP_AWAKE
     // Always sync RAT to RTC on every RF core power-down: TI's RF_corePowerDown() truncates AON_RTC to 32-bit
     // SUBSEC (1.0 s wrap) and skips CMD_SYNC_STOP_RAT when frac(T_active) < 10.24 ms (#231). On Wyze dongles
     // running uncalibrated RCOSC_LF (~-4.6%), skipping it leaves rat0 stale by > 400 ms after ~9 s active.
+    // Also keep RFCORE powered so TRIG_ABSTIME (gap_us=33500) keeps RF_getCurrentTime() on hardware 4 MHz RAT.
     uint32_t zero = 0u;
     (void)RF_control(rf, RF_CTRL_SET_RAT_RTC_ERR_TOL_VAL, &zero);
-    if (!board_battery()) {
-        // Always-on gateways never sleep between frames: keep RFCORE powered so a TRIG_ABSTIME reply
-        // (gap_us=33500) does not trigger a ~3.2 ms power-down / cold-boot or switch RF_getCurrentTime()
-        // onto AON_RTC (#231).
-        (void)RF_control(rf, RF_CTRL_SET_POWER_MGMT, &zero);
-        rf_power_mgmt_off = true;
-    }
+    (void)RF_control(rf, RF_CTRL_SET_POWER_MGMT, &zero);
+    rf_power_mgmt_off = true;
+#endif
     if (!fs_run_ok()) {
         radio_close();
         return false;
