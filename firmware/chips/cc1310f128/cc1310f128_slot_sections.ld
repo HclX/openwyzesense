@@ -42,7 +42,7 @@ SECTIONS
 
         *radio.c.obj(.text* .rodata*)
         *sensor_cmd.c.obj(.text* .rodata*)
-        *sensor_ota.c.obj(.text.sensor_app_ota_open_window .text.sensor_app_ota_close_window .text.sensor_app_get_ows_info .text.sensor_app_ota_check)
+        *sensor_ota.c.obj(.text.sensor_app_ota_open_window .text.sensor_app_ota_close_window .text.sensor_app_ota_check)
 
         KEEP(*(.init))
         KEEP(*(.fini))
@@ -145,7 +145,7 @@ SECTIONS
         *libows_common.a:sensor_ota.c.obj(.text.sensor_ota_request .text.sensor_ota_send_done .text.sensor_ota_finish)
         *libows_common.a:sensor_ota.c.obj(.text.sensor_ota_ended .text.sensor_ota_no_block)
         *libows_common.a:sensor_ota.c.obj(.text.sensor_ota_offered .text.sensor_ota_block)
-        *sensor_ota.c.obj(.text.sensor_app_ota_offer .text.sensor_app_ota_write)
+        *sensor_ota.c.obj(.text.sensor_app_ota_offer .text.sensor_app_ota_write .text.sensor_app_get_ows_info)
         *sensor_inputs.c.obj(.text.sensor_app_sync_leak_fields .text.sensor_app_sync_probe_input)
         *sensor_inputs.c.obj(.text.sensor_app_apply_event_cfg .text.sensor_app_update_event_power)
         *sensor_inputs.c.obj(.text.sensor_app_pulse_can_sleep .text.sensor_app_pulse_prepare .text.sensor_app_pulse_finish)
