@@ -6,6 +6,9 @@
 
 #include "board.h"
 #include "chip.h"
+#ifdef OWS_COREDUMP
+#include "coredump.h"
+#endif
 #include "phy_settings.h"
 // clang-format off: a TI include path, not a division
 #include DeviceFamily_constructPath(driverlib/rf_common_cmd.h)
@@ -132,7 +135,11 @@ static bool fs_run_ok(void)
         while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 20u) {
         }
         if (*status < 0x0400) {
+#ifdef OWS_COREDUMP
+            coredump_save_and_reset(COREDUMP_REASON_FS_STUCK, NULL);
+#else
             chip_reset();  // wedged CPE ignored abort: RF_pendCmd / RF_close would hang forever
+#endif
         }
     }
     return (RF_pendCmd(rf, h, RF_EventLastCmdDone) & RF_EventLastCmdDone) &&
@@ -282,7 +289,11 @@ void radio_rx_stop(void)
     if (!rx_stop_ended()) {
         // A wedged RX command ignored even hard CMD_ABORT (nSeqPost != nSeqDone), so RF_close() would hang
         // forever in RF_pendCmd(WAIT_FOREVER) with RFCORE drawing ~6 mA: restart via boot selector instead.
+#ifdef OWS_COREDUMP
+        coredump_save_and_reset(COREDUMP_REASON_RX_STOP_RX, NULL);
+#else
         chip_reset();
+#endif
     }
     if (rx_aborted || rf_error) {
         // Close the RF handle so PRCM_DOMAIN_RFCORE powers off immediately (0 uA in standby) without running
@@ -392,7 +403,11 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
     phy_cmd_tx.pPkt = tx_buf;
     rx_wanted = false;
     if (!rx_stop_ended()) {  // the receiver: stopped for the frame, on again after it
-        chip_reset();        // wedged CPE ignored CMD_ABORT: RF_close() would hang in RF_pendCmd
+#ifdef OWS_COREDUMP
+        coredump_save_and_reset(COREDUMP_REASON_RX_STOP_TX, NULL);
+#else
+        chip_reset();  // wedged CPE ignored CMD_ABORT: RF_close() would hang in RF_pendCmd
+#endif
     }
     if (gap_us) {
         last_start += gap_us * 4;
@@ -452,7 +467,11 @@ bool radio_tx(const uint8_t *frame, size_t len, uint32_t gap_us)
             while (*status < 0x0400 && (uint32_t)(clock_now_ms() - t0) <= 20u) {
             }
             if (*status < 0x0400) {
+#ifdef OWS_COREDUMP
+                coredump_save_and_reset(COREDUMP_REASON_TX_STUCK, NULL);
+#else
                 chip_reset();
+#endif
             }
         }
         ok = RF_pendCmd(rf, h, RF_EventLastCmdDone) & RF_EventLastCmdDone;  // the command has ended: no wait
