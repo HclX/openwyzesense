@@ -2,8 +2,8 @@
 // messages (seclink.h): first byte APP_OURS (0x4F), then the sub-ID below in place of a type byte (they were C0-C3,
 // which collide with the stock gateway's 0xC0 command), sealed in an SL_FRAME when the link is secured. Our gateway
 // offers an update only with GW_FLAG_OTA on and only to the sensor(s) its host stages (up to GW_MAX_OTA_TARGETS MACs
-// or wildcard "********"). A sensor takes a sealed offer at any time (it can only come from its own gateway: #28),
-// an unsealed one only in the window opened by a short press of its button.
+// or wildcard "********"). A sensor takes a sealed offer at any time (it can only come from its own gateway: #28);
+// see #107 for unsecured offer gating.
 //
 //   offer   gateway -> sensor  4F 10, board ID, version, then size and CRC-32 of the slot-A build, of the slot-B build
 //                              (4 bytes each; as in each build's slot header)[, caps (1: OTA_CAP_*)]

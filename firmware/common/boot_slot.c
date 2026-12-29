@@ -92,9 +92,15 @@ int boot_choose(const boot_flash_t *f, uint32_t board_id)
 {
     int slot = newer(f, boot_slot_ok(f, 0, board_id), boot_slot_ok(f, 1, board_id));
     // Last resort: an intact image that used up its attempts (e.g. one installed by wire on a sensor never
-    // paired, so never confirmed) beats none at all.
+    // paired, so never confirmed) beats none at all. Prefer a confirmed image, else the older one (#19).
     if (slot < 0) {
-        slot = newer(f, slot_intact(f, 0, board_id), slot_intact(f, 1, board_id));
+        bool i0 = slot_intact(f, 0, board_id), i1 = slot_intact(f, 1, board_id);
+        bool c0 = i0 && header(f, 0)->confirmed == 0, c1 = i1 && header(f, 1)->confirmed == 0;
+        if (c0 != c1) {
+            slot = c0 ? 0 : 1;
+        } else {
+            slot = i0 && i1 ? (header(f, 0)->version <= header(f, 1)->version ? 0 : 1) : i0 ? 0 : i1 ? 1 : -1;
+        }
     }
     return slot;
 }

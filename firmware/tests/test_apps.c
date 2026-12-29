@@ -1455,6 +1455,8 @@ static void test_ota_cross_slot_reloc(void)
     CHECK(sn->flash_erases - erases_v12 == 4);  // Pages 0..3 erased once each; failed Pass 0 on 2 & 3 never erased!
     run(500);
     CHECK(sn->slot == 0 && running_version() == 12 && slot_holds(0, img_new[0], host_ota.len[0]));
+    run(61000);  // confirm v12 in Slot A before starting v13 (#19: unconfirmed images refuse OTA offers)
+    CHECK(header_of(sn->flash + SLOT_A_BASE)->confirmed == 0);
 
     // 3. Corrupt bitmap on Page 1 + battery deferral right after Page 0 -> resume at 0x80000080 ("resume at 4096")
     n_got = sn_len = 0;
@@ -1485,6 +1487,8 @@ static void test_ota_cross_slot_reloc(void)
     CHECK(sn->flash_erases - erases_v13 == 4);                     // 1 earlier (Page 0) + 3 now (Pages 1..3) = 4 total
     run(500);
     CHECK(sn->slot == 1 && running_version() == 13 && slot_holds(1, img_new[1], host_ota.len[1]));
+    run(61000);  // confirm v13 in Slot B before starting v14 (#19)
+    CHECK(header_of(sn->flash + SLOT_B_BASE)->confirmed == 0);
 
     // 4. Legacy 32-byte V1 offer (caps = 0) never requests virtual 0x80000000+ relocation offsets
     n_got = sn_len = 0;
@@ -1676,6 +1680,8 @@ static void test_ota_unified_delta(void)
     CHECK(sn->flash_erases - erases_v16 == 4);
     run(500);
     CHECK(sn->slot == 0 && running_version() == 16 && slot_holds(0, img_new[0], host_ota.len[0]));
+    run(61000);  // confirm v16 in Slot A before starting v17 (#19)
+    CHECK(header_of(sn->flash + SLOT_A_BASE)->confirmed == 0);
 
     // 3. Mid-stream battery deferral + stateless skip-resume across MODE_PATCH + selective MODE_RAW fallback:
     //    Page 1 = PATCH, Page 2 = PATCH, Page 3 = RAW. Defer as soon as Page 1 completes in flash (before Page 2
@@ -2772,6 +2778,7 @@ static void test_ota_multi_sensor_and_wildcard(void)
     CHECK(sn->slot == 1 && header_of(sn->flash + SLOT_B_BASE)->version == 11);
     CHECK(sn2->slot == 1 && header_of(sn2->flash + SLOT_B_BASE)->version == 11);
     CHECK(!gw_app.gw.ota.staged);
+    run(61000);  // confirm v11 on both sensors before starting v12 (#19)
 
     // 2. Wildcard "********" wave to v12 (Slot A): even if sn2 is still finishing post-reboot polls (refusing with
     // "no window" before its button is pressed), pressing sn2's button sends A1 check-in and updates both to v12!

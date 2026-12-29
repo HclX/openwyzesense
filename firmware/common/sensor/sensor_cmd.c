@@ -178,6 +178,9 @@ static uint8_t handle_set_network(sensor_t *s, const uint8_t *arg, uint8_t len, 
     return OWS_CMD_OK;
 }
 
+// Wireless retry dedup window: long enough for retries, short enough that a restarted host reusing seq runs again (#118).
+#define OWS_CMD_DEDUP_MS 60000u
+
 bool sensor_handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, bool sealed, uint32_t now)
 {
     if (n < 5 || s->state != SENSOR_JOINED || s->ota.active) {
@@ -190,8 +193,10 @@ bool sensor_handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, bool sealed
     if (len > OWS_CMD_MAX_DATA || (size_t)(5 + len) > n) {
         return false;
     }
-    // Wireless retry dedup: do not re-execute the same (seq, op) twice; resend its cached result.
-    if (!s->cmd.has_last || s->cmd.last_seq != seq || s->cmd.last_op != op) {
+    // Wireless retry dedup: do not re-execute the same (seq, op) twice within OWS_CMD_DEDUP_MS; resend its cached result.
+    bool dup = s->cmd.has_last && s->cmd.last_seq == seq && s->cmd.last_op == op &&
+               (uint32_t)(now - s->cmd.last_ms) < OWS_CMD_DEDUP_MS;
+    if (!dup) {
         uint8_t out[OWS_CMD_ACK_MAX_DATA] = {0};
         uint8_t out_len = 0;
         bool after_ack = false;
@@ -223,6 +228,7 @@ bool sensor_handle_ows_cmd(sensor_t *s, const uint8_t *pt, size_t n, bool sealed
         s->cmd.last_status = st;
         s->cmd.last_len = out_len;
         s->cmd.after_ack = after_ack;
+        s->cmd.last_ms = now;
         if (out_len) {
             memcpy(s->cmd.last_data, out, out_len);
         }

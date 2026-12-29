@@ -296,6 +296,8 @@ uint8_t sensor_app_ota_offer(void *ctx, sensor_ota_offer_t *o)
     const char *why = NULL;
     if (slot < 0) {
         why = OTA_WHY("not a slot image");
+    } else if (!a->confirmed) {
+        why = OTA_WHY("unconfirmed");
     } else if (sensor_is_secured(&a->sensor) && !o->sealed) {
         why = OTA_WHY("unsealed offer");
     } else if (o->board_id != boot_board()) {
