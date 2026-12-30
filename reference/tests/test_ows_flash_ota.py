@@ -82,7 +82,9 @@ def free_port():
 
 def test_ows_flash_updates_a_sensor_over_the_air(tmp_path):
     air = str(free_port())
-    a5, a6, b6 = slot(0, 5), slot(0, 6), slot(1, 6)
+    a5, a6, b6 = bytearray(slot(0, 5)), slot(0, 6), slot(1, 6)
+    struct.pack_into('<I', a5, 0x40, 0)  # pre-installed slot A is confirmed (#19: unconfirmed images refuse OTA offers)
+    a5 = bytes(a5)
     for name, img in (('a5', a5), ('a6', a6), ('b6', b6)):
         (tmp_path / f'{name}.img').write_bytes(img)
     with open(tmp_path / 'stderr.log', 'ab') as log:

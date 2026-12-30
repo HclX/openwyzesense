@@ -197,11 +197,13 @@ static void init_gateway(gateway_app_t *a)
     a->gw.build_info_len = sizeof build_info;
     // the network and sensor table from the NV page (our format: docs/design/nv-format.md; a stock dongle's is carried over
     // by tools/nv_json.py or tools/gwsync.py); else ours, saved there.
-    // A build-time identity (OWS_PAN) wins over the page.
+    // A build-time identity (OWS_PAN) wins over the page in RAM without rewriting NV on every boot (#23).
     bool have = nv_page_open(&a->nv) && gw_load(&a->gw, &a->nv);
-    if (!have || OWS_PAN) {
+    if (!have) {
         a->gw.pan = pan, a->gw.short_addr = addr, a->gw.ext = ieee;
         gw_save_network(&a->gw);
+    } else if (OWS_PAN) {
+        a->gw.pan = pan, a->gw.short_addr = addr, a->gw.ext = ieee;
     }
 }
 

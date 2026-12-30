@@ -171,6 +171,25 @@ int main(void)
     flash[SLOT_A_BASE + SLOT_IMAGE_OFFSET] ^= 0x80;
     CHECK(boot() == -1);
 
+    // last resort with both slots intact and out of attempts (#19): prefer confirmed over newer unconfirmed
+    erase();
+    install(0, 1, board, 30000, true);
+    install(1, 2, board, 30000, false);
+    for (int i = 0; i < SLOT_ATTEMPTS; i++) {
+        boot_take_attempt(&f, 1);
+    }
+    boot_take_attempt(&f, 0);  // confirmed slot keeps running
+    CHECK(boot_choose(&f, board) == 0);
+    // both unconfirmed and out of attempts: prefer older (slot A, v1) over failing newer (slot B, v2)
+    erase();
+    install(0, 1, board, 30000, false);
+    install(1, 2, board, 30000, false);
+    for (int i = 0; i < SLOT_ATTEMPTS; i++) {
+        boot_take_attempt(&f, 0);
+        boot_take_attempt(&f, 1);
+    }
+    CHECK(boot_choose(&f, board) == 0);
+
     // an OTA update written into B in 96-byte blocks: each page erased once, as the data reaches it
     erase();
     install(0, 1, board, 30000, true);
