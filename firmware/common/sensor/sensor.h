@@ -159,7 +159,6 @@ typedef struct {
         bool has_last;
         bool after_ack;
         uint8_t last_seq, last_op, last_status, last_len;
-        uint32_t last_ms;
         uint8_t last_data[OWS_CMD_ACK_MAX_DATA];
     } cmd;
     struct {           // rollback-protected cross-PAN migration (OWS_CMD_SET_NETWORK 0x08)
