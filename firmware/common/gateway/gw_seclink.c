@@ -365,11 +365,15 @@ void gw_secure_frame(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, u
         }
         return;
     }
-    if (!sl_open(x->key, SL_UP, pt, n, inner, &len, &ctr) || ctr <= x->rx_ctr || !len ||
+    if (!sl_open(x->key, SL_UP, pt, n, inner, &len, &ctr) || !len ||
         (inner[0] == APP_OURS && (len < 2 || inner[1] <= SL_RESYNC))) {
         sat_add_u16(&gw->diag.sl_frame_bad_open, 1);
         gw_diag_emit(gw, GW_DIAG_SL_FRAME_ERR, GW_DIAG_FRAME_BAD_OPEN, src, s, seq, rssi, 0);
-        return;  // forged, another session's, a replay, or the link's own messages nested (only OTA ones are carried)
+        return;  // forged, another session's, or the link's own messages nested (only OTA ones are carried)
+    }
+    if (ctr <= x->rx_ctr) {
+        gw_diag_emit(gw, GW_DIAG_SL_FRAME_ERR, GW_DIAG_FRAME_REPLAY, src, s, seq, rssi, 0);
+        return;  // duplicate / replay (typically a resend after a lost ACK)
     }
     if (s && x->rx_ctr > 0 && ctr > x->rx_ctr + 1u) {
         uint32_t missing = ctr - x->rx_ctr - 1u;

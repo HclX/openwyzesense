@@ -2010,6 +2010,22 @@ static void test_seclink_diag(void)
     gw_tick(&gw, 50000 + GW_SESSION_CONFIRM_MS + 100);
     CHECK(gw.diag.sl_session_exhausted == 0);
 
+    // Replayed authenticated SL_FRAME (ctr == 1 again) emits GW_DIAG_FRAME_REPLAY without counting as bad_open.
+    slen = sl_seal(sess_key, SL_UP, 1, inner, sizeof inner, sealed);
+    h0 = n_host;
+    sensor_says(&gw, addr, 13, sealed, slen);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_FRAME_ERR, GW_DIAG_FRAME_REPLAY, NULL) == 1);
+    CHECK(gw.diag.sl_frame_bad_open == 0);
+
+    // Corrupted tag emits GW_DIAG_FRAME_BAD_OPEN and increments sl_frame_bad_open.
+    uint8_t bad_sealed[APP_MAX_PAYLOAD];
+    memcpy(bad_sealed, sealed, slen);
+    bad_sealed[slen - 1] ^= 0x55;
+    h0 = n_host;
+    sensor_says(&gw, addr, 13, bad_sealed, slen);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_FRAME_ERR, GW_DIAG_FRAME_BAD_OPEN, NULL) == 1);
+    CHECK(gw.diag.sl_frame_bad_open == 1);
+
     // Truly unconfirmed after 3 sends: exhausted fires once GW_SESSION_CONFIRM_MS elapses.
     sensor_says(&gw, addr, 14, hello, sizeof hello);
     send_data_req(&gw, addr, 15);
