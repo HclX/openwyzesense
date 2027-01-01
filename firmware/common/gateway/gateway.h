@@ -110,6 +110,7 @@ enum {
 enum {
     GW_DIAG_FRAME_NO_SESSION = 0,
     GW_DIAG_FRAME_BAD_OPEN = 1,
+    GW_DIAG_FRAME_REPLAY = 2,
 };
 #define GW_DEDUP_ENTRIES      8
 #define GW_JOIN_SENDS         3      // a frame of the pairing, while the sensor polls again instead of going on
