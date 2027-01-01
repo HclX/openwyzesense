@@ -71,12 +71,20 @@ bool gw_seen_lately(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n);
 // Secured link sessions & authenticated framing (gw_seclink.c)
 gw_session_t *gw_session_of(gateway_t *gw, uint16_t short_addr);
 void gw_drop_session(gateway_t *gw, uint16_t short_addr);
-void gw_queue_ours(gateway_t *gw, uint16_t dst, const uint8_t *msg, size_t n);
-void gw_secure_hello(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n);
-void gw_secure_frame(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi);
+bool gw_queue_ours(gateway_t *gw, uint16_t dst, const uint8_t *msg, size_t n);
+bool gw_pending_is_session(const gw_pending_t *p);
+void gw_clear_session_pending(gateway_t *gw, uint16_t dst);
+void gw_secure_hello(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, uint8_t seq, int8_t rssi);
+void gw_secure_frame(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, uint8_t seq, int8_t rssi);
 void gw_send_app_fp(gateway_t *gw, uint16_t dst, const uint8_t *pt, size_t n, bool frame_pending);
 void gw_send_app(gateway_t *gw, uint16_t dst, const uint8_t *pt, size_t n);
 bool gw_heard(gateway_t *gw, uint16_t src, const uint8_t mac[8], bool authed);
+void gw_diag_emit(gateway_t *gw, uint8_t kind, uint8_t reason, uint16_t src, const gw_sensor_t *s, uint8_t seq,
+                  int8_t rssi, uint8_t extra);
+gw_sensor_t *gw_diag_sensor_by_short(gateway_t *gw, uint16_t short_addr);
+bool gw_diag_note_mac_seq(gateway_t *gw, uint16_t src, uint8_t seq, int8_t rssi, uint8_t *out_kind, uint8_t *out_delta);
+void gw_diag_flush(gateway_t *gw, uint32_t now_ms);
+void gw_diag_command(gateway_t *gw, const uint8_t *sub, size_t sub_len);
 
 // OTA wave & block staging (gw_ota.c)
 void gw_ota_clear_active(gateway_t *gw);
@@ -99,4 +107,4 @@ void gw_send_beacon(gateway_t *gw);
 void gw_send_data_fp(gateway_t *gw, uint16_t dst, const uint8_t *pt, size_t n, bool more);
 void gw_send_data(gateway_t *gw, uint16_t dst, const uint8_t *pt, size_t n);
 bool gw_has_downlink(gateway_t *gw, uint16_t src);
-void gw_handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi, bool authed);
+void gw_handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, uint8_t seq, int8_t rssi, bool authed);

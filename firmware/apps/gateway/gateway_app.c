@@ -35,6 +35,57 @@
 // Debug builds only (not a stock command): a MAC frame (no FCS) handed to the gateway as if received, to make
 // it transmit on demand. Payload: rssi (int8, dBm), frame.
 #define HOST_DEBUG_INJECT 0x43F0
+// Debug builds only: drop the next `count` frames for bench weak-link testing (#237), under HOST_OWS_CMD (0x53F0)
+// sub-command OWS_SUB_DEBUG_DROP (0xF1) so the CH554 USB-HID bridge forwards it reliably.
+// Payload: [0xF1[, kind(1), count(1)]] where kind: 0=off, 1=TX SL_SESSION, 2=TX ACK(FP=1), 3=RX SL_HELLO,
+//          4=RX SL_FRAME.
+// Reply:   0x53F1 [0xF1, kind(1), left(1)].
+
+#if OWS_DEBUG
+#include "mac154.h"
+#include "seclink.h"
+#include "wyze_app.h"
+
+static uint8_t dbg_drop_kind;
+static uint8_t dbg_drop_left;
+
+static bool dbg_match_app_sub(const uint8_t *frame, size_t len, uint8_t sub)
+{
+    mac_frame_t m;
+    if (!mac_parse(frame, len, &m) || m.type != MAC_DATA || m.payload_len < 16 || m.payload_len % 16) {
+        return false;
+    }
+    uint8_t pt[16];
+    aes128_ecb_decrypt(app_key, m.payload, pt, 16);
+    return pt[0] == APP_OURS && pt[1] == sub;
+}
+
+static bool dbg_should_drop_tx(const uint8_t *frame, size_t len)
+{
+    if (!dbg_drop_left) {
+        return false;
+    }
+    bool hit = (dbg_drop_kind == 1 && dbg_match_app_sub(frame, len, SL_SESSION)) ||
+               (dbg_drop_kind == 2 && len == 3 && (frame[0] & 7u) == MAC_ACK && (frame[0] & (1u << 4)));
+    if (hit) {
+        dbg_drop_left--;
+    }
+    return hit;
+}
+
+static bool dbg_should_drop_rx(const uint8_t *frame, size_t len)
+{
+    if (!dbg_drop_left) {
+        return false;
+    }
+    bool hit = (dbg_drop_kind == 3 && dbg_match_app_sub(frame, len, SL_HELLO)) ||
+               (dbg_drop_kind == 4 && dbg_match_app_sub(frame, len, SL_FRAME));
+    if (hit) {
+        dbg_drop_left--;
+    }
+    return hit;
+}
+#endif
 
 // A mains-powered gateway: frames and host bytes wake it; this is only for gw_tick's own timers
 #define TICK_MS          10
@@ -49,6 +100,11 @@ static void radio_send(void *ctx, const uint8_t *frame, size_t len, uint32_t gap
     (void)a, (void)frame, (void)len, (void)gap_us;
 #else
     if (a->radio_ok) {
+#if OWS_DEBUG
+        if (dbg_should_drop_tx(frame, len)) {
+            return;
+        }
+#endif
         radio_tx(frame, len, gap_us);
     }
 #endif
@@ -210,6 +266,10 @@ static void init_gateway(gateway_app_t *a)
 void gateway_app_init(gateway_app_t *a)
 {
     memset(a, 0, sizeof *a);
+#if OWS_DEBUG
+    dbg_drop_kind = 0;
+    dbg_drop_left = 0;
+#endif
 #ifdef OWS_COREDUMP
     coredump_init();
 #endif
@@ -257,6 +317,12 @@ uint32_t gateway_app_step(gateway_app_t *a)
     }
     bool got_rf = false;
     while (a->radio_ok && radio_poll(&f)) {
+#if OWS_DEBUG
+        if (dbg_should_drop_rx(f.frame, f.len)) {
+            got_rf = true;
+            continue;
+        }
+#endif
         gw_rx(&a->gw, f.frame, f.len, f.rssi);
         got_rf = true;
     }
@@ -272,6 +338,26 @@ uint32_t gateway_app_step(gateway_app_t *a)
             gw_rx(&a->gw, frame, n, rssi);
             continue;
         }
+#if OWS_DEBUG
+        if (pkt.cmd == HOST_OWS_CMD && pkt.len >= 1 && pkt.payload[0] == OWS_SUB_DEBUG_DROP) {
+            uint8_t ack[8];
+            size_t ack_n = host_build_ack(ack, HOST_OWS_CMD, true);
+            if (ack_n) {
+                uart_write(ack, ack_n);
+            }
+            if (pkt.len >= 3) {
+                dbg_drop_kind = pkt.payload[1];
+                dbg_drop_left = dbg_drop_kind ? pkt.payload[2] : 0;
+            }
+            uint8_t rsp[3] = {OWS_SUB_DEBUG_DROP, dbg_drop_kind, dbg_drop_left};
+            uint8_t out[16];
+            size_t rsp_n = host_build(out, HOST_OWS_RSP, rsp, sizeof rsp, true);
+            if (rsp_n) {
+                uart_write(out, rsp_n);
+            }
+            continue;
+        }
+#endif
 #ifdef OWS_COREDUMP
         if (pkt.cmd == HOST_OWS_CMD && pkt.len >= 1 && pkt.payload[0] == OWS_SUB_COREDUMP) {
             handle_coredump_cmd(pkt.payload, pkt.len, now);

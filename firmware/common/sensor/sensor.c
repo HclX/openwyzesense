@@ -27,7 +27,7 @@
 #define WAIT_FRAME_MS   500u  // after an ACK with frame-pending
 #define JOIN_POLLS      10u
 #define POLLS_MAX       16u     // polls in a row on frame-pending: a gateway that always sets it must not keep us awake
-#define HELLO_POLLS     2u      // gw_secure_hello queues SL_SESSION synchronously on-chip in < 1 ms
+#define HELLO_POLLS     3u      // matches GW_HELLO_SENDS so weak links retry SL_SESSION before backing off (#237)
 #define JOIN_TIMEOUT_MS 30000u  // overall ceiling on SCANNING..HANDSHAKE so a join can never wedge
 #define HEARTBEAT_V1_MS (240u * 60 * 1000)  // A1 every 4 h: v1 motion (7 days of the house dongle's log)
 #define HEARTBEAT_MS    (120u * 60 * 1000)  // every 2 h: leak, climate, v2 motion
@@ -484,6 +484,12 @@ static void on_ack_data_req(sensor_t *s, const mac_frame_t *m, uint32_t now)
     } else if (s->state == SENSOR_HANDSHAKE && s->step == ACT_PRE_A3) {
         sensor_schedule(s, ACT_A3, now + A3_MS);
     } else if (s->polls_left) {
+        if (s->sl.hello_sent && !s->ota.active) {
+            // Gateway queues SL_SESSION synchronously before answering DATA_REQ: FP=0 means it has none
+            // (no net_key, bad tag, or unpaired), so avoid burning extra DATA_REQ polls during outages.
+            sensor_sl_failed(s, now);
+            return;
+        }
         uint8_t next_poll = s->state == SENSOR_ASSOCIATING ? ACT_POLL_EXT : ACT_POLL;
         uint32_t gap = s->ota.active ? SENSOR_OTA_POLL_GAP_MS : POLL_MS;
         sensor_schedule(s, next_poll, now + gap);

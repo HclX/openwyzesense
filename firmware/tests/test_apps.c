@@ -287,8 +287,8 @@ static void handshake(void)
     r = call(HOST_FINISH_AUTH, "\xff", 1);
     CHECK(r && r->n == 0);
     CHECK(wait_host(HOST_TIME_SYNC_REQ, 1000) != NULL);  // the dongle asks for the time right away
-    r = ows_call(OWS_SUB_FLAGS, NULL, 0);                // our feature flags (R3): all off after a reset
-    CHECK(r && r->n == 9 && r->p[0] == OWS_SUB_FLAGS && !memcmp(r->p + 1, "\0\0\0\x08", 4) &&
+    r = ows_call(OWS_SUB_FLAGS, NULL, 0);                // our feature flags (R3): announce + diag on by default
+    CHECK(r && r->n == 9 && r->p[0] == OWS_SUB_FLAGS && !memcmp(r->p + 1, "\0\0\0\x28", 4) &&
           r->p[8] == GW_FLAGS_SUPPORTED);
 }
 
@@ -3912,6 +3912,94 @@ static void test_secure_large_frame_retry(void)
     CHECK(got_dbg);
 }
 
+typedef struct {
+    size_t seen_air;
+    bool saw_hello;
+    uint8_t fails_before_hello;
+    int drop_session_left;
+    int drop_ack_fp_left;
+    int dropped_session;
+    int dropped_ack_fp;
+} sl_drop_ctx_t;
+
+static bool drop_sl_session_cb(void *arg)
+{
+    sl_drop_ctx_t *c = arg;
+    pump_host();
+    if (!c->saw_hello && sensor_app.sensor.sl.hello_sent) {
+        c->saw_hello = true;
+        c->fails_before_hello = sensor_app.sensor.sl.fails;
+    }
+    while (c->seen_air < host_n_air) {
+        const host_air_t *f = &host_air[c->seen_air % HOST_AIR_LOG];
+        c->seen_air++;
+        mac_frame_t m;
+        if (f->from != 0 || !mac_parse(f->frame, f->len, &m)) {
+            continue;
+        }
+        if (c->drop_ack_fp_left > 0 && m.type == MAC_ACK && m.pending && sensor_app.sensor.sl.hello_sent) {
+            sn->miss_frames += 2;  // drop ACK(FP=1) and the SL_SESSION that follows in the same burst
+            c->drop_ack_fp_left--;
+            c->dropped_ack_fp++;
+        } else if (c->drop_session_left > 0 && m.type == MAC_DATA && m.payload_len >= 16) {
+            uint8_t pt[APP_MAX_PAYLOAD];
+            aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+            if (pt[0] == APP_OURS && pt[1] == SL_SESSION) {
+                sn->miss_frames++;
+                c->drop_session_left--;
+                c->dropped_session++;
+            }
+        }
+    }
+    return c->saw_hello && (sensor_app.sensor.sl.session || sensor_app.sensor.sl.fails > c->fails_before_hello);
+}
+
+// Regression (#237): losing SL_SESSION (or ACK(FP=1) on DATA_REQ) during SL_HELLO on a weak link must NOT abort
+// the handshake into backoff after the first DATA_REQ.
+static void test_sl_session_loss_recovery(void)
+{
+    for (int mode = 0; mode < 2; mode++) {
+        boot_world();
+        handshake();
+        push_net_key();
+        CHECK(say("type motion", "ok", 100));
+        pair_as(false, SENSOR_MOTION_V1);
+        run(10000);
+        CHECK(sensor_app.sensor.sl.have_key && sensor_app.sensor.sl.session);
+
+        // Restart gateway to drop RAM session, keeping NV pairing and re-pushing net_key.
+        host_boot(gw);
+        handshake();
+        push_net_key();
+        run(500);
+
+        size_t pk0 = n_got;
+        sl_drop_ctx_t ctx = {
+            .seen_air = host_n_air,
+            .drop_session_left = mode == 0 ? 1 : 0,
+            .drop_ack_fp_left = mode == 1 ? 1 : 0,
+        };
+        CHECK(say("event 1", "ok", 100));
+        CHECK(host_run_until(drop_sl_session_cb, &ctx, 10000));
+        if (mode == 0) {
+            CHECK(ctx.dropped_session == 1);
+        } else {
+            CHECK(ctx.dropped_ack_fp == 1);
+        }
+        CHECK(sensor_app.sensor.sl.session);
+        CHECK(sensor_app.sensor.sl.fails == 0);
+        run(2000);
+        bool got_alarm = false;
+        for (size_t i = pk0; i < n_got; i++) {
+            if (got[i].cmd == HOST_ALARM) {
+                got_alarm = true;
+                break;
+            }
+        }
+        CHECK(got_alarm);
+    }
+}
+
 // Additional coverage for key rotation inside SL_FRAME, NO_ACK / dropped-ACK command paths,
 // remote CFG_SET for txpower/pulse, and console bat fake.
 static void test_coverage_gaps(void)
@@ -4653,6 +4741,7 @@ int main(void)
     test_ows_sensor_cfg();
     test_secure_downlink_cmd();
     test_secure_large_frame_retry();
+    test_sl_session_loss_recovery();
     test_remote_seclink_provision();
     test_remote_roaming_migration();
     test_coverage_gaps();

@@ -67,15 +67,37 @@ static uint16_t gw_announce_features(const gateway_t *gw)
 
 // Whether the gateway has ANY downlink frame ready for a joined sensor: generic pending queue,
 // staged OTA offer ready for this sensor, or queued 0x25 B0_REQ_INFO. Suppressed while src is mid-OTA transfer.
-bool gw_has_downlink(gateway_t *gw, uint16_t src)
+static bool has_downlink_ex(gateway_t *gw, uint16_t src, const gw_pending_t *skip, bool skip_sent_session)
 {
     if (gw_joining(gw, src) || gw_ota_in_transfer(gw, src)) {
         return false;
     }
-    return gw_next_pending(gw, src) != NULL || gw_ota_can_offer_now(gw, src) || gw_has_info_req(gw, src);
+    if (gw_ota_can_offer_now(gw, src) || gw_has_info_req(gw, src)) {
+        return true;
+    }
+    for (size_t i = 0; i < GW_MAX_PENDING; i++) {
+        const gw_pending_t *p = &gw->pending[i];
+        if (!p->used || p->dst != src || p == skip) {
+            continue;
+        }
+        uint32_t ttl = p->kind == PEND_DOWNLINK ? GW_DOWNLINK_MS : GW_PENDING_MS;
+        if (gw->now_ms - p->queued_ms >= ttl) {
+            continue;
+        }
+        if (skip_sent_session && p->sends && gw_pending_is_session(p)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
 }
 
-static void send_pending(gateway_t *gw, gw_pending_t *p)
+bool gw_has_downlink(gateway_t *gw, uint16_t src)
+{
+    return has_downlink_ex(gw, src, NULL, false);
+}
+
+static void send_pending(gateway_t *gw, gw_pending_t *p, uint8_t req_seq, int8_t req_rssi)
 {
     uint8_t pt[APP_MAX_PAYLOAD], f[32];
     uint8_t kind = p->kind;
@@ -87,9 +109,16 @@ static void send_pending(gateway_t *gw, gw_pending_t *p)
     memcpy(data, p->data, sizeof data);
     // The pairing goes step by step: a sensor that polls again did not get the frame (another's report was on the air),
     // so it stays until gw_join_step() or GW_JOIN_SENDS. Sent only once, one collision ended the pairing (#217).
+    // Likewise, keep SL_SESSION until a valid SL_FRAME proves receipt or GW_HELLO_SENDS (#237).
     bool join = kind == PEND_ASSOC_RESP || kind == PEND_JOIN_TOKEN || kind == PEND_JOIN_DONE;
-    p->used = join && ++p->sends < GW_JOIN_SENDS;
-    bool more = kind != PEND_ASSOC_RESP && gw_has_downlink(gw, (uint16_t)dst);
+    bool sess = gw_pending_is_session(p);
+    bool resync = kind == PEND_OURS && len >= 2 && data[0] == APP_OURS && data[1] == SL_RESYNC;
+    if (join || sess) {
+        p->sends++;
+    }
+    uint8_t send_idx = p->sends;
+    p->used = join ? p->sends < GW_JOIN_SENDS : (sess && p->sends < GW_HELLO_SENDS);
+    bool more = kind != PEND_ASSOC_RESP && has_downlink_ex(gw, (uint16_t)dst, p, false);
     switch (kind) {
         case PEND_ASSOC_RESP:
             // FC 0xCC63: command, ack request, PAN-ID compression, extended -> extended
@@ -124,6 +153,29 @@ static void send_pending(gateway_t *gw, gw_pending_t *p)
             break;
         default:
             break;
+    }
+    // Emit diagnostic events strictly AFTER the RF reply is on its way (#238).
+    if (sess) {
+        if (gw->diag.sl_session_tx < UINT16_MAX) {
+            gw->diag.sl_session_tx++;
+        }
+        gw_session_t *x = gw_session_of(gw, (uint16_t)dst);
+        if (x) {
+            x->await_confirm = true;
+            x->sess_sends = send_idx;
+            x->sess_seq = req_seq;
+            x->sess_rssi = req_rssi;
+            x->last_ms = gw->now_ms;
+        }
+        gw_sensor_t *s = gw_diag_sensor_by_short(gw, (uint16_t)dst);
+        uint8_t extra = (uint8_t)((send_idx & 0x7Fu) | (more ? 0x80u : 0u));
+        gw_diag_emit(gw, GW_DIAG_SL_SESSION, GW_DIAG_SESS_TX, (uint16_t)dst, s, req_seq, req_rssi, extra);
+    } else if (resync) {
+        if (gw->diag.sl_resync_tx < UINT16_MAX) {
+            gw->diag.sl_resync_tx++;
+        }
+        gw_diag_emit(gw, GW_DIAG_SL_RESYNC, GW_DIAG_RESYNC_TX, (uint16_t)dst,
+                     gw_diag_sensor_by_short(gw, (uint16_t)dst), req_seq, req_rssi, 0);
     }
 }
 
@@ -174,6 +226,14 @@ static void associate(gateway_t *gw, uint64_t ext)
     gw_forget_joining_short(gw, (uint16_t)s);
     if (!gw_add_sensor(gw, mac, (uint16_t)s)) {
         return;
+    }
+    gw_sensor_t *ps = gw_sensor_by_mac(gw, mac);
+    if (ps) {
+        ps->has_mac_seq = false;
+        ps->diag_sent = false;
+        ps->diag_mac_dirty = false;
+        ps->diag_sl_dirty = false;
+        ps->diag_gap_delta = 0;
     }
     gw_ota_on_associate(gw, mac);
     gw_forget_type(gw, (uint16_t)s);  // a new join: no B0 for it until it reports again (as the stock dongle)
@@ -358,15 +418,15 @@ static void handle_ows_cmd_ack(gateway_t *gw, uint16_t src, const uint8_t *pt, s
     gw_ows_send(gw, OWS_SUB_SENSOR_CMD_RSP, out, (size_t)(21 + plen));
 }
 
-void gw_handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, int8_t rssi, bool authed)
+void gw_handle_message(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, uint8_t seq, int8_t rssi, bool authed)
 {
     uint8_t payload[HOST_MAX_PACKET];
     switch (pt[0]) {
         case APP_OURS:
             if (n >= 2 && pt[1] == SL_HELLO) {
-                gw_secure_hello(gw, src, pt, n);
+                gw_secure_hello(gw, src, pt, n, seq, rssi);
             } else if (n >= 2 && pt[1] == SL_FRAME && !authed) {
-                gw_secure_frame(gw, src, pt, n, rssi);
+                gw_secure_frame(gw, src, pt, n, seq, rssi);
             } else if (n >= 15 && (pt[1] == APP_OTA_REQUEST || pt[1] == APP_OTA_DONE) &&
                        gw_heard(gw, src, pt + 2, authed)) {
                 const uint8_t *m = pt + 1;  // message after APP_OURS: sub-ID, MAC, ...
@@ -484,7 +544,7 @@ static void overheard(gateway_t *gw, uint16_t src, const uint8_t *pt, size_t n, 
     }
 }
 
-static void handle_data_req(gateway_t *gw, const mac_frame_t *m, bool ours)
+static void handle_data_req(gateway_t *gw, const mac_frame_t *m, bool ours, int8_t rssi)
 {
     bool short_src = m->src_mode == MAC_ADDR_SHORT;
     // Mid-OTA block transfers take precedence over queued PEND_DOWNLINK commands so a command queued while
@@ -516,7 +576,7 @@ static void handle_data_req(gateway_t *gw, const mac_frame_t *m, bool ours)
     }
     gw_send_ack(gw, m->seq, p || time_sync);
     if (p) {
-        send_pending(gw, p);
+        send_pending(gw, p, m->seq, rssi);
     } else if (time_sync) {
         uint8_t pt[APP_MAX_PAYLOAD];
         size_t n = app_build_time_sync(pt, gw->clock_ms);
@@ -563,7 +623,14 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
             associate(gw, m.src);
         }
     } else if (m.type == MAC_CMD && m.cmd == MAC_CMD_DATA_REQ) {
-        handle_data_req(gw, &m, ours);
+        uint8_t diag_kind = 0, diag_delta = 0;
+        bool emit_seq = ours && m.src_mode == MAC_ADDR_SHORT &&
+                        gw_diag_note_mac_seq(gw, (uint16_t)m.src, m.seq, rssi, &diag_kind, &diag_delta);
+        handle_data_req(gw, &m, ours, rssi);
+        if (emit_seq) {
+            gw_diag_emit(gw, diag_kind, 0, (uint16_t)m.src, gw_diag_sensor_by_short(gw, (uint16_t)m.src), m.seq, rssi,
+                         diag_delta);
+        }
     } else if (m.type == MAC_DATA && m.ack_req) {
         uint8_t pt[APP_MAX_PAYLOAD];
         if (m.src_mode != MAC_ADDR_SHORT || !m.payload_len || m.payload_len > sizeof pt || m.payload_len % 16) {
@@ -572,6 +639,8 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
             }
             return;
         }
+        uint8_t diag_kind = 0, diag_delta = 0;
+        bool emit_seq = ours && gw_diag_note_mac_seq(gw, (uint16_t)m.src, m.seq, rssi, &diag_kind, &diag_delta);
         aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
         // A secured frame we cannot open (no net_key yet, or no session): no ACK so the sensor retries with SL_HELLO.
         bool unkeyed =
@@ -580,12 +649,17 @@ void gw_rx(gateway_t *gw, const uint8_t *frame, size_t len, int8_t rssi)
             gw_join_step(gw, (uint16_t)m.src, pt);
         }
         if (ours && !unkeyed) {
-            gw_send_ack(gw, m.seq, gw_has_downlink(gw, (uint16_t)m.src));
+            bool is_sl_frame = pt[0] == APP_OURS && pt[1] == SL_FRAME;
+            gw_send_ack(gw, m.seq, has_downlink_ex(gw, (uint16_t)m.src, NULL, is_sl_frame));
         }
         if (ours) {
-            gw_handle_message(gw, (uint16_t)m.src, pt, m.payload_len, rssi, false);
+            gw_handle_message(gw, (uint16_t)m.src, pt, m.payload_len, m.seq, rssi, false);
         } else {
             overheard(gw, (uint16_t)m.src, pt, m.payload_len, rssi);
+        }
+        if (emit_seq) {
+            gw_diag_emit(gw, diag_kind, 0, (uint16_t)m.src, gw_diag_sensor_by_short(gw, (uint16_t)m.src), m.seq, rssi,
+                         diag_delta);
         }
     }
 }
