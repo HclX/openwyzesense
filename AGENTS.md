@@ -45,9 +45,61 @@ with the user (HclX) reviewing. Read this file first, then the files it points t
      Python single quotes. Do not hand-format against the tools.
 5. Update the docs in the same branch: tick the item in `docs/TODO.md`; new protocol knowledge goes into
    `docs/FACTS.md` with its evidence (a **verified** row needs a capture or a dump; otherwise mark it **hypothesis**).
-6. Open a PR to `main`: a title saying what changed, a body with `Closes #<number>`, what you changed, how you tested
-   it (paste the test summary lines), and anything left open. The user reviews and merges.
-7. Unsure about anything that could touch hardware, the radio or the user's home network: ask in the issue and wait.
+   **Gotcha:** `tools/lint.sh --fix` skips untracked files — `git add` new files before running it.
+6. For bugs: file a GitHub issue with root-cause evidence and add a failing regression test (or deterministic reproducer)
+   before claiming a fix is verified.
+7. Open a PR to `main`: a title saying what changed, a body with `Closes #<number>`, what you changed, how you tested
+   it (paste the test summary lines), and anything left open. The user reviews and merges. Never squash-merge long-lived
+   branches or PRs containing `.git-blame-ignore-revs` commits; use `--merge`.
+8. Unsure about anything that could touch hardware, the radio or the user's home network: ask in the issue and wait.
+
+## Firmware, ABI & Silicon Gotchas
+
+- **Protected factory flash pages (never mass-erase):**
+  - V1 sensors usually store MAC in Page 31 CCFG (`0x1FFCC`), **except some v1 units** store MAC in **Page 29
+    (`0x1D000`)** with blank `0xFF` in CCFG. V2 sensors (`contact-v2`, `motion-v2`, `leak`, `climate`) and dongles
+    store MAC/keys in Page 29 (`0x1D000`).
+  - Safe sensor flashing stops at `0x10000` (Pages 0–14 bootloader + Slot A `.img`, plus erased `0xFF` Page 15
+    `0x0F000` to clear stale Slot B header). Always flash `.img` (has `OWSI` header), never `.raw`.
+  - Stock Wyze dongle pages 24–29 (`0x18000..0x1DFFF`) are filled with `0x00` (not `0xFF`).
+- **Fixed-width integers & host ASan blind spots:** Never use `size_t`, `ssize_t`, `long`, `int`, or `unsigned` in
+  shared firmware structs (`firmware/common/`, `apps/`, `hal/`) — 4 B ARM vs 8 B x86_64 masks intra-struct overflows
+  on host ASan. ASan misses intra-struct overflows and bypasses `_FORTIFY_SOURCE` on `memcpy`; pair explicit
+  `len > sizeof dst` checks with unit tests.
+- **Wrap-safe deadlines:** Never compare deadlines with `now + 0x7FFFFFFFu`; always use `time_min_wait()`.
+- **Flash budgets & OTA ABI stability:**
+  - Production dual-slot sensors: 13 pages (`53,248 B`); `sensor-launchpad`: 14 pages (`57,344 B`, 0 B spare in
+    `.text.page0`). Do **not** enable `-flto` (breaks cross-release page stability).
+  - `slot_veneers.S` (96 slots) and `sensor_t`/`sensor_app_t` are append-only (or reuse padding bytes) and checked by
+    `tools/slot_layout_check.py`.
+  - Never erase active Page 0 (invalidate by zeroing the 4-byte `"OWSI"` magic). `COPY_ACTIVE` in delta OTA must only
+    read `[0x100..active_end)`. CC1310 ~83-write-per-2KB-row limit requires 128 B aligned RAM buffering before
+    `FlashProgram`.
+  - Keep `OWS_BAT_DEBUG=0` by default and keep gateway-only features (`OWS_RADIO_KEEP_AWAKE`, `OWS_COREDUMP`) and
+    console CLI (`#if OWS_SENSOR_CONSOLE`) out of production sensor builds.
+- **Radio, WDT & silicon quirks:**
+  - Wyze Dongles (`WHSB1`) lack a 32.768 kHz crystal (`RCOSC_LF` drifts `-4.63%` to `-4.72%`). A LaunchPad has `XOSC_LF`
+    and will never reproduce `RCOSC_LF` timing bugs (`#231`/`#232`).
+  - Boosted v2 sensors (`contact-v2` 1×AAA, `motion-v2` 2×AAA): `AON_BATMON` reads boosted `VDDS` (~3.6 V); true cell
+    voltage uses `BOARD_HAS_BAT_ADC` (`DIO10` / `DIO7`, 1:1).
+  - Never call `RF_runCmd(..., WAIT_FOREVER)` or `RF_close()` when `!rx_stop_ended()` (needs a **250 ms** timeout for
+    127 B `sl_longrange` frames); poll with AON-RTC `clock_now_ms()`, never `RF_getCurrentTime()`.
+  - Rate-limit hardware recovery paths (e.g., 5 s cooldown on `radio_reopen()`). Reload WDT in `wdt_nmi_isr()` before
+    clearing (`VECTRESET` does not reset WDT; boot-selector CRC-32 takes 75–239 ms).
+  - +14 dBm 906.8 MHz TX within ~20–30 cm of Motion V2 induces false PIR triggers ~95–105 ms later.
+  - Remove batteries when flashing via external 3.3 V; disconnect UART/JTAG leads before reinstalling. Use
+    `xds110reset` / `uniflash.py reset` to avoid OpenOCD leaving `BOOT_DET` latched.
+- **Battery OTA floor:** Firmware default `OTA_MIN_MV = 1800` (configurable down to `1700` for low-ESR 2×AA only;
+  recommend `2200–2400 mV` for CR2450). Explicit NV overrides persist across upgrades until reset to `0`.
+
+## Release Rules
+
+- Never use `-rc` suffixes in git tags (`firmware/image_version.cmake` rejects them for `uint32_t` slot ordering).
+- Never leave `-DOWS_IMAGE_VERSION` or `-DOWS_VERSION_OVERRIDE` cached in `build/fw/CMakeCache.txt`.
+- Keep `ows-ota-gateway-contact-v1-{v}.bin` in `OTA_FIRMWARE` (`tools/release_bundle.py`) and `-slot-a`/`-slot-b` +
+  `product` in `manifest.json`. Keep `Cargo.toml`/`Cargo.lock` versions synced with release tags.
+- No hardcoded absolute paths or MACs in scripts: resolve paths via `Path(__file__).resolve()` and accept CLI flags
+  or env vars.
 
 ### Hardware-in-the-loop (HIL) RF verification
 
