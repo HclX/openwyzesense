@@ -133,6 +133,11 @@ bool gw_add_sensor(gateway_t *gw, const uint8_t mac[8], uint16_t short_addr)
         return true;  // nothing changed: no flash write
     }
     s->short_addr = short_addr;
+    s->has_mac_seq = false;
+    s->diag_sent = false;
+    s->diag_mac_dirty = false;
+    s->diag_sl_dirty = false;
+    s->diag_gap_delta = 0;
     gw_nv_save_sensor(gw, s);
     if (added) {
         gw_nv_save_count(gw);

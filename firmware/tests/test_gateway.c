@@ -456,6 +456,7 @@ static void test_alarms_wait_for_the_host(void)
     CHECK(n_host == 0);
 
     // A leak alarm waits too; a keypad's PIN must not arrive late (it carries no time), so it gets the 4 sends only.
+    gw.flags &= ~GW_FLAG_DIAG;  // this test counts exact alarm resend packets only
     static const uint8_t types[] = {SENSOR_LEAK_V2, SENSOR_KEYPAD};
     for (size_t i = 0; i < sizeof types; i++) {
         uint8_t pt[20] = {APP_ALARM2, '7', '7', '7', 'B', '4', '2', 'D', 'F', types[i], 0x09};
@@ -550,12 +551,13 @@ static void test_flags(void)
     gateway_t gw;
     uint32_t supported = 0;
     gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
-    CHECK(flags_call(&gw, NULL, &supported) == GW_FLAG_ANNOUNCE);  // after a reset: the "ours" mark only (#28)
-    CHECK(supported == (GW_FLAG_DEDUP | GW_FLAG_OTA | GW_FLAG_ANNOUNCE | GW_FLAG_ROAM));  // bit 1: reserved (#31)
-    CHECK(flags_call(&gw, all, NULL) == GW_FLAGS_SUPPORTED);                              // only what it has
+    CHECK(flags_call(&gw, NULL, &supported) == (GW_FLAG_ANNOUNCE | GW_FLAG_DIAG));  // default: ours + diag
+    CHECK(supported ==
+          (GW_FLAG_DEDUP | GW_FLAG_OTA | GW_FLAG_ANNOUNCE | GW_FLAG_ROAM | GW_FLAG_DIAG));  // bit 1: reserved (#31)
+    CHECK(flags_call(&gw, all, NULL) == GW_FLAGS_SUPPORTED);                                // only what it has
     CHECK(flags_call(&gw, dedup, NULL) == GW_FLAG_DEDUP);
     gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
-    CHECK(flags_call(&gw, NULL, NULL) == GW_FLAG_ANNOUNCE);  // not kept across a reset
+    CHECK(flags_call(&gw, NULL, NULL) == (GW_FLAG_ANNOUNCE | GW_FLAG_DIAG));  // not kept across a reset
 }
 
 static void test_dedup(void)
@@ -1698,6 +1700,339 @@ static void test_session_lru_eviction(void)
     CHECK(!has_0 && !has_1 && has_last);
 }
 
+// Regression (#237): SL_SESSION must stay queued for repeat DATA_REQs (mirroring GW_JOIN_SENDS for #217)
+// instead of clearing on the first poll and letting DATA_REQ #2 fall back to plain B0 (which immediately aborts
+// SL_HELLO on the sensor). It must also clear once an authenticated SL_FRAME proves the sensor got it, without
+// setting Frame Pending on either SL_SESSION itself or the first SL_FRAME's ACK.
+static void test_sl_session_sent_again(void)
+{
+    static const uint8_t mac[8] = {'7', '7', '8', 'B', '7', '7', 'D', '9'};
+    static const uint8_t net_key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    static const uint8_t snonce[SL_NONCE] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88};
+    const uint16_t addr = 0x0042;
+    gateway_t gw;
+    host_pkt_t rsp;
+    uint8_t cmd[1 + 16] = {OWS_SUB_NET_KEY};
+    uint8_t skey[16], sess_key[16], gnonce[SL_NONCE] = {0};
+    uint8_t hello[SL_HELLO_LEN] = {APP_OURS, SL_HELLO};
+
+    gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
+    gw.flags |= GW_FLAG_ANNOUNCE;
+    memcpy(cmd + 1, net_key, 16);
+    call_ows(&gw, cmd, sizeof cmd, &rsp);
+    CHECK(gw_add_sensor(&gw, mac, addr));
+    gw.sensors[0].type = SENSOR_MOTION_V1;  // receives B0 time sync when pending queue is empty
+    gw.sensors[0].secure = true;            // already paired securely (no first-time info_req pending)
+    gw_tick(&gw, 1000);
+
+    sl_sensor_key(net_key, mac, skey);
+    memcpy(hello + 2, mac, 8);
+    memcpy(hello + 10, snonce, SL_NONCE);
+    sl_hello_tag(skey, mac, snonce, hello + 18);
+    sensor_says(&gw, addr, 1, hello, sizeof hello);
+
+    // Three consecutive DATA_REQs must all receive SL_SESSION (not plain B0), with FP=0 on SL_SESSION itself.
+    for (int k = 0; k < 3; k++) {
+        uint8_t req[10] = {0x63,         0x88,       (uint8_t)(2 + k), PAN & 0xFF, PAN >> 8,
+                           SHORT & 0xFF, SHORT >> 8, addr & 0xFF,      addr >> 8,  MAC_CMD_DATA_REQ};
+        size_t from = n_tx;
+        gw_rx(&gw, req, sizeof req, -50);
+        int got_app = 0, got_sub = -1;
+        bool fp = false;
+        for (size_t i = from; i < n_tx; i++) {
+            mac_frame_t m;
+            uint8_t pt[APP_MAX_PAYLOAD];
+            if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_DATA && m.payload_len >= 16) {
+                aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+                got_app = pt[0];
+                got_sub = pt[1];
+                fp = m.pending;
+                if (k == 0 && got_app == APP_OURS && got_sub == SL_SESSION) {
+                    memcpy(gnonce, pt + 2, SL_NONCE);
+                }
+            }
+        }
+        CHECK(got_app == APP_OURS && got_sub == SL_SESSION);
+        CHECK(!fp);
+    }
+
+    // After 3 sends, SL_SESSION is retired and poll 4 falls back to sealed B0 (SL_FRAME, not SL_SESSION).
+    {
+        uint8_t req[10] = {0x63,         0x88,       5,           PAN & 0xFF, PAN >> 8,
+                           SHORT & 0xFF, SHORT >> 8, addr & 0xFF, addr >> 8,  MAC_CMD_DATA_REQ};
+        size_t from = n_tx;
+        gw_rx(&gw, req, sizeof req, -50);
+        int got_app = 0, got_sub = -1;
+        for (size_t i = from; i < n_tx; i++) {
+            mac_frame_t m;
+            uint8_t pt[APP_MAX_PAYLOAD];
+            if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_DATA && m.payload_len >= 16) {
+                aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+                got_app = pt[0];
+                got_sub = pt[1];
+            }
+        }
+        CHECK(got_app == APP_OURS && got_sub == SL_FRAME);
+    }
+
+    // Now test early retirement on valid SL_FRAME: SL_HELLO -> 1 poll -> valid SL_FRAME.
+    sensor_says(&gw, addr, 6, hello, sizeof hello);
+    {
+        uint8_t req[10] = {0x63,         0x88,       7,           PAN & 0xFF, PAN >> 8,
+                           SHORT & 0xFF, SHORT >> 8, addr & 0xFF, addr >> 8,  MAC_CMD_DATA_REQ};
+        size_t from = n_tx;
+        gw_rx(&gw, req, sizeof req, -50);
+        bool got_sess = false;
+        for (size_t i = from; i < n_tx; i++) {
+            mac_frame_t m;
+            uint8_t pt[APP_MAX_PAYLOAD];
+            if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_DATA && m.payload_len >= 16) {
+                aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+                if (pt[0] == APP_OURS && pt[1] == SL_SESSION) {
+                    memcpy(gnonce, pt + 2, SL_NONCE);
+                    got_sess = true;
+                }
+            }
+        }
+        CHECK(got_sess);
+    }
+    sl_session_key(skey, snonce, gnonce, sess_key);
+    uint8_t inner[17] = {APP_STATUS};
+    memcpy(inner + 1, mac, 8);
+    inner[9] = SENSOR_MOTION_V1;
+    inner[13] = 1;
+    uint8_t sealed[APP_MAX_PAYLOAD];
+    size_t slen = sl_seal(sess_key, SL_UP, 1, inner, sizeof inner, sealed);
+    CHECK(slen > 0);
+    size_t from = n_tx;
+    sensor_says(&gw, addr, 8, sealed, slen);
+    bool ack_fp = false;
+    for (size_t i = from; i < n_tx; i++) {
+        mac_frame_t m;
+        if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_ACK) {
+            ack_fp = m.pending;
+        }
+    }
+    CHECK(!ack_fp);
+    CHECK(pending_used(&gw) == 0);
+}
+
+static size_t diag_count_events(size_t from, uint8_t kind, int reason, uint8_t *last_extra)
+{
+    size_t count = 0;
+    host_pkt_t p;
+    for (size_t i = from; i < n_host; i++) {
+        if (host_parse(host[i % MAX_OUT].b, host[i % MAX_OUT].n, &p) && p.cmd == HOST_OWS_RSP && p.len == 23 &&
+            p.payload[0] == OWS_SUB_SECLINK_DIAG && p.payload[1] == OWS_DIAG_OP_EVENT && p.payload[2] == kind &&
+            (reason < 0 || p.payload[3] == (uint8_t)reason)) {
+            count++;
+            if (last_extra) {
+                *last_extra = p.payload[22];
+            }
+        }
+    }
+    return count;
+}
+
+static void send_data_req(gateway_t *gw, uint16_t addr, uint8_t seq)
+{
+    uint8_t req[10] = {0x63,         0x88,       seq,         PAN & 0xFF, PAN >> 8,
+                       SHORT & 0xFF, SHORT >> 8, addr & 0xFF, addr >> 8,  MAC_CMD_DATA_REQ};
+    gw_rx(gw, req, sizeof req, -88);
+}
+
+static void test_seclink_diag(void)
+{
+    static const uint8_t mac[8] = {'7', '7', 'D', 'I', 'A', 'G', '0', '1'};
+    static const uint8_t net_key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+    static const uint8_t snonce[SL_NONCE] = {0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8};
+    const uint16_t addr = 0x0055;
+    gateway_t gw;
+    host_pkt_t rsp;
+    uint8_t skey[16], sess_key[16], gnonce[SL_NONCE] = {0};
+    uint8_t hello[SL_HELLO_LEN] = {APP_OURS, SL_HELLO};
+    uint8_t extra = 0;
+
+    gw_init(&gw, PAN, SHORT, EXT, (const uint8_t *)"778B5F63", &io);
+    CHECK(gw_add_sensor(&gw, mac, addr));
+    gw.sensors[0].secure = true;
+    gw_tick(&gw, 10000);
+    n_host = 0;
+    n_tx = 0;
+
+    // 1. Baseline (10), consecutive (11), duplicate retry (11): zero missing, mac_dups == 1.
+    send_data_req(&gw, addr, 10);
+    send_data_req(&gw, addr, 11);
+    send_data_req(&gw, addr, 11);
+    CHECK(gw.sensors[0].mac_missing == 0 && gw.sensors[0].mac_dups == 1);
+    CHECK(diag_count_events(0, GW_DIAG_MAC_GAP, -1, NULL) == 0);
+
+    // 2. Gap 11 -> 14 (missing 12, 13): emits immediately, RF ACK already sent (tx > 0).
+    size_t h0 = n_host, t0 = n_tx;
+    send_data_req(&gw, addr, 14);
+    CHECK(gw.sensors[0].mac_missing == 2);
+    CHECK(n_tx > t0);
+    CHECK(diag_count_events(h0, GW_DIAG_MAC_GAP, 0, &extra) == 1 && extra == 2);
+    CHECK(!gw.sensors[0].diag_mac_dirty);
+
+    // 3. Another gap within 5 s rate limit sets diag_mac_dirty; flushed cleanly by gw_tick() at +5 s.
+    gw_tick(&gw, 11000);
+    h0 = n_host;
+    send_data_req(&gw, addr, 17);  // missing 15, 16
+    CHECK(gw.sensors[0].mac_missing == 4 && gw.sensors[0].diag_mac_dirty);
+    CHECK(diag_count_events(h0, GW_DIAG_MAC_GAP, 0, NULL) == 0);
+    gw_tick(&gw, 15000);
+    CHECK(!gw.sensors[0].diag_mac_dirty);
+    CHECK(diag_count_events(h0, GW_DIAG_MAC_GAP, 0, &extra) == 1 && extra == 2);
+    h0 = n_host;
+    gw_tick(&gw, 25000);
+    CHECK(diag_count_events(h0, GW_DIAG_MAC_GAP, 0, NULL) == 0);  // no spurious repeat when clean
+
+    // 4. 8-bit wraparound 254 -> 2: reset baseline via large jump first (17 -> 254 is diff 237 >= 128).
+    h0 = n_host;
+    send_data_req(&gw, addr, 254);
+    CHECK(gw.sensors[0].mac_missing == 4);  // reboot/reorder does not inflate mac_missing
+    CHECK(diag_count_events(h0, GW_DIAG_SEQ_RESET, 0, NULL) == 1);
+    gw_tick(&gw, 31000);
+    h0 = n_host;
+    send_data_req(&gw, addr, 2);  // missing 255, 0, 1 => +3
+    CHECK(gw.sensors[0].mac_missing == 7);
+    CHECK(diag_count_events(h0, GW_DIAG_MAC_GAP, 0, &extra) == 1 && extra == 3);
+
+    // 5. SL_HELLO outcomes: no_key -> bad_tag -> ok -> SL_SESSION tx -> SL_FRAME gap & cleared.
+    sl_sensor_key(net_key, mac, skey);
+    memcpy(hello + 2, mac, 8);
+    memcpy(hello + 10, snonce, SL_NONCE);
+    sl_hello_tag(skey, mac, snonce, hello + 18);
+
+    h0 = n_host;
+    sensor_says(&gw, addr, 3, hello, sizeof hello);
+    CHECK(gw.diag.sl_hello_no_key == 1);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_HELLO, GW_DIAG_HELLO_NO_KEY, NULL) == 1);
+
+    uint8_t kcmd[1 + 16] = {OWS_SUB_NET_KEY};
+    memcpy(kcmd + 1, net_key, 16);
+    call_ows(&gw, kcmd, sizeof kcmd, &rsp);
+
+    uint8_t bad_hello[SL_HELLO_LEN];
+    memcpy(bad_hello, hello, sizeof hello);
+    bad_hello[SL_HELLO_LEN - 1] ^= 0x55;
+    h0 = n_host;
+    sensor_says(&gw, addr, 4, bad_hello, sizeof bad_hello);
+    CHECK(gw.diag.sl_hello_bad_tag == 1);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_HELLO, GW_DIAG_HELLO_BAD_TAG, NULL) == 1);
+
+    h0 = n_host;
+    sensor_says(&gw, addr, 5, hello, sizeof hello);
+    CHECK(gw.diag.sl_hello_ok == 1);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_HELLO, GW_DIAG_HELLO_OK, NULL) == 1);
+
+    h0 = n_host;
+    size_t tx0 = n_tx;
+    send_data_req(&gw, addr, 6);
+    CHECK(gw.diag.sl_session_tx == 1);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_TX, &extra) == 1 && (extra & 0x7F) == 1);
+    for (size_t i = tx0; i < n_tx; i++) {
+        mac_frame_t m;
+        uint8_t pt[APP_MAX_PAYLOAD];
+        if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_DATA && m.payload_len >= 16) {
+            aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+            if (pt[0] == APP_OURS && pt[1] == SL_SESSION) {
+                memcpy(gnonce, pt + 2, SL_NONCE);
+            }
+        }
+    }
+    sl_session_key(skey, snonce, gnonce, sess_key);
+
+    uint8_t inner[17] = {APP_STATUS};
+    memcpy(inner + 1, mac, 8);
+    inner[9] = SENSOR_MOTION_V1;
+    inner[13] = 1;
+    uint8_t sealed[APP_MAX_PAYLOAD];
+    size_t slen = sl_seal(sess_key, SL_UP, 1, inner, sizeof inner, sealed);
+    h0 = n_host;
+    sensor_says(&gw, addr, 7, sealed, slen);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_CLEARED, NULL) == 1);
+
+    // Encrypted SL_FRAME counter gap: 1 -> 4 (missing 2, 3).
+    gw_tick(&gw, 40000);
+    slen = sl_seal(sess_key, SL_UP, 4, inner, sizeof inner, sealed);
+    h0 = n_host;
+    sensor_says(&gw, addr, 8, sealed, slen);
+    CHECK(gw.sensors[0].sl_missing == 2);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_GAP, 0, &extra) == 1 && extra == 2);
+
+    // 6. Snapshot queries (<= 56 B CH554 safe).
+    uint8_t qstats[2] = {OWS_SUB_SECLINK_DIAG, OWS_DIAG_OP_STATS};
+    call_ows(&gw, qstats, sizeof qstats, &rsp);
+    CHECK(rsp.len == 27 && rsp.payload[1] == OWS_DIAG_OP_STATS);
+    CHECK(ows_get_le16(rsp.payload + 2) == 3);   // sl_hello_rx (no_key + bad_tag + ok)
+    CHECK(ows_get_le16(rsp.payload + 4) == 1);   // sl_hello_ok
+    CHECK(ows_get_le16(rsp.payload + 6) == 1);   // sl_hello_bad_tag
+    CHECK(ows_get_le16(rsp.payload + 10) == 1);  // sl_hello_no_key
+    CHECK(ows_get_le16(rsp.payload + 14) == 1);  // sl_session_tx
+
+    uint8_t qsens[3] = {OWS_SUB_SECLINK_DIAG, OWS_DIAG_OP_SENSORS, 0};
+    call_ows(&gw, qsens, sizeof qsens, &rsp);
+    CHECK(rsp.len == 21 && rsp.payload[1] == OWS_DIAG_OP_SENSORS && rsp.payload[4] == 1);
+    CHECK(!memcmp(rsp.payload + 5, mac, 8));
+    CHECK(ows_get_le16(rsp.payload + 15) == 7);  // mac_missing
+    CHECK(ows_get_le16(rsp.payload + 17) == 1);  // mac_dups
+    CHECK(ows_get_le16(rsp.payload + 19) == 2);  // sl_missing
+
+    // 7. SL_SESSION (exhausted) waits for GW_SESSION_CONFIRM_MS after send #3 (#238):
+    //    succeeding on send #3 emits CLEARED and does NOT count as exhausted.
+    gw_tick(&gw, 50000);
+    sensor_says(&gw, addr, 9, hello, sizeof hello);
+    tx0 = n_tx;
+    h0 = n_host;
+    send_data_req(&gw, addr, 10);
+    send_data_req(&gw, addr, 11);
+    send_data_req(&gw, addr, 12);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_TX, &extra) == 3 && (extra & 0x7F) == 3);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_EXHAUSTED, NULL) == 0);
+    CHECK(gw.diag.sl_session_exhausted == 0);
+    for (size_t i = tx0; i < n_tx; i++) {
+        mac_frame_t m;
+        uint8_t pt[APP_MAX_PAYLOAD];
+        if (mac_parse(tx[i % MAX_OUT].b, tx[i % MAX_OUT].n - 4, &m) && m.type == MAC_DATA && m.payload_len >= 16) {
+            aes128_ecb_decrypt(app_key, m.payload, pt, m.payload_len);
+            if (pt[0] == APP_OURS && pt[1] == SL_SESSION) {
+                memcpy(gnonce, pt + 2, SL_NONCE);
+            }
+        }
+    }
+    sl_session_key(skey, snonce, gnonce, sess_key);
+    slen = sl_seal(sess_key, SL_UP, 1, inner, sizeof inner, sealed);
+    h0 = n_host;
+    sensor_says(&gw, addr, 13, sealed, slen);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_CLEARED, NULL) == 1);
+    gw_tick(&gw, 50000 + GW_SESSION_CONFIRM_MS + 100);
+    CHECK(gw.diag.sl_session_exhausted == 0);
+
+    // Truly unconfirmed after 3 sends: exhausted fires once GW_SESSION_CONFIRM_MS elapses.
+    sensor_says(&gw, addr, 14, hello, sizeof hello);
+    send_data_req(&gw, addr, 15);
+    send_data_req(&gw, addr, 16);
+    send_data_req(&gw, addr, 17);
+    h0 = n_host;
+    gw_tick(&gw, 50000 + GW_SESSION_CONFIRM_MS + 100 + GW_SESSION_CONFIRM_MS - 1);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_EXHAUSTED, NULL) == 0);
+    gw_tick(&gw, 50000 + GW_SESSION_CONFIRM_MS + 100 + GW_SESSION_CONFIRM_MS);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_EXHAUSTED, &extra) == 1 && extra == 3);
+    CHECK(gw.diag.sl_session_exhausted == 1);
+
+    // Replaced by a new SL_HELLO after 3 unconfirmed sends (before timeout): also counts exhausted once.
+    sensor_says(&gw, addr, 18, hello, sizeof hello);
+    send_data_req(&gw, addr, 19);
+    send_data_req(&gw, addr, 20);
+    send_data_req(&gw, addr, 21);
+    h0 = n_host;
+    sensor_says(&gw, addr, 22, hello, sizeof hello);
+    CHECK(diag_count_events(h0, GW_DIAG_SL_SESSION, GW_DIAG_SESS_EXHAUSTED, &extra) == 1 && extra == 3);
+    CHECK(gw.diag.sl_session_exhausted == 2);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 2) {
@@ -1729,6 +2064,8 @@ int main(int argc, char **argv)
     test_ota_queue_and_wildcard();
     test_beacon_delay();
     test_session_lru_eviction();
+    test_sl_session_sent_again();
+    test_seclink_diag();
     printf("%d checks, %d failed\n", checks, failures);
     return failures != 0;
 }

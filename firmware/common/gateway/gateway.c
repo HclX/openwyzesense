@@ -30,7 +30,7 @@ void gw_init(gateway_t *gw, uint16_t pan, uint16_t short_addr, uint64_t ext, con
     gw->rng = (uint32_t)(ext ^ (ext >> 32)) | 1u;  // differs per chip; never 0 (xorshift)
     gw->addr_first = 0x0001;
     gw->addr_last = 0xFFFD;
-    gw->flags = GW_FLAG_ANNOUNCE;  // our devices recognise each other by default (R3 amended, #28)
+    gw->flags = GW_FLAG_ANNOUNCE | GW_FLAG_DIAG;  // ours mark (#28) + seclink/seq diagnostics (#238)
 }
 
 uint32_t gw_next_random(gateway_t *gw)
@@ -213,6 +213,7 @@ void gw_tick(gateway_t *gw, uint32_t now_ms)
         gw_send_beacon(gw);  // with the permit as it is now
     }
     gw_expire_joining(gw);
+    gw_diag_flush(gw, now_ms);
     if (gw->time_req_armed && time_reached(now_ms, gw->next_time_req_ms)) {
         gw->next_time_req_ms = now_ms + GW_TIME_REQ_EVERY_MS;
         gw_host_send(gw, HOST_TIME_SYNC_REQ, NULL, 0);

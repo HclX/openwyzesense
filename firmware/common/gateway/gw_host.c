@@ -435,6 +435,9 @@ static void ows_command(gateway_t *gw, const host_pkt_t *h)
             gw_ows_send(gw, OWS_SUB_PROVISION_KEY, &st, 1);
             break;
         }
+        case OWS_SUB_SECLINK_DIAG:
+            gw_diag_command(gw, sub, sub_len);
+            break;
         default:
             break;
     }

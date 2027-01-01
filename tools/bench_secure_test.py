@@ -706,6 +706,100 @@ def case_event_survives_heartbeats(ctx):
         assert rsp_rst and rsp_rst['status'] == host.OWS_CMD_OK, f'failed to reset cfg: {rsp_rst}'
 
 
+OWS_SUB_DEBUG_DROP = 0xF1
+
+
+def set_debug_drop(link, kind, count):
+    """Configure OWS_DEBUG=1 gateway frame drop hook via 0x53F0 [0xF1, kind, count]."""
+    link.send(host.OWS_CMD, bytes([OWS_SUB_DEBUG_DROP, kind & 0xFF, count & 0xFF]))
+    end = time.time() + 1.0
+    while time.time() < end:
+        m = link._read(end - time.time())
+        if m is None:
+            break
+        if m['cmd'] == host.OWS_RSP and m.get('payload', b'')[:1] == bytes([OWS_SUB_DEBUG_DROP]):
+            return len(m['payload']) >= 3 and m['payload'][1] == (kind & 0xFF)
+        if m['cmd'] != host.ACK:
+            link.backlog.append(m)
+    return False
+
+
+def wait_for_hello_recovery(ser, _link, mac, drop_kind, drop_count, label):
+    """Restart gateway RAM session, arm OWS_SUB_DEBUG_DROP, trigger event 1, and trace recovery + UART/TX."""
+    link = reopen_after_gw_restart(_drop_ctx, push_key=_drop_ctx['net_key'])
+    assert set_debug_drop(link, drop_kind, drop_count), (
+        f'OWS_SUB_DEBUG_DROP not answered ({label}); need OWS_DEBUG=1 fw'
+    )
+    _, tx0 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+    t0 = time.time()
+    u, pkts = bench_test.trigger_and_pump(ser, link, 'event 1', duration_s=8.0)
+    dt = time.time() - t0
+    info = ser.cmd('info', wait_s=0.4)
+    _, tx1 = parse_wdt_line(ser.cmd('wdt', wait_s=0.4))
+    acks, datas = bench_test.find_acks_and_datas(u)
+    hits = alarms_for(pkts, mac, 0xA2)
+    sess = ' secure session' in info
+    set_debug_drop(link, 0, 0)
+    print(
+        f'  [{label}] kind={drop_kind} drop={drop_count}: session={sess} alarms={len(hits)} '
+        f'tx+={tx1 - tx0} dt={dt:.2f}s acks={len(acks)} datas={len(datas)}'
+    )
+    return sess, hits, tx1 - tx0, acks, datas, info
+
+
+_drop_ctx = None
+
+
+def case_sl_session_drop(ctx):
+    """Verify #237 SL_SESSION retry on real RF using OWS_DEBUG=1 OWS_SUB_DEBUG_DROP (0x53F0 0xF1)."""
+    global _drop_ctx
+    _drop_ctx = ctx
+    ser, link, mac, key = ctx['ser'], ctx['link'], ctx['mac'], ctx['net_key']
+    orig_net = link.network()
+    assert orig_net, 'failed to query OWS_SUB_NETWORK'
+    orig_pan = int(orig_net['pan'], 16)
+    orig_short = int(orig_net['short'], 16)
+    orig_ext = int(orig_net['ext'], 16)
+    # Isolate onto a temporary PAN so other lab gateways on 0x65FE do not collide or answer.
+    test_pan = 0x65FF if orig_pan != 0x65FF else 0x65FE
+    print(f'  Switching {ctx["gw_mac"]} to isolated PAN {test_pan:04X} (was {orig_pan:04X})')
+    try:
+        switched = link.network(pan=test_pan, short=orig_short, ext=orig_ext)
+        assert switched and int(switched['pan'], 16) == test_pan, f'failed to switch PAN: {switched}'
+        assert link.net_key(key) is True
+        enable_gw_flags(link)
+        pair_launchpad(ser, link, mac, expect_secure=True)
+        print('  Paired securely on isolated PAN; running OWS_SUB_DEBUG_DROP matrix:')
+
+        # 1. Drop 1x SL_SESSION: even v0.2.24 (HELLO_POLLS=2) must recover on the same SL_HELLO round!
+        sess1, hits1, tx1, _, _, _ = wait_for_hello_recovery(ser, link, mac, 1, 1, 'drop 1x SL_SESSION')
+        assert sess1 and hits1, 'expected immediate recovery after 1 dropped SL_SESSION'
+
+        # 2. Drop 1x ACK(FP=1): sensor retries DATA_REQ and still gets SL_SESSION.
+        sess2, hits2, tx2, _, _, _ = wait_for_hello_recovery(ser, link, mac, 2, 1, 'drop 1x ACK(FP=1)')
+        assert sess2 and hits2, 'expected recovery after 1 dropped ACK(FP=1)'
+
+        # 3. Drop 2x SL_SESSION: exhausts v0.2.24 HELLO_POLLS=2 (enters backoff on this round).
+        #    A sensor running the #237 HELLO_POLLS=3 fix recovers immediately; older sensors back off (~60 s).
+        sess3, hits3, tx3, _, _, _ = wait_for_hello_recovery(ser, link, mac, 1, 2, 'drop 2x SL_SESSION')
+        print(f'    note: after 2x SL_SESSION drop, tx+={tx3} (vs {tx1} on 1x drop, {tx2} on 1x ACK drop)')
+        if sess3:
+            assert hits3, 'session recovered without delivering alarm'
+        else:
+            assert not hits3 and tx3 >= 10, f'unexpected partial failure: hits={len(hits3)} tx+={tx3}'
+
+        # 4. Drop SL_HELLO RX continuously: sensor must exhaust 8 tries and enter backoff (no tight spin).
+        sess4, hits4, tx4, _, _, _ = wait_for_hello_recovery(ser, link, mac, 3, 20, 'drop 20x SL_HELLO')
+        assert not sess4 and not hits4, 'expected sensor to stay in backoff when SL_HELLO is dropped'
+        assert 6 <= tx4 <= 20, f'unexpected TX count during dropped SL_HELLO: {tx4}'
+    finally:
+        cur = ctx.get('link')
+        if cur is not None:
+            set_debug_drop(cur, 0, 0)
+            cur.network(pan=orig_pan, short=orig_short, ext=orig_ext)
+            print(f'  Restored {ctx["gw_mac"]} network to PAN {orig_pan:04X}')
+
+
 CASE_FUNCS = {
     'pair_secure': case_pair_secure,
     'sealed_events': case_sealed_events,
@@ -720,6 +814,7 @@ CASE_FUNCS = {
     'sealed_ota': case_sealed_ota,
     'sealed_ota_delta': case_sealed_ota_delta,
     'motion_offline_backoff': case_motion_offline_backoff,
+    'sl_session_drop': case_sl_session_drop,
 }
 
 

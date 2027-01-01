@@ -66,24 +66,79 @@ enum {
                                  // each ACKs and answers only the sensors in its own table (and associations
                                  // only while pairing), and forwards reports it overhears from the others'
                                  // sensors as OWS_SUB_OVERHEARD, unACKed on the air
+    GW_FLAG_DIAG = 1u << 5,      // emit OWS_SUB_SECLINK_DIAG (0x2C) async events (#238); snapshots always work
 };
-#define GW_FLAGS_SUPPORTED (GW_FLAG_DEDUP | GW_FLAG_OTA | GW_FLAG_ANNOUNCE | GW_FLAG_ROAM)
-#define GW_DEDUP_ENTRIES   8
-#define GW_JOIN_SENDS      3      // a frame of the pairing, while the sensor polls again instead of going on
-#define GW_DEDUP_MS        30000  // a retry comes within seconds; the same A1 two hours on is a new one
-#define GW_MAX_OTA_TARGETS 8      // sensor MACs staged in one OTA wave (plus wildcard "********")
-#define GW_OTA_OFFER_MS    5000   // offer claim before the first block request: yields if the sensor ignores it
-#define GW_OTA_IDLE_MS     30000  // active request / block stream idle timeout before yielding to another sensor
+#define GW_FLAGS_SUPPORTED (GW_FLAG_DEDUP | GW_FLAG_OTA | GW_FLAG_ANNOUNCE | GW_FLAG_ROAM | GW_FLAG_DIAG)
+#define GW_DIAG_GAP_MS     5000u  // per-sensor rate limit for MAC_GAP / SL_GAP async events
+#define GW_DIAG_MAX_PER_S  10u    // global async event burst cap per second
+
+enum {
+    OWS_DIAG_OP_EVENT = 0x01,
+    OWS_DIAG_OP_STATS = 0x02,
+    OWS_DIAG_OP_SENSORS = 0x03,
+};
+
+enum {
+    GW_DIAG_MAC_GAP = 0x01,
+    GW_DIAG_SL_GAP = 0x02,
+    GW_DIAG_SL_HELLO = 0x03,
+    GW_DIAG_SL_SESSION = 0x04,
+    GW_DIAG_SL_RESYNC = 0x05,
+    GW_DIAG_SL_FRAME_ERR = 0x06,
+    GW_DIAG_SEQ_RESET = 0x07,
+};
+
+enum {
+    GW_DIAG_HELLO_OK = 0,
+    GW_DIAG_HELLO_NO_KEY = 1,
+    GW_DIAG_HELLO_UNPAIRED = 2,
+    GW_DIAG_HELLO_BAD_TAG = 3,
+    GW_DIAG_HELLO_QUEUE_FULL = 4,
+};
+
+enum {
+    GW_DIAG_SESS_TX = 0,
+    GW_DIAG_SESS_CLEARED = 1,
+    GW_DIAG_SESS_EXHAUSTED = 2,
+};
+
+enum {
+    GW_DIAG_RESYNC_QUEUED = 0,
+    GW_DIAG_RESYNC_TX = 1,
+};
+
+enum {
+    GW_DIAG_FRAME_NO_SESSION = 0,
+    GW_DIAG_FRAME_BAD_OPEN = 1,
+};
+#define GW_DEDUP_ENTRIES      8
+#define GW_JOIN_SENDS         3      // a frame of the pairing, while the sensor polls again instead of going on
+#define GW_HELLO_SENDS        3      // SL_SESSION stays queued across repeat DATA_REQs on weak links (#237)
+#define GW_SESSION_CONFIRM_MS 5000u  // wait after final SL_SESSION TX before declaring exhausted (#238)
+#define GW_DEDUP_MS           30000  // a retry comes within seconds; the same A1 two hours on is a new one
+#define GW_MAX_OTA_TARGETS    8      // sensor MACs staged in one OTA wave (plus wildcard "********")
+#define GW_OTA_OFFER_MS       5000   // offer claim before the first block request: yields if the sensor ignores it
+#define GW_OTA_IDLE_MS        30000  // active request / block stream idle timeout before yielding to another sensor
 
 typedef struct {
     uint8_t mac[8];  // ASCII
     uint16_t short_addr;
-    uint16_t nv_sub;         // its record in the NV page (item 5, this sub-ID)
-    uint8_t type;            // learned SENSOR_* type from reports / A3 / NV import (0: unknown)
-    bool secure : 1;         // it proved its key (SL_HELLO): stock-format reports dropped; NV byte 18 bit 0
-    bool info_req : 1;       // RAM flag: send B0_REQ_INFO on next 0xB0 (OWS_SUB_REQ_SENSOR_INFO)
-    bool wildcard_done : 1;  // completed (OTA_DONE_OK) in this wildcard OTA wave
-    bool wildcard_skip : 1;  // refused/failed recently in this wildcard OTA wave (suppresses burst polls)
+    uint16_t nv_sub;          // its record in the NV page (item 5, this sub-ID)
+    uint8_t type;             // learned SENSOR_* type from reports / A3 / NV import (0: unknown)
+    bool secure : 1;          // it proved its key (SL_HELLO): stock-format reports dropped; NV byte 18 bit 0
+    bool info_req : 1;        // RAM flag: send B0_REQ_INFO on next 0xB0 (OWS_SUB_REQ_SENSOR_INFO)
+    bool wildcard_done : 1;   // completed (OTA_DONE_OK) in this wildcard OTA wave
+    bool wildcard_skip : 1;   // refused/failed recently in this wildcard OTA wave (suppresses burst polls)
+    bool has_mac_seq : 1;     // RAM-only: last_mac_seq is initialized
+    bool diag_sent : 1;       // RAM-only: diag_last_ms holds a valid emit timestamp
+    bool diag_mac_dirty : 1;  // RAM-only: new mac_missing since last GAP event
+    bool diag_sl_dirty : 1;   // RAM-only: new sl_missing since last GAP event
+    uint8_t last_mac_seq;     // RAM-only: last IEEE 802.15.4 DSN seen from this sensor
+    uint8_t diag_gap_delta;   // RAM-only: missing frames since last GAP event (saturated at 255)
+    uint16_t mac_missing;     // RAM-only: cumulative missing MAC seq count
+    uint16_t mac_dups;        // RAM-only: cumulative duplicate MAC seq count (retries heard)
+    uint16_t sl_missing;      // RAM-only: cumulative missing SL_FRAME ctr count
+    uint32_t diag_last_ms;    // RAM-only: last GAP async event timestamp
 } gw_sensor_t;
 
 // The secured link (seclink.h, docs/design/security.md): sessions in RAM, the oldest replaced when full (that sensor
@@ -91,6 +146,10 @@ typedef struct {
 #define GW_MAX_SESSIONS 32
 typedef struct {
     bool used;
+    bool await_confirm;  // RAM-only: SL_SESSION sent, waiting for first valid SL_FRAME (#238)
+    uint8_t sess_sends;  // RAM-only: SL_SESSION sends in current await_confirm window
+    uint8_t sess_seq;    // RAM-only: DATA_REQ seq of last SL_SESSION TX
+    int8_t sess_rssi;    // RAM-only: DATA_REQ RSSI of last SL_SESSION TX
     uint16_t short_addr;
     uint32_t rx_ctr, tx_ctr;  // the last counter heard from it / sent to it
     uint32_t last_ms;
@@ -178,6 +237,22 @@ typedef struct {
     uint16_t history_tie;
     gw_sensor_t sensors[GW_MAX_SENSORS];
     gw_session_t sessions[GW_MAX_SESSIONS];
+    struct {  // OWS_SUB_SECLINK_DIAG (0x2C) RAM counters & rate limiter (#238)
+        uint16_t sl_hello_rx;
+        uint16_t sl_hello_ok;
+        uint16_t sl_hello_bad_tag;
+        uint16_t sl_hello_unpaired;
+        uint16_t sl_hello_no_key;
+        uint16_t sl_hello_queue_full;
+        uint16_t sl_session_tx;
+        uint16_t sl_session_exhausted;
+        uint16_t sl_resync_tx;
+        uint16_t sl_frame_no_session;
+        uint16_t sl_frame_bad_open;
+        uint16_t diag_dropped;
+        uint32_t rate_window_ms;
+        uint8_t rate_count;
+    } diag;
     uint8_t net_key[16];  // OWS_SUB_NET_KEY, from the host at every start; never in flash
     bool have_net_key;
     uint8_t mac[8];       // the gateway's ASCII MAC (Get MAC)
